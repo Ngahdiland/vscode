@@ -38,7 +38,7 @@ import { ILanguageModelChatMetadata } from '../../common/languageModels.js';
 import { ILanguageModelToolsService } from '../../common/tools/languageModelToolsService.js';
 import { getAgentHostProviderForTelemetry, IChatSessionsService } from '../../common/chatSessionsService.js';
 import { getChatSessionType } from '../../common/model/chatUri.js';
-import { type IChatAcceptInputOptions, IChatWidget, IChatWidgetService } from '../chat.js';
+import { ChatViewId, type IChatAcceptInputOptions, IChatWidget, IChatWidgetService } from '../chat.js';
 import { getAgentSessionProvider, AgentSessionProviders, AgentSessionTarget } from '../agentSessions/agentSessions.js';
 import { getEditingSessionContext } from '../chatEditing/chatEditingActions.js';
 import { ctxHasEditorModification, ctxHasRequestInProgress, ctxIsGlobalEditingSession } from '../chatEditing/chatEditingEditorContextKeys.js';
@@ -1164,6 +1164,79 @@ class ExecuteHandoffAction extends Action2 {
 }
 
 
+class NodalVoiceRecordAction extends Action2 {
+	static readonly ID = 'workbench.action.chat.nodalVoiceRecord';
+
+	constructor() {
+		super({
+			id: NodalVoiceRecordAction.ID,
+			title: localize2('nodal.voiceRecord', "Record Voice to Text"),
+			f1: false,
+			category: CHAT_CATEGORY,
+			icon: Codicon.mic,
+			menu: [{
+				id: MenuId.ChatExecute,
+				group: 'navigation',
+				order: 2,
+			}]
+		});
+	}
+
+	async run(accessor: ServicesAccessor): Promise<void> {
+		const commandService = accessor.get(ICommandService);
+		await commandService.executeCommand('nodal.voiceDictate');
+	}
+}
+
+class NodalLiveVoiceChatAction extends Action2 {
+	static readonly ID = 'workbench.action.chat.nodalLiveVoiceChat';
+
+	constructor() {
+		super({
+			id: NodalLiveVoiceChatAction.ID,
+			title: localize2('nodal.liveVoiceChat', "Start Live Voice Chat"),
+			f1: false,
+			category: CHAT_CATEGORY,
+			icon: Codicon.radioTower,
+			menu: [{
+				id: MenuId.ChatExecute,
+				group: 'navigation',
+				order: 3,
+			}]
+		});
+	}
+
+	async run(accessor: ServicesAccessor): Promise<void> {
+		const commandService = accessor.get(ICommandService);
+		await commandService.executeCommand('nodal.liveVoiceChat');
+	}
+}
+
+class NodalSignInHeaderAction extends Action2 {
+	static readonly ID = 'workbench.action.chat.nodalSignInHeader';
+
+	constructor() {
+		super({
+			id: NodalSignInHeaderAction.ID,
+			title: localize2('nodal.signInHeader', "Sign in to Nodal"),
+			f1: false,
+			category: CHAT_CATEGORY,
+			icon: Codicon.account,
+			menu: [{
+				id: MenuId.ViewTitle,
+				when: ContextKeyExpr.equals('view', ChatViewId),
+				group: 'navigation',
+				order: 0,
+			}]
+		});
+	}
+
+	async run(accessor: ServicesAccessor): Promise<void> {
+		const commandService = accessor.get(ICommandService);
+		await commandService.executeCommand('nodal.signIn');
+	}
+}
+
 export function registerChatExecuteActions(): DisposableStore {
 	const store = new DisposableStore();
 	store.add(registerAction2(ChatSubmitAction));
@@ -1185,5 +1258,8 @@ export function registerChatExecuteActions(): DisposableStore {
 	store.add(registerAction2(CancelEdit));
 	store.add(registerAction2(GetHandoffsAction));
 	store.add(registerAction2(ExecuteHandoffAction));
+	store.add(registerAction2(NodalVoiceRecordAction));
+	store.add(registerAction2(NodalLiveVoiceChatAction));
+	store.add(registerAction2(NodalSignInHeaderAction));
 	return store;
 }

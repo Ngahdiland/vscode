@@ -4,6 +4,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { ILocalizedString, localize, localize2 } from '../../../../nls.js';
+import { Codicon } from '../../../../base/common/codicons.js';
+import { ICommandService } from '../../../../platform/commands/common/commands.js';
+import { openNodalAgentModeOverlay, setNodalAuthOverlayState, syncSidebarSignedOutSplash, type NodalAuthOverlayState } from './nodalAgentModeOverlay.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
@@ -294,3 +297,71 @@ export const GLOBAL_ACTIVITY_TITLE_ACTION: IAction = {
 	enabled: true,
 	run: function (): void { }
 };
+
+// --- Nodal Top-Bar Actions (Agent Mode switcher + Settings + Account) --- //
+
+registerAction2(class NodalTitleBarAgentModeAction extends Action2 {
+	constructor() {
+		super({
+			id: 'nodal.titleBar.openAgentMode',
+			title: localize2('nodal.openAgentMode', "Agent Mode"),
+			icon: Codicon.sparkle,
+			menu: [
+				{
+					id: MenuId.TitleBar,
+					group: TitleBarLeadingActionsGroup,
+					order: 1
+				},
+				{
+					id: MenuId.CommandCenter,
+					order: 100
+				}
+			]
+		});
+	}
+
+	async run(accessor: ServicesAccessor): Promise<void> {
+		const commandService = accessor.get(ICommandService);
+		openNodalAgentModeOverlay(commandService);
+	}
+});
+
+registerAction2(class NodalTitleBarAccountAction extends Action2 {
+	constructor() {
+		super({
+			id: 'nodal.titleBar.account',
+			title: localize2('nodal.account', "Nodal Account"),
+			icon: Codicon.account,
+			menu: [
+				{
+					id: MenuId.TitleBar,
+					group: TitleBarLeadingActionsGroup,
+					order: 2
+				}
+			]
+		});
+	}
+
+	async run(accessor: ServicesAccessor): Promise<void> {
+		const commandService = accessor.get(ICommandService);
+		await commandService.executeCommand('nodal.signIn');
+	}
+});
+
+registerAction2(class NodalSyncAuthOverlayAction extends Action2 {
+	constructor() {
+		super({
+			id: 'nodal.workbench.syncAuthState',
+			title: localize2('nodal.syncAuthState', "Sync Nodal Auth State")
+		});
+	}
+
+	run(accessor: ServicesAccessor, state?: NodalAuthOverlayState): void {
+		const commandService = accessor.get(ICommandService);
+		if (state) {
+			setNodalAuthOverlayState(state, commandService);
+		} else {
+			syncSidebarSignedOutSplash(commandService);
+		}
+	}
+});

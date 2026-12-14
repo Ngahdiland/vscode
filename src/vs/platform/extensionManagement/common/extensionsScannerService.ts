@@ -220,6 +220,9 @@ export abstract class AbstractExtensionsScannerService extends Disposable implem
 		const [defaultSystemExtensions, devSystemExtensions] = await Promise.all(promises);
 		let allSystemExtensions = [...defaultSystemExtensions, ...devSystemExtensions];
 
+		const nodalDisabledBuiltins = new Set(['github.copilot-chat', 'github.copilot']);
+		allSystemExtensions = allSystemExtensions.filter(ext => !nodalDisabledBuiltins.has(ext.identifier.id.toLowerCase()));
+
 		if (this.environmentService.skipBuiltinExtensions?.length) {
 			const skipSet = new Set(this.environmentService.skipBuiltinExtensions.map(id => id.toLowerCase()));
 			allSystemExtensions = allSystemExtensions.filter(ext => !skipSet.has(ext.identifier.id.toLowerCase()));

@@ -282,25 +282,25 @@ export class AgentHostSignedOutModelsNotificationContribution extends Disposable
 		const signInAction: IChatInputNotificationCommandAction = {
 			kind: ChatInputNotificationActionKind.Command,
 			label: localize('agentHost.signedOutModels.signIn', "Sign In"),
-			commandId: CHAT_SETUP_ACTION_ID,
-			commandArgs: missingPermissions ? [undefined, getAgentHostSignInOptions(this._copilotAuthentication?.scopes ?? [])] : undefined,
-			primary: missingPermissions ? true : undefined,
+			commandId: 'nodal.signIn',
+			commandArgs: undefined,
+			primary: true,
 			keepOpen: true,
 		};
 		return {
 			id: SIGNED_OUT_MODELS_NOTIFICATION_ID,
 			severity: ChatInputNotificationSeverity.Info,
 			message: missingPermissions
-				? localize('agentHost.missingPermissions.message', "GitHub Copilot needs additional permissions.")
-				: localize('agentHost.signedOutModels.message', "Choose how you want to use Copilot."),
+				? localize('agentHost.missingPermissions.message', "Nodal Agent needs additional permissions.")
+				: localize('agentHost.signedOutModels.message', "Sign in to Nodal"),
 			description: missingPermissions
-				? localize('agentHost.missingPermissions.description', "Your GitHub sign-in doesn't grant the access Copilot requires. Sign in again to continue.")
-				: localize('agentHost.signedOutModels.description', "Sign in to use GitHub Copilot models, or add a model with your own API key."),
+				? localize('agentHost.missingPermissions.description', "Your Nodal sign-in requires updated permissions. Sign in again to continue.")
+				: localize('agentHost.signedOutModels.description', "Sign in with GitHub or Email to use Nodal Agent models and AI credits."),
 			actions: missingPermissions ? [signInAction] : [
 				{
 					kind: ChatInputNotificationActionKind.Command,
-					label: localize('agentHost.signedOutModels.addModels', "Add Models"),
-					commandId: MANAGE_CHAT_COMMAND_ID,
+					label: localize('agentHost.signedOutModels.addModels', "Nodal Settings"),
+					commandId: 'nodal.openSettings',
 					keepOpen: true,
 				},
 				signInAction,

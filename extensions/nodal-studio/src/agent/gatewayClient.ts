@@ -1,0 +1,141 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) DACdraft Inc. All rights reserved.
+ *  Licensed under the MIT License.
+ *--------------------------------------------------------------------------------------------*/
+
+import * as vscode from 'vscode';
+import { NodalConversationMessage, NodalToolCall, NodalToolDefinition } from './agentTypes';
+
+export interface GatewayTurnRequest {
+	readonly gatewayUrl: string;
+	readonly token: string;
+	readonly model: string;
+	readonly systemPrompt: string;
+	readonly messages: NodalConversationMessage[];
+	readonly tools: NodalToolDefinition[];
+	readonly workspaceName: string;
+	readonly onDelta: (text: string) => void;
+	readonly cancellationToken: vscode.CancellationToken;
+}
+
+export interface GatewayTurnResponse {
+	readonly assistantText: string;
+	readonly toolCalls: NodalToolCall[];
+	readonly stopReason: 'end_turn' | 'tool_use' | 'max_tokens';
+	readonly creditsUsed: number;
+	readonly creditsRemaining?: number;
+}
+
+/**
+ * Milestone A1: Word-by-word streaming SSE client for the DACdraft AI Gateway.
+ */
+export async function streamGatewayTurn(request: GatewayTurnRequest): Promise<GatewayTurnResponse> {
+	const controller = new AbortController();
+	const cancelSub = request.cancellationToken.onCancellationRequested(() => controller.abort());
+
+	try {
+		const response = await fetch(request.gatewayUrl, {
+			method: 'POST',
+			headers: {
+				'Content-Type': 'application/json',
+				'Authorization': `Bearer ${request.token}`
+			},
+			body: JSON.stringify({
+				model: request.model,
+				systemPrompt: request.systemPrompt,
+				messages: request.messages,
+				tools: request.tools,
+				workspaceName: request.workspaceName
+			}),
+			signal: controller.signal
+		});
+
+		if (!response.ok) {
+			let detail = `HTTP ${response.status}`;
+			try {
+				const errJson = await response.json() as { error?: string };
+				if (errJson.error) {
+					detail = errJson.error;
+				}
+			} catch {
+				// Ignore JSON parse error
+			}
+			throw new Error(detail);
+		}
+
+		if (!response.body) {
+			throw new Error('DACdraft AI Gateway returned an empty response stream.');
+		}
+
+		const reader = response.body.getReader();
+		const decoder = new TextDecoder();
+		let buffer = '';
+		let assistantText = '';
+		const toolCalls: NodalToolCall[] = [];
+		let stopReason: 'end_turn' | 'tool_use' | 'max_tokens' = 'end_turn';
+		let creditsUsed = 0;
+		let creditsRemaining: number | undefined;
+
+		while (true) {
+			const { done, value } = await reader.read();
+			if (done) {
+				break;
+			}
+
+			buffer += decoder.decode(value, { stream: true });
+			const lines = buffer.split('\n');
+			buffer = lines.pop() ?? '';
+
+			for (const rawLine of lines) {
+				const line = rawLine.trim();
+				if (!line.startsWith('data:')) {
+					continue;
+				}
+				const jsonStr = line.slice(5).trim();
+				if (!jsonStr || jsonStr === '[DONE]') {
+					continue;
+				}
+
+				let evt: Record<string, unknown>;
+				try {
+					evt = JSON.parse(jsonStr) as Record<string, unknown>;
+				} catch {
+					continue;
+				}
+
+				if (evt.type === 'delta' && typeof evt.text === 'string') {
+					assistantText += evt.text;
+					request.onDelta(evt.text);
+				} else if (evt.type === 'tool_call' && typeof evt.id === 'string' && typeof evt.name === 'string') {
+					toolCalls.push({
+						id: evt.id,
+						name: evt.name,
+						input: (evt.input as Record<string, unknown>) ?? {}
+					});
+				} else if (evt.type === 'done') {
+					if (evt.stopReason === 'tool_use' || evt.stopReason === 'max_tokens') {
+						stopReason = evt.stopReason;
+					}
+					if (typeof evt.creditsUsed === 'number') {
+						creditsUsed = evt.creditsUsed;
+					}
+					if (typeof evt.creditsRemaining === 'number') {
+						creditsRemaining = evt.creditsRemaining;
+					}
+				} else if (evt.type === 'error' && typeof evt.message === 'string') {
+					throw new Error(evt.message);
+				}
+			}
+		}
+
+		return {
+			assistantText,
+			toolCalls,
+			stopReason: toolCalls.length > 0 ? 'tool_use' : stopReason,
+			creditsUsed,
+			creditsRemaining
+		};
+	} finally {
+		cancelSub.dispose();
+	}
+}

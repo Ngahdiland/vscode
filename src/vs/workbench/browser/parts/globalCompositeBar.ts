@@ -597,9 +597,7 @@ export class AccountsActivityActionViewItem extends AbstractGlobalActivityAction
 		};
 		appendCommandGroups(sharedAccountCommandGroups);
 
-		const codexAccountActions = this.initialized
-			? createCodexAccountMenuActions(this.codexAccountService, shouldShowCodexAccount(this.configurationService, false))
-			: [];
+		const codexAccountActions: IAction[] = [];
 		if (codexAccountActions.length) {
 			if (menus.length) {
 				menus.push(new Separator());

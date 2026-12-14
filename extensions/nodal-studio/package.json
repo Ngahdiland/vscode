@@ -1,0 +1,254 @@
+{
+	"name": "nodal-studio",
+	"displayName": "Nodal Studio",
+	"description": "Nodal v2 built-in studio: native Nodal Agent backend, voice record and live voice chat, 3-mode visual canvas, template store, DACdraft auth, and in-app updater",
+	"version": "2.0.0",
+	"publisher": "nodal",
+	"icon": "media/Nodal_Network_icon.png",
+	"license": "MIT",
+	"engines": {
+		"vscode": "^1.100.0"
+	},
+	"categories": [
+		"Other"
+	],
+	"type": "commonjs",
+	"extensionKind": [
+		"workspace"
+	],
+	"main": "./out/extension",
+	"activationEvents": [
+		"onStartupFinished",
+		"onCommand:nodal.signIn",
+		"onCommand:nodal.signOut",
+		"onCommand:nodal.openSettings",
+		"onCommand:nodal.openCanvas",
+		"onCommand:nodal.openTemplateStore",
+		"onCommand:nodal.switchMode",
+		"onCommand:nodal.enterAgentMode",
+		"onCommand:nodal.enterIdeMode",
+		"onCommand:nodal.voiceDictate",
+		"onCommand:nodal.liveVoiceChat",
+		"onCommand:nodal.checkForUpdates",
+		"onCommand:nodal.undoLastRun",
+		"onCommand:nodal.undoStep",
+		"onCommand:nodal.approvePlan",
+		"onCommand:nodal.chooseDiagnosisOption"
+	],
+	"contributes": {
+		"configurationDefaults": {
+			"workbench.colorTheme": "Nodal Dark",
+			"workbench.secondarySideBar.defaultVisibility": "visible"
+		},
+		"chatParticipants": [
+			{
+				"id": "nodal.agent",
+				"name": "nodal",
+				"fullName": "Nodal Agent",
+				"description": "Plan-first, permission-gated Nodal AI Agent powered by DACdraft",
+				"commands": [
+					{
+						"name": "plan",
+						"description": "Draft a structured implementation plan for approval before building"
+					},
+					{
+						"name": "canvas",
+						"description": "Open the 3-mode Nodal Visual Canvas beside your editor"
+					},
+					{
+						"name": "template",
+						"description": "Browse Image-to-Design templates from the Nodal Template Store"
+					},
+					{
+						"name": "settings",
+						"description": "Open Nodal Settings or General Settings"
+					}
+				]
+			}
+		],
+		"viewsContainers": {
+			"activitybar": [
+				{
+					"id": "nodal-templates",
+					"title": "Template Store",
+					"icon": "media/template-store.svg"
+				},
+				{
+					"id": "nodal-agent-container",
+					"title": "Nodal Agent",
+					"icon": "media/Nodal_Network_icon.png"
+				}
+			]
+		},
+		"views": {
+			"nodal-templates": [
+				{
+					"type": "webview",
+					"id": "nodal.templateStoreView",
+					"name": "Template Store"
+				}
+			],
+			"nodal-agent-container": [
+				{
+					"type": "webview",
+					"id": "nodal.agentSidebarView",
+					"name": "Nodal Agent"
+				}
+			]
+		},
+		"menus": {
+			"editor/title": [
+				{
+					"command": "nodal.openCanvas",
+					"group": "navigation@1"
+				}
+			]
+		},
+		"commands": [
+			{
+				"command": "nodal.openSettings",
+				"title": "Open Settings",
+				"category": "Nodal",
+				"icon": "$(settings-gear)"
+			},
+			{
+				"command": "nodal.openCanvas",
+				"title": "Preview and Visual Canvas",
+				"category": "Nodal",
+				"icon": "$(eye)"
+			},
+			{
+				"command": "nodal.openTemplateStore",
+				"title": "Open Template Store",
+				"category": "Nodal",
+				"icon": "$(extensions)"
+			},
+			{
+				"command": "nodal.switchMode",
+				"title": "Switch Workspace Mode",
+				"category": "Nodal",
+				"icon": "$(sparkle)"
+			},
+			{
+				"command": "nodal.enterAgentMode",
+				"title": "Open Agent Mode",
+				"category": "Nodal",
+				"icon": "$(sparkle)"
+			},
+			{
+				"command": "nodal.enterIdeMode",
+				"title": "Open IDE Mode",
+				"category": "Nodal",
+				"icon": "$(code)"
+			},
+			{
+				"command": "nodal.voiceDictate",
+				"title": "Voice Record and Transcribe",
+				"category": "Nodal",
+				"icon": "$(mic)"
+			},
+			{
+				"command": "nodal.liveVoiceChat",
+				"title": "Start Live Voice Chat",
+				"category": "Nodal",
+				"icon": "$(radio-tower)"
+			},
+			{
+				"command": "nodal.signIn",
+				"title": "Sign in to Nodal",
+				"category": "Nodal",
+				"icon": "$(account)"
+			},
+			{
+				"command": "nodal.signOut",
+				"title": "Sign Out",
+				"category": "Nodal"
+			},
+			{
+				"command": "nodal.checkForUpdates",
+				"title": "Check for Updates",
+				"category": "Nodal",
+				"icon": "$(cloud-download)"
+			},
+			{
+				"command": "nodal.undoLastRun",
+				"title": "Undo Last Agent Run",
+				"category": "Nodal",
+				"icon": "$(discard)"
+			},
+			{
+				"command": "nodal.undoStep",
+				"title": "Undo Single Agent Step",
+				"category": "Nodal",
+				"icon": "$(history)"
+			},
+			{
+				"command": "nodal.approvePlan",
+				"title": "Approve Pending Plan",
+				"category": "Nodal",
+				"icon": "$(check)"
+			},
+			{
+				"command": "nodal.chooseDiagnosisOption",
+				"title": "Choose Diagnosis Option",
+				"category": "Nodal",
+				"icon": "$(list-selection)"
+			}
+		],
+		"configuration": [
+			{
+				"title": "Nodal",
+				"properties": {
+					"nodal.cloud.siteUrl": {
+						"type": "string",
+						"default": "https://nodal-web-app.vercel.app",
+						"description": "Nodal web portal URL for account sign-in, AI gateway, credits, templates, and release checks."
+					},
+					"nodal.agent.mode": {
+						"type": "string",
+						"enum": [
+							"large",
+							"small"
+						],
+						"default": "large",
+						"description": "Large mode creates a full implementation plan before editing; Small mode runs a single targeted change."
+					},
+					"nodal.agent.model": {
+						"type": "string",
+						"enum": [
+							"claude-sonnet-4-6",
+							"claude-opus-4-6",
+							"gemini-2.5-pro",
+							"gemini-2.5-flash",
+							"gemini-2.5-flash-live"
+						],
+						"enumDescriptions": [
+							"Claude Sonnet 4.6 — Daily full-stack coding, Canvas AST edits, and Image-to-Design generation.",
+							"Claude Opus 4.6 — Deep reasoning and Large Mode multi-step architecture planning.",
+							"Gemini 2.5 Pro — Long-context codebases, visual screenshot comparison, and Video Storyboard planning.",
+							"Gemini 2.5 Flash — Fast multimodal edits, image inspection, and voice recording to text.",
+							"Gemini 2.5 Flash Live — Low-latency native audio for Live Voice Chat."
+						],
+						"default": "claude-sonnet-4-6",
+						"description": "Default AI model (2 Claude + 3 Gemini) routed through the DACdraft AI gateway."
+					},
+					"nodal.canvas.defaultViewMode": {
+						"type": "string",
+						"enum": [
+							"split",
+							"code",
+							"preview"
+						],
+						"default": "split",
+						"description": "Initial layout when opening the Nodal Visual Canvas."
+					},
+					"nodal.updates.autoCheck": {
+						"type": "boolean",
+						"default": true,
+						"description": "Automatically check DACdraft for new Nodal releases on startup."
+					}
+				}
+			}
+		]
+	}
+}

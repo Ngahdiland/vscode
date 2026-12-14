@@ -1,0 +1,24 @@
+{
+	"name": "theme-nodal",
+	"displayName": "Nodal Themes",
+	"description": "Official Nodal Dark color theme matching DACdraft brand tokens",
+	"categories": [
+		"Themes"
+	],
+	"version": "2.0.0",
+	"publisher": "nodal",
+	"license": "MIT",
+	"engines": {
+		"vscode": "*"
+	},
+	"contributes": {
+		"themes": [
+			{
+				"id": "Nodal Dark",
+				"label": "Nodal Dark",
+				"uiTheme": "vs-dark",
+				"path": "./themes/nodal-dark.json"
+			}
+		]
+	}
+}

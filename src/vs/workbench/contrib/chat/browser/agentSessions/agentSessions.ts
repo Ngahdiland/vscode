@@ -83,7 +83,7 @@ export function getAgentSessionProviderName(provider: AgentSessionTarget): strin
 		case AgentSessionProviders.Growth:
 			return 'Growth';
 		case AgentSessionProviders.AgentHostCopilot:
-			return localize('chat.session.providerLabel.agentHostCopilot', "Copilot");
+			return localize('chat.session.providerLabel.agentHostCopilot', "Nodal Agent");
 		default:
 			return provider;
 	}
@@ -91,13 +91,13 @@ export function getAgentSessionProviderName(provider: AgentSessionTarget): strin
 
 export function getAgentSessionProviderIcon(provider: AgentSessionTarget): ThemeIcon {
 	if (isCopilotAgentHostSessionType(provider)) {
-		return Codicon.copilot;
+		return Codicon.sparkle;
 	}
 	switch (provider) {
 		case AgentSessionProviders.Local:
 			return Codicon.vm;
 		case AgentSessionProviders.Background:
-			return Codicon.copilot;
+			return Codicon.sparkle;
 		case AgentSessionProviders.Cloud:
 			return Codicon.cloud;
 		case AgentSessionProviders.Codex:
@@ -108,7 +108,7 @@ export function getAgentSessionProviderIcon(provider: AgentSessionTarget): Theme
 		case AgentSessionProviders.Growth:
 			return Codicon.lightbulb;
 		case AgentSessionProviders.AgentHostCopilot:
-			return Codicon.copilot;
+			return Codicon.sparkle;
 		default:
 			return Codicon.extensions;
 	}
