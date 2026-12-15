@@ -16,7 +16,78 @@ export interface NodalStoreShot {
 	fonts: string;
 	imageUrl: string;
 	aspect?: 'tall' | 'wide' | 'square';
+	width?: number;
+	height?: number;
+	framework?: string;
+	editableParts?: string[];
 	bestFor?: string[];
+}
+
+const NODAL_TEMPLATES_API = 'https://nodal-web-app.vercel.app/api/templates';
+
+const CATEGORY_MAP: Record<string, string> = {
+	'dashboard': 'Dashboards & CRM',
+	'analytics': 'Dashboards & CRM',
+	'landing-page': 'SaaS & Landing',
+	'saas': 'SaaS & Landing',
+	'auth-pricing': 'SaaS & Landing',
+	'e-commerce': 'E-Commerce',
+	'fintech': 'Fintech & Finance',
+	'ai-product': 'AI & Dev Tools',
+	'mobile-app': 'Mobile Apps',
+	'portfolio': 'Portfolio & Studio',
+	'agency': 'Portfolio & Studio',
+	'components': 'Components & UI Kits',
+	'dark-mode': 'Components & UI Kits',
+	'booking': 'Booking & Services',
+	'blog': 'Docs & Content',
+	'social': 'Social & Community',
+	'other': 'SaaS & Landing'
+};
+
+interface RemoteTemplateRecord {
+	_id?: string;
+	slug?: string;
+	title?: string;
+	category?: string;
+	framework?: string;
+	aspect?: 'desktop' | 'card' | 'mobile';
+	width?: number;
+	height?: number;
+	font?: string;
+	previewImages?: string[];
+	owner?: string;
+	licence?: string;
+	sourceLink?: string;
+	colours?: { background?: string; surface?: string; text?: string; accent?: string; border?: string };
+	editableParts?: string[];
+}
+
+function mapRemoteTemplate(r: RemoteTemplateRecord): NodalStoreShot | null {
+	const imageUrl = r.previewImages?.[0];
+	if (!imageUrl) {
+		return null;
+	}
+	const rawCat = (r.category || 'other').toLowerCase();
+	const aspect: 'tall' | 'wide' | 'square' = r.aspect === 'mobile' ? 'tall' : r.aspect === 'card' ? 'square' : 'wide';
+	const c = r.colours;
+	const palette = [c?.background, c?.surface, c?.accent, c?.text].filter((x): x is string => Boolean(x));
+	return {
+		id: r.slug || String(r._id || Math.random()),
+		name: r.title || 'Untitled UI',
+		category: CATEGORY_MAP[rawCat] || 'SaaS & Landing',
+		owner: r.owner || 'DACdraft Studio',
+		licence: r.licence || 'MIT License',
+		sourceLink: r.sourceLink || 'https://nodal-web-app.vercel.app/templates',
+		palette: palette.length ? palette : ['#0B101B', '#141D2E', '#22C55E', '#F8FAFC'],
+		fonts: r.font || 'Inter',
+		imageUrl,
+		aspect,
+		width: r.width || (aspect === 'tall' ? 1080 : aspect === 'square' ? 1080 : 1920),
+		height: r.height || (aspect === 'tall' ? 1920 : aspect === 'square' ? 1350 : 1080),
+		framework: r.framework || 'Next.js + Tailwind',
+		editableParts: Array.isArray(r.editableParts) ? r.editableParts : []
+	};
 }
 
 const DEFAULT_SHOTS: NodalStoreShot[] = [
@@ -207,14 +278,10 @@ const CATEGORIES = [
 	'AI & Dev Tools',
 	'Mobile Apps',
 	'Portfolio & Studio',
-	'Healthcare',
-	'Real Estate',
-	'Logistics & Fleet',
+	'Components & UI Kits',
 	'Booking & Services',
-	'Food & Hospitality',
-	'Education & LMS',
-	'Social & Community',
-	'Logos & Brand Kits'
+	'Docs & Content',
+	'Social & Community'
 ];
 
 const STORE_ROOT_ID = 'nodal-ui-store-overlay-root';
@@ -228,9 +295,52 @@ let customPrimary = '#0B101B';
 let customAccent = '#22C55E';
 let customFont = 'Inter';
 let darkBackdrop = true;
-let shots: NodalStoreShot[] = [...DEFAULT_SHOTS];
+let hdZoomActive = false;
+let isLoadingCloud = false;
+let cloudSourceCount = 0;
+let shots: NodalStoreShot[] = [];
 let storeCommandRef: ICommandService | undefined;
 let activityBarHooked = false;
+let currentColCount = 4;
+let resizeHooked = false;
+
+function computeMasonryColumns(): number {
+	const w = globalThis.window?.innerWidth ?? 1440;
+	const avail = Math.max(0, w - 48 - 224 - 32); // subtract activity bar + store sidebar + padding
+	if (avail >= 1020) {
+		return 4;
+	}
+	if (avail >= 720) {
+		return 3;
+	}
+	return 2;
+}
+
+async function fetchLiveCloudTemplates(): Promise<void> {
+	isLoadingCloud = true;
+	renderStore();
+	try {
+		const res = await fetch(NODAL_TEMPLATES_API, { cache: 'no-store' });
+		if (res.ok) {
+			const data = await res.json() as { templates?: RemoteTemplateRecord[] };
+			const mapped = (data.templates || []).map(mapRemoteTemplate).filter((x): x is NodalStoreShot => Boolean(x));
+			if (mapped.length > 0) {
+				shots = mapped;
+				cloudSourceCount = mapped.length;
+				isLoadingCloud = false;
+				renderStore();
+				return;
+			}
+		}
+	} catch {
+		// Fall through to extension host / fallback
+	}
+	if (shots.length === 0) {
+		shots = [...DEFAULT_SHOTS];
+	}
+	isLoadingCloud = false;
+	renderStore();
+}
 
 function esc(s: string): string {
 	return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -246,11 +356,33 @@ function ensureStoreStyles(): void {
 	style.textContent = `
 #${STORE_ROOT_ID} {
 	position: fixed; top: 35px; left: 48px; right: 0; bottom: 22px; z-index: 950;
+	min-width: 660px;
 	background: #080C12; color: #E2E8F0;
 	display: flex; overflow: hidden;
 	font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
 	border-top: 1px solid rgba(255,255,255,0.08);
 	border-left: 1px solid rgba(255,255,255,0.08);
+}
+#${STORE_ROOT_ID} * {
+	scrollbar-width: thin;
+	scrollbar-color: rgba(255,255,255,0.14) transparent;
+}
+#${STORE_ROOT_ID} *::-webkit-scrollbar {
+	width: 6px;
+	height: 6px;
+}
+#${STORE_ROOT_ID} *::-webkit-scrollbar-track {
+	background: transparent;
+}
+#${STORE_ROOT_ID} *::-webkit-scrollbar-thumb {
+	background: rgba(255,255,255,0.14);
+	border-radius: 999px;
+}
+#${STORE_ROOT_ID} *::-webkit-scrollbar-thumb:hover {
+	background: rgba(255,255,255,0.28);
+}
+#${STORE_ROOT_ID} *::-webkit-scrollbar-corner {
+	background: transparent;
 }
 .ns-left {
 	width: 224px; background: #0A0F17; border-right: 1px solid rgba(255,255,255,0.07);
@@ -264,29 +396,32 @@ function ensureStoreStyles(): void {
 }
 .ns-cat:hover { background: rgba(255,255,255,0.05); color: #F8FAFC; }
 .ns-cat.active { background: rgba(34,197,94,0.14); color: #4ADE80; font-weight: 600; }
-.ns-main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.ns-main { flex: 1; display: flex; flex-direction: column; min-width: 440px; overflow: hidden; }
 .ns-topbar {
 	height: 46px; padding: 0 16px; border-bottom: 1px solid rgba(255,255,255,0.07);
 	background: #0A0E15; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-shrink: 0;
 }
 .ns-grid {
-	flex: 1; overflow-y: auto; padding: 16px;
-	column-count: 4; column-gap: 14px;
+	flex: 1; overflow-y: auto; overflow-x: hidden; padding: 16px;
 }
-@media (max-width: 1280px) { .ns-grid { column-count: 3; } }
-@media (max-width: 900px) { .ns-grid { column-count: 2; } }
+.ns-masonry {
+	display: flex; align-items: flex-start; gap: 14px; width: 100%;
+}
+.ns-col {
+	flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 14px;
+}
 .ns-card {
-	break-inside: avoid; margin-bottom: 14px;
+	width: 100%;
 	background: #0D131D; border: 1px solid rgba(255,255,255,0.08); border-radius: 11px;
 	overflow: hidden; display: flex; flex-direction: column;
 	transition: border-color 140ms ease, transform 140ms ease;
 }
 .ns-card:hover { border-color: rgba(255,255,255,0.22); transform: translateY(-2px); }
-.ns-thumb { position: relative; background: #070B10; overflow: hidden; cursor: pointer; }
-.ns-thumb.wide { height: 148px; }
-.ns-thumb.square { height: 210px; }
-.ns-thumb.tall { height: 285px; }
-.ns-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.ns-thumb { position: relative; width: 100%; background: #070B10; overflow: hidden; cursor: pointer; }
+.ns-thumb.wide { aspect-ratio: 16 / 9; }
+.ns-thumb.square { aspect-ratio: 4 / 5; }
+.ns-thumb.tall { aspect-ratio: 9 / 15; }
+.ns-thumb img { width: 100%; height: 100%; object-fit: cover; object-position: top center; display: block; image-rendering: auto; }
 .ns-thumb-overlay {
 	position: absolute; inset: 0; background: rgba(6,10,16,0.58); opacity: 0;
 	display: flex; align-items: center; justify-content: center; gap: 8px;
@@ -383,18 +518,20 @@ function renderStore(): void {
 						<span style="font-size:10px;padding:2px 7px;border-radius:99px;background:rgba(34,197,94,0.14);color:#4ADE80;">${esc(selectedShot.licence)}</span>
 					</div>
 					<div style="display:flex;align-items:center;gap:8px;">
+						<button class="ns-btn" id="nsToggleZoom">${hdZoomActive ? 'Fit Screen' : 'Full HD 100%'}</button>
 						<button class="ns-btn" id="nsToggleBg">${darkBackdrop ? 'Light Backdrop' : 'Dark Backdrop'}</button>
 						<button class="ns-btn green" id="nsUseDetailBtn">Use This Look for AI</button>
 					</div>
 				</header>
 				<div style="flex:1;overflow-y:auto;padding:18px 24px;display:flex;flex-direction:column;gap:16px;">
-					<div style="border-radius:12px;overflow:hidden;background:${darkBackdrop ? '#05080D' : '#F1F5F9'};border:1px solid rgba(255,255,255,0.1);padding:16px;display:flex;align-items:center;justify-content:center;min-height:360px;">
-						<img src="${esc(selectedShot.imageUrl)}" alt="${esc(selectedShot.name)}" style="max-width:100%;max-height:460px;object-fit:contain;border-radius:8px;box-shadow:0 16px 40px rgba(0,0,0,0.45);" />
+					<div style="border-radius:12px;overflow:auto;background:${darkBackdrop ? '#05080D' : '#F1F5F9'};border:1px solid rgba(255,255,255,0.1);padding:16px;display:flex;align-items:${hdZoomActive ? 'flex-start' : 'center'};justify-content:center;min-height:420px;max-height:72vh;">
+						<img src="${esc(selectedShot.imageUrl)}" alt="${esc(selectedShot.name)}" style="${hdZoomActive ? 'width:auto;max-width:none;height:auto;' : 'max-width:100%;max-height:66vh;object-fit:contain;'}border-radius:8px;box-shadow:0 16px 40px rgba(0,0,0,0.45);cursor:zoom-in;" id="nsDetailImg" />
 					</div>
-					<div style="display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 16px;border-radius:10px;background:#0D131D;border:1px solid rgba(255,255,255,0.08);">
-						<div style="display:flex;align-items:center;gap:18px;font-size:12px;color:#94A3B8;">
+					<div style="display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;padding:12px 16px;border-radius:10px;background:#0D131D;border:1px solid rgba(255,255,255,0.08);">
+						<div style="display:flex;align-items:center;gap:16px;flex-wrap:wrap;font-size:12px;color:#94A3B8;">
 							<span>Creator: <strong style="color:#F8FAFC;">${esc(selectedShot.owner)}</strong></span>
 							<span>Category: <strong style="color:#E2E8F0;">${esc(selectedShot.category)}</strong></span>
+							${selectedShot.width && selectedShot.height ? `<span style="color:#4ADE80;font-weight:600;">Full HD ${selectedShot.width}×${selectedShot.height}</span>` : ''}
 							<a href="${esc(selectedShot.sourceLink)}" target="_blank" rel="noopener" style="color:#38BDF8;text-decoration:none;">View Source Credit</a>
 						</div>
 						<div style="display:flex;align-items:center;gap:8px;">
@@ -414,40 +551,55 @@ function renderStore(): void {
 					<div style="display:flex;align-items:center;gap:10px;">
 						<span style="font-weight:600;font-size:13.5px;color:#F8FAFC;">UI Shot Feed</span>
 						<span style="font-size:11px;color:#64748B;">${esc(activeCategory)} · ${filtered.length}</span>
+						${cloudSourceCount > 0 ? '<span style="font-size:10px;padding:2px 7px;border-radius:99px;background:rgba(34,197,94,0.14);color:#4ADE80;font-weight:600;">Full HD Cloud</span>' : (isLoadingCloud ? '<span style="font-size:10px;color:#38BDF8;">Syncing Cloudinary...</span>' : '')}
 					</div>
 					<div style="display:flex;align-items:center;gap:8px;">
 						<input id="nsSearchInput" type="text" value="${esc(searchQuery)}" placeholder="Search designs..." style="width:240px;padding:5px 10px;border-radius:7px;border:1px solid rgba(255,255,255,0.11);background:#070B10;color:#F1F5F9;font-size:12px;outline:none;" />
+						<button class="ns-btn" id="nsRefreshCloud" title="Sync latest Full HD designs from MongoDB + Cloudinary">Refresh</button>
 						<button class="ns-btn" id="nsCloseStore">← Back to Editor</button>
 					</div>
 				</header>
 				<div class="ns-grid">
-					${filtered.map((s, idx) => {
-						const aspect = inferAspect(s, idx);
-						return `
-						<div class="ns-card">
-							<div class="ns-thumb ${aspect}" data-viewshot="${esc(s.id)}">
-								<img src="${esc(s.imageUrl)}" alt="${esc(s.name)}" loading="lazy" />
-								<span style="position:absolute;top:7px;left:7px;font-size:9.5px;padding:2px 7px;border-radius:99px;background:rgba(7,11,16,0.78);color:#CBD5E1;backdrop-filter:blur(4px);">${aspect === 'tall' ? 'Mobile / Tall' : aspect === 'square' ? 'Card UI' : 'Desktop'}</span>
-								<div class="ns-thumb-overlay">
-									<button class="ns-btn" data-viewshot="${esc(s.id)}">View Shot</button>
-									<button class="ns-btn green" data-useshot="${esc(s.id)}">Use Look</button>
+					${(() => {
+						currentColCount = computeMasonryColumns();
+						const cols: Array<{ weight: number; cards: string[] }> = Array.from({ length: currentColCount }, () => ({ weight: 0, cards: [] }));
+						filtered.forEach((s, idx) => {
+							const aspect = inferAspect(s, idx);
+							const cardWeight = aspect === 'tall' ? 1.65 : aspect === 'square' ? 1.25 : 0.72;
+							let shortest = cols[0];
+							for (let c = 1; c < cols.length; c++) {
+								if (cols[c].weight < shortest.weight) {
+									shortest = cols[c];
+								}
+							}
+							shortest.weight += cardWeight;
+							shortest.cards.push(`
+								<div class="ns-card">
+									<div class="ns-thumb ${aspect}" data-viewshot="${esc(s.id)}">
+										<img src="${esc(s.imageUrl)}" alt="${esc(s.name)}" loading="lazy" />
+										<span style="position:absolute;top:7px;left:7px;font-size:9.5px;padding:2px 7px;border-radius:99px;background:rgba(7,11,16,0.78);color:#CBD5E1;backdrop-filter:blur(4px);">${aspect === 'tall' ? 'Mobile' : aspect === 'square' ? 'Card UI' : 'Desktop'}</span>
+										<div class="ns-thumb-overlay">
+											<button class="ns-btn" data-viewshot="${esc(s.id)}">View Shot</button>
+											<button class="ns-btn green" data-useshot="${esc(s.id)}">Use Look</button>
+										</div>
+									</div>
+									<div style="padding:9px 11px;display:flex;flex-direction:column;gap:6px;">
+										<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+											<span style="font-weight:600;font-size:12px;color:#F8FAFC;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(s.name)}">${esc(s.name)}</span>
+											<button class="ns-btn green" style="padding:2px 9px;font-size:11px;flex-shrink:0;" data-useshot="${esc(s.id)}">Use</button>
+										</div>
+										<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:10.5px;color:#64748B;">
+											<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(s.owner)} · ${esc(s.licence)}</span>
+											<span style="display:inline-flex;gap:3px;flex-shrink:0;">
+												${s.palette.slice(0, 4).map(c => `<span style="width:10px;height:10px;border-radius:50%;background:${esc(c)};border:1px solid rgba(255,255,255,0.22);"></span>`).join('')}
+											</span>
+										</div>
+									</div>
 								</div>
-							</div>
-							<div style="padding:9px 11px;display:flex;flex-direction:column;gap:6px;">
-								<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-									<span style="font-weight:600;font-size:12px;color:#F8FAFC;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(s.name)}">${esc(s.name)}</span>
-									<button class="ns-btn green" style="padding:2px 9px;font-size:11px;flex-shrink:0;" data-useshot="${esc(s.id)}">Use</button>
-								</div>
-								<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:10.5px;color:#64748B;">
-									<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(s.owner)} · ${esc(s.licence)}</span>
-									<span style="display:inline-flex;gap:3px;flex-shrink:0;">
-										${s.palette.slice(0, 4).map(c => `<span style="width:10px;height:10px;border-radius:50%;background:${esc(c)};border:1px solid rgba(255,255,255,0.22);"></span>`).join('')}
-									</span>
-								</div>
-							</div>
-						</div>
-					`;
-					}).join('')}
+							`);
+						});
+						return `<div class="ns-masonry">${cols.map(col => `<div class="ns-col">${col.cards.join('')}</div>`).join('')}</div>`;
+					})()}
 				</div>
 			`}
 		</main>
@@ -497,6 +649,17 @@ function renderStore(): void {
 		darkBackdrop = !darkBackdrop;
 		renderStore();
 	});
+	root.querySelector<HTMLButtonElement>('#nsToggleZoom')?.addEventListener('click', () => {
+		hdZoomActive = !hdZoomActive;
+		renderStore();
+	});
+	root.querySelector<HTMLImageElement>('#nsDetailImg')?.addEventListener('click', () => {
+		hdZoomActive = !hdZoomActive;
+		renderStore();
+	});
+	root.querySelector<HTMLButtonElement>('#nsRefreshCloud')?.addEventListener('click', () => {
+		void fetchLiveCloudTemplates();
+	});
 	root.querySelector<HTMLButtonElement>('#nsUseDetailBtn')?.addEventListener('click', () => {
 		if (selectedShot) {
 			useShotInAgent(selectedShot, true);
@@ -526,14 +689,22 @@ export function openNodalStoreOverlay(commandService: ICommandService): void {
 	storeCommandRef = commandService;
 	storeVisible = !storeVisible;
 	selectedShot = null;
-	renderStore();
-	if (storeVisible) {
-		void commandService.executeCommand<NodalStoreShot[]>('nodal.internal.listTemplates', 'All').then(res => {
-			if (Array.isArray(res) && res.length > 0) {
-				shots = res;
+	hdZoomActive = false;
+	if (!resizeHooked && globalThis.window) {
+		resizeHooked = true;
+		globalThis.window.addEventListener('resize', () => {
+			if (!storeVisible || selectedShot) {
+				return;
+			}
+			const nextCols = computeMasonryColumns();
+			if (nextCols !== currentColCount) {
 				renderStore();
 			}
 		});
+	}
+	renderStore();
+	if (storeVisible) {
+		void fetchLiveCloudTemplates();
 	}
 }
 
