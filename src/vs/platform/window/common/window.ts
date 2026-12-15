@@ -353,6 +353,11 @@ export type MenuBarVisibility = 'classic' | 'visible' | 'toggle' | 'hidden' | 'c
 export function getMenuBarVisibility(configurationService: IConfigurationService): MenuBarVisibility {
 	const menuBarVisibility = configurationService.getValue<MenuBarVisibility | 'default'>(MenuSettings.MenuBarVisibility);
 
+	if (isWeb && (menuBarVisibility === 'compact' || menuBarVisibility === 'default')) {
+		const width = typeof globalThis.innerWidth === 'number' ? globalThis.innerWidth : 1280;
+		return width < 1000 ? 'compact' : 'classic';
+	}
+
 	if (menuBarVisibility === 'default' || (menuBarVisibility === 'compact' && hasNativeMenu(configurationService)) || (isMacintosh && isNative)) {
 		return 'classic';
 	} else {

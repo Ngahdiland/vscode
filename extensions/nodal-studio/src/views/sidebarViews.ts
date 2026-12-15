@@ -4,7 +4,227 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as vscode from 'vscode';
+import { getDacdraftCloudEndpoints } from '../cloudConfig';
 import { NodalCanvasPanel } from './canvasPanel';
+
+export interface NodalTemplateCard {
+	id: string;
+	name: string;
+	category: string;
+	owner: string;
+	licence: string;
+	sourceLink: string;
+	palette: string[];
+	fonts: string;
+	imageUrl: string;
+}
+
+export const CURATED_SEED_TEMPLATES: NodalTemplateCard[] = [
+	{
+		id: 'shot-fintech-analytics-cockpit',
+		name: 'Neon Pulse — Financial Telemetry',
+		category: 'Fintech & Finance',
+		owner: 'kampus-studio',
+		licence: 'Pexels',
+		sourceLink: 'https://www.pexels.com/photo/black-flat-screen-computer-monitor-6801648/',
+		palette: ['#0B101B', '#141D2E', '#10B981', '#F8FAFC'],
+		fonts: 'Plus Jakarta Sans',
+		imageUrl: 'https://images.pexels.com/photos/6801648/pexels-photo-6801648.jpeg?auto=compress&cs=tinysrgb&w=1200'
+	},
+	{
+		id: 'shot-saas-analytics-bento',
+		name: 'MetricFlow — SaaS Funnel Dashboard',
+		category: 'Dashboards & CRM',
+		owner: 'lukas-blazek',
+		licence: 'Unsplash',
+		sourceLink: 'https://unsplash.com/photos/macbook-pro-displaying-graphs-mcSDtbWXUZU',
+		palette: ['#F1F5F9', '#FFFFFF', '#0EA5E9', '#0F172A'],
+		fonts: 'Inter',
+		imageUrl: 'https://images.unsplash.com/photo-1551288049-bebda4e38f71?auto=format&fit=crop&w=1200&q=80'
+	},
+	{
+		id: 'shot-ai-devtools-code-studio',
+		name: 'VectorIDE — AI Agent Workbench',
+		category: 'AI & Dev Tools',
+		owner: 'ferenc-almasi',
+		licence: 'Unsplash',
+		sourceLink: 'https://unsplash.com/photos/turned-on-imac-beside-macbook-on-table-eYpcLDXHVb0',
+		palette: ['#090D16', '#111827', '#22C55E', '#E5E7EB'],
+		fonts: 'Space Grotesk',
+		imageUrl: 'https://images.unsplash.com/photo-1555066931-4365d14bab8c?auto=format&fit=crop&w=1200&q=80'
+	},
+	{
+		id: 'shot-saas-product-launch-hero',
+		name: 'CloudScale — SaaS Launch & Pricing',
+		category: 'SaaS & Landing',
+		owner: 'carlos-muza',
+		licence: 'Unsplash',
+		sourceLink: 'https://unsplash.com/photos/laptop-computer-on-glass-top-table-hpjSkU2UYSU',
+		palette: ['#0F172A', '#FFFFFF', '#3B82F6', '#1E293B'],
+		fonts: 'Plus Jakarta Sans',
+		imageUrl: 'https://images.unsplash.com/photo-1460925895917-afdab827c52f?auto=format&fit=crop&w=1200&q=80'
+	},
+	{
+		id: 'shot-ecommerce-editorial-storefront',
+		name: 'Atelier — Minimalist D2C Store',
+		category: 'E-Commerce',
+		owner: 'karolina-grabowska',
+		licence: 'Pexels',
+		sourceLink: 'https://www.pexels.com/photo/person-shopping-online-5632402/',
+		palette: ['#FAF8F5', '#F3EFEA', '#C2410C', '#18181B'],
+		fonts: 'Plus Jakarta Sans',
+		imageUrl: 'https://images.pexels.com/photos/5632402/pexels-photo-5632402.jpeg?auto=compress&cs=tinysrgb&w=1200'
+	},
+	{
+		id: 'shot-mobile-banking-cards-tall',
+		name: 'PocketVault — Mobile Card Wallet',
+		category: 'Mobile Apps',
+		owner: 'nathana-reboucas',
+		licence: 'Unsplash',
+		sourceLink: 'https://unsplash.com/photos/person-holding-black-iphone-7-plus-55bVEZSg6tU',
+		palette: ['#F8FAFC', '#FFFFFF', '#4F46E5', '#0F172A'],
+		fonts: 'Inter',
+		imageUrl: 'https://images.unsplash.com/photo-1563986768609-322da13575f3?auto=format&fit=crop&w=1200&q=80'
+	},
+	{
+		id: 'shot-creative-portfolio-editorial',
+		name: 'MonoStudio — Case Study Grid',
+		category: 'Portfolio & Studio',
+		owner: 'tran-mau-tri-tam',
+		licence: 'Unsplash',
+		sourceLink: 'https://unsplash.com/photos/silver-imac-displaying-collage-photos-g-pKprPg5yw',
+		palette: ['#FAFAFA', '#111111', '#84CC16', '#171717'],
+		fonts: 'Syne',
+		imageUrl: 'https://images.unsplash.com/photo-1507238691740-187a5b1d37b8?auto=format&fit=crop&w=1200&q=80'
+	},
+	{
+		id: 'shot-ui-wireframe-design-system',
+		name: 'FigmaCraft — Design System Board',
+		category: 'Logos & Brand Kits',
+		owner: 'hal-gatewood',
+		licence: 'Unsplash',
+		sourceLink: 'https://unsplash.com/photos/assorted-color-abstract-painting-tZc3vjPCk-Q',
+		palette: ['#F9FAFB', '#FFFFFF', '#7C3AED', '#111827'],
+		fonts: 'Inter',
+		imageUrl: 'https://images.unsplash.com/photo-1581291518633-83b4ebd1d83e?auto=format&fit=crop&w=1200&q=80'
+	},
+	{
+		id: 'shot-healthcare-telemedicine-portal',
+		name: 'CareSync — Clinical Patient Portal',
+		category: 'Healthcare',
+		owner: 'national-cancer-institute',
+		licence: 'Unsplash',
+		sourceLink: 'https://unsplash.com/photos/person-using-laptop-computer-NFvdKIhxYlU',
+		palette: ['#F8FAFC', '#ECFDF5', '#0D9488', '#0F172A'],
+		fonts: 'Inter',
+		imageUrl: 'https://images.unsplash.com/photo-1576091160399-112ba8d25d1d?auto=format&fit=crop&w=1200&q=80'
+	},
+	{
+		id: 'shot-logistics-fleet-map-console',
+		name: 'RouteSphere — Fleet & Map Console',
+		category: 'Logistics & Fleet',
+		owner: 'tiger-lily',
+		licence: 'Pexels',
+		sourceLink: 'https://www.pexels.com/photo/warehouse-packages-logistics-4483610/',
+		palette: ['#0A101D', '#151F32', '#F59E0B', '#F8FAFC'],
+		fonts: 'Inter',
+		imageUrl: 'https://images.pexels.com/photos/4483610/pexels-photo-4483610.jpeg?auto=compress&cs=tinysrgb&w=1200'
+	},
+	{
+		id: 'shot-realestate-property-explorer',
+		name: 'HavenMap — Property Split UI',
+		category: 'Real Estate',
+		owner: 'expect-best',
+		licence: 'Pexels',
+		sourceLink: 'https://www.pexels.com/photo/modern-house-architecture-323780/',
+		palette: ['#F5F5F4', '#FFFFFF', '#059669', '#1C1917'],
+		fonts: 'Plus Jakarta Sans',
+		imageUrl: 'https://images.pexels.com/photos/323780/pexels-photo-323780.jpeg?auto=compress&cs=tinysrgb&w=1200'
+	},
+	{
+		id: 'shot-hospitality-dining-reservation',
+		name: 'BistroTable — Dining & Menu UI',
+		category: 'Food & Hospitality',
+		owner: 'chan-walrus',
+		licence: 'Pexels',
+		sourceLink: 'https://www.pexels.com/photo/food-plate-restaurant-958545/',
+		palette: ['#FFFBEB', '#1C1917', '#D97706', '#292524'],
+		fonts: 'Plus Jakarta Sans',
+		imageUrl: 'https://images.pexels.com/photos/958545/pexels-photo-958545.jpeg?auto=compress&cs=tinysrgb&w=1200'
+	},
+	{
+		id: 'shot-edtech-interactive-lms',
+		name: 'SkillForge — Course & Cohort LMS',
+		category: 'Education & LMS',
+		owner: 'julia-m-cameron',
+		licence: 'Pexels',
+		sourceLink: 'https://www.pexels.com/photo/online-learning-laptop-4144923/',
+		palette: ['#F8FAFC', '#EEF2FF', '#6366F1', '#0F172A'],
+		fonts: 'Inter',
+		imageUrl: 'https://images.pexels.com/photos/4144923/pexels-photo-4144923.jpeg?auto=compress&cs=tinysrgb&w=1200'
+	},
+	{
+		id: 'shot-booking-calendar-scheduler',
+		name: 'SlotWise — Studio Booking Flow',
+		category: 'Booking & Services',
+		owner: 'cottonbro-studio',
+		licence: 'Pexels',
+		sourceLink: 'https://www.pexels.com/photo/person-using-tablet-calendar-5082579/',
+		palette: ['#FFFFFF', '#F1F5F9', '#14B8A6', '#0F172A'],
+		fonts: 'Inter',
+		imageUrl: 'https://images.pexels.com/photos/5082579/pexels-photo-5082579.jpeg?auto=compress&cs=tinysrgb&w=1200'
+	},
+	{
+		id: 'shot-social-creator-community-feed',
+		name: 'CircleWave — Creator Community',
+		category: 'Social & Community',
+		owner: 'plann-design',
+		licence: 'Unsplash',
+		sourceLink: 'https://unsplash.com/photos/person-using-macbook-pro-on-table-xzU9L2p7s3c',
+		palette: ['#0D0F18', '#181C2B', '#F43F5E', '#F8FAFC'],
+		fonts: 'Space Grotesk',
+		imageUrl: 'https://images.unsplash.com/photo-1611162617474-5b21e879e113?auto=format&fit=crop&w=1200&q=80'
+	},
+	{
+		id: 'shot-mobile-ux-prototype-grid',
+		name: 'FlowKit — Mobile UX Flows',
+		category: 'Mobile Apps',
+		owner: 'ux-indonesia',
+		licence: 'Unsplash',
+		sourceLink: 'https://unsplash.com/photos/white-printer-paper-beside-green-plant-qC2n6RQU4Vw',
+		palette: ['#F4F6FB', '#FFFFFF', '#2563EB', '#0F172A'],
+		fonts: 'Inter',
+		imageUrl: 'https://images.unsplash.com/photo-1586717791821-3f44a563fa4c?auto=format&fit=crop&w=1200&q=80'
+	}
+];
+
+export async function fetchNodalTemplates(category?: string, query?: string): Promise<NodalTemplateCard[]> {
+	let items: NodalTemplateCard[] = [...CURATED_SEED_TEMPLATES];
+	try {
+		const endpoints = getDacdraftCloudEndpoints();
+		const res = await fetch(`${endpoints.siteUrl}/api/templates`);
+		if (res.ok) {
+			const data = await res.json() as { templates?: NodalTemplateCard[] };
+			if (Array.isArray(data.templates) && data.templates.length > 0) {
+				const seen = new Set(data.templates.map(t => t.id));
+				items = [...data.templates, ...CURATED_SEED_TEMPLATES.filter(t => !seen.has(t.id))];
+			}
+		}
+	} catch {
+		// Use curated offline-ready seed catalog
+	}
+	const cat = (category || '').trim().toLowerCase();
+	const q = (query || '').trim().toLowerCase();
+	return items.filter(t => {
+		if (cat && cat !== 'all' && cat !== 'all designs' && t.category.toLowerCase() !== cat) {
+			return false;
+		}
+		if (q && !`${t.name} ${t.category} ${t.owner} ${t.licence}`.toLowerCase().includes(q)) {
+			return false;
+		}
+		return true;
+	});
+}
 
 const SHARED_STYLE = `
 	body { font-family: var(--vscode-font-family); color: #E6EDE8; background: transparent; padding: 12px; margin: 0; font-size: 12px; }
@@ -142,42 +362,86 @@ export class NodalCanvasControlsViewProvider implements vscode.WebviewViewProvid
 }
 
 /**
- * Image-to-Design Template Store sidebar view.
+ * Image-to-Design Template Store sidebar view (Milestones S2, S3, S5).
+ * Features category filters, right-to-left horizontal card slider, owner & licence badges,
+ * and 1-click "Use & Customize" handoff to Nodal Agent.
  */
 export class NodalTemplateStoreViewProvider implements vscode.WebviewViewProvider {
 	public static readonly viewId = 'nodal.templateStoreView';
 
 	public resolveWebviewView(webviewView: vscode.WebviewView): void {
 		webviewView.webview.options = { enableScripts: true };
+		const cardsJson = JSON.stringify(CURATED_SEED_TEMPLATES);
 		webviewView.webview.html = `<!DOCTYPE html>
 <html lang="en">
-<head><meta charset="UTF-8"><style>${SHARED_STYLE}</style></head>
+<head><meta charset="UTF-8"><style>
+* { box-sizing: border-box; }
+body { font-family: var(--vscode-font-family); color: #E2E8F0; background: transparent; padding: 10px; margin: 0; font-size: 12px; }
+.top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.badge { padding: 2px 7px; border-radius: 99px; background: rgba(34,197,94,0.14); color: #4ADE80; font-size: 10px; font-weight: 600; letter-spacing: 0.04em; }
+.search { width: 100%; background: #0B1017; border: 1px solid rgba(255,255,255,0.1); color: #F1F5F9; border-radius: 7px; padding: 6px 9px; font-size: 11.5px; outline: none; margin-bottom: 8px; }
+.chips { display: flex; gap: 5px; overflow-x: auto; padding-bottom: 6px; margin-bottom: 8px; }
+.chip { white-space: nowrap; background: rgba(255,255,255,0.04); color: #94A3B8; border: 1px solid rgba(255,255,255,0.08); border-radius: 99px; padding: 3px 9px; font-size: 10.5px; cursor: pointer; }
+.chip.active { background: rgba(34,197,94,0.16); color: #4ADE80; border-color: rgba(34,197,94,0.45); }
+.grid { display: flex; flex-direction: column; gap: 10px; }
+.shot { background: #0E141C; border: 1px solid rgba(255,255,255,0.08); border-radius: 10px; overflow: hidden; transition: border-color 140ms ease; }
+.shot:hover { border-color: rgba(255,255,255,0.22); }
+.thumb { position: relative; height: 132px; background: #080C12; overflow: hidden; }
+.thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.meta { padding: 8px 10px; display: flex; flex-direction: column; gap: 5px; }
+.row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.title { font-weight: 600; font-size: 12px; color: #F8FAFC; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.use-btn { border: none; background: #22C55E; color: #051109; border-radius: 6px; padding: 3px 9px; font-size: 11px; font-weight: 600; cursor: pointer; flex-shrink: 0; }
+.dots { display: flex; gap: 3px; }
+.dot { width: 10px; height: 10px; border-radius: 50%; border: 1px solid rgba(255,255,255,0.22); }
+</style></head>
 <body>
-	<div class="card">
-		<div class="btn-row">
-			<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#22C55E" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
-			<strong>Image-to-Design Templates</strong>
-		</div>
-		<p class="explain">Select a free, licence-verified UI design image or upload a screenshot. Nodal extracts its colour palette, typography, spacing, and layout tokens into a design specification so the agent builds your app faithfully.</p>
-		<div class="btn-row" style="margin-top:10px;">
-			<button onclick="send('browse')">
-				<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-				Browse Templates
-			</button>
-		</div>
-		<p class="explain">All UI templates are free to use with owner attribution. Only AI generation uses DACdraft credits.</p>
+	<div class="top">
+		<strong style="font-size:12.5px;letter-spacing:0.01em;">Nodal UI Store</strong>
+		<span class="badge">FREE</span>
 	</div>
-
+	<input id="q" class="search" placeholder="Search designs..." oninput="render()" />
+	<div class="chips" id="chips"></div>
+	<div class="grid" id="grid"></div>
 	<script>
 		const vscode = acquireVsCodeApi();
-		function send(action) { vscode.postMessage({ action }); }
+		const templates = ${cardsJson};
+		const cats = ['All Designs', ...Array.from(new Set(templates.map(t => t.category)))];
+		let activeCat = 'All Designs';
+		function render() {
+			const q = (document.getElementById('q').value || '').trim().toLowerCase();
+			document.getElementById('chips').innerHTML = cats.map(c =>
+				'<button class="chip ' + (c === activeCat ? 'active' : '') + '" onclick="setCat(\\'' + c.replace(/'/g, "\\\\'") + '\\')">' + c + '</button>'
+			).join('');
+			const list = templates.filter(t =>
+				(activeCat === 'All Designs' || t.category === activeCat) &&
+				(!q || (t.name + ' ' + t.category + ' ' + t.owner).toLowerCase().includes(q))
+			);
+			document.getElementById('grid').innerHTML = list.map(t =>
+				'<div class="shot">' +
+					'<div class="thumb"><img src="' + t.imageUrl + '" alt="" loading="lazy" /></div>' +
+					'<div class="meta">' +
+						'<div class="row"><span class="title">' + t.name + '</span><button class="use-btn" onclick="useTpl(\\'' + t.id + '\\')">Use</button></div>' +
+						'<div class="row" style="font-size:10.5px;color:#64748B;"><span>' + t.owner + ' · ' + t.licence + '</span><span class="dots">' + t.palette.map(c => '<span class="dot" style="background:' + c + '"></span>').join('') + '</span></div>' +
+					'</div>' +
+				'</div>'
+			).join('');
+		}
+		function setCat(c) { activeCat = c; render(); }
+		function useTpl(id) {
+			const t = templates.find(x => x.id === id);
+			if (t) vscode.postMessage({ action: 'useTemplate', template: t });
+		}
+		render();
 	</script>
 </body>
 </html>`;
 
 		webviewView.webview.onDidReceiveMessage(async message => {
-			if (message.action === 'browse') {
-				await vscode.commands.executeCommand('nodal.openTemplateStore');
+			if (message.action === 'useTemplate' && message.template) {
+				const t = message.template as NodalTemplateCard;
+				const prompt = `Build a responsive Next.js page inspired by template "${t.name}" (id: ${t.id}, owner: ${t.owner}, licence: ${t.licence}, palette: ${t.palette.join(', ')}, fonts: ${t.fonts}). First propose a plan with propose_plan and wait for my approval before creating files.`;
+				await vscode.commands.executeCommand('workbench.action.chat.open', { query: `@nodal ${prompt}` });
 			}
 		});
 	}

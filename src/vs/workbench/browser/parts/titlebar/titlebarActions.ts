@@ -6,7 +6,8 @@
 import { ILocalizedString, localize, localize2 } from '../../../../nls.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
-import { openNodalAgentModeOverlay, setNodalAuthOverlayState, syncSidebarSignedOutSplash, type NodalAuthOverlayState } from './nodalAgentModeOverlay.js';
+import { handleNodalAgentEvent, openNodalAgentModeOverlay, setNodalAuthOverlayState, submitNodalPromptExternal, syncNodalWorkspaceFromIde, syncSidebarSignedOutSplash, type NodalAgentOverlayEvent, type NodalAuthOverlayState } from './nodalAgentModeOverlay.js';
+import { hookTemplateStoreActivityBarIcon, openNodalStoreOverlay } from './nodalStoreOverlay.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
@@ -304,17 +305,13 @@ registerAction2(class NodalTitleBarAgentModeAction extends Action2 {
 	constructor() {
 		super({
 			id: 'nodal.titleBar.openAgentMode',
-			title: localize2('nodal.openAgentMode', "Agent Mode"),
+			title: localize2('nodal.openAgentMode', "Agent"),
 			icon: Codicon.sparkle,
 			menu: [
 				{
 					id: MenuId.TitleBar,
 					group: TitleBarLeadingActionsGroup,
 					order: 1
-				},
-				{
-					id: MenuId.CommandCenter,
-					order: 100
 				}
 			]
 		});
@@ -358,10 +355,69 @@ registerAction2(class NodalSyncAuthOverlayAction extends Action2 {
 
 	run(accessor: ServicesAccessor, state?: NodalAuthOverlayState): void {
 		const commandService = accessor.get(ICommandService);
+		hookTemplateStoreActivityBarIcon(commandService);
 		if (state) {
 			setNodalAuthOverlayState(state, commandService);
 		} else {
 			syncSidebarSignedOutSplash(commandService);
+		}
+	}
+});
+
+registerAction2(class NodalSyncWorkspaceAction extends Action2 {
+	constructor() {
+		super({
+			id: 'nodal.workbench.syncWorkspace',
+			title: localize2('nodal.syncWorkspace', "Sync Nodal Active Workspace")
+		});
+	}
+
+	run(accessor: ServicesAccessor, info?: { name: string; path: string }): void {
+		if (info?.path) {
+			syncNodalWorkspaceFromIde(info, accessor.get(ICommandService));
+		}
+	}
+});
+
+registerAction2(class NodalSubmitFromStoreAction extends Action2 {
+	constructor() {
+		super({
+			id: 'nodal.internal.submitFromStore',
+			title: localize2('nodal.submitFromStore', "Send Store Design to Nodal Agent")
+		});
+	}
+
+	run(accessor: ServicesAccessor, prompt?: string): void {
+		if (prompt) {
+			submitNodalPromptExternal(prompt, accessor.get(ICommandService));
+		}
+	}
+});
+
+registerAction2(class NodalOpenStoreOverlayAction extends Action2 {
+	constructor() {
+		super({
+			id: 'nodal.workbench.openTemplateStore',
+			title: localize2('nodal.openStoreOverlay', "Open Nodal UI Store")
+		});
+	}
+
+	run(accessor: ServicesAccessor): void {
+		openNodalStoreOverlay(accessor.get(ICommandService));
+	}
+});
+
+registerAction2(class NodalAgentEventOverlayAction extends Action2 {
+	constructor() {
+		super({
+			id: 'nodal.workbench.agentEvent',
+			title: localize2('nodal.agentEvent', "Dispatch Nodal Agent Event")
+		});
+	}
+
+	run(_accessor: ServicesAccessor, event?: NodalAgentOverlayEvent): void {
+		if (event) {
+			handleNodalAgentEvent(event);
 		}
 	}
 });

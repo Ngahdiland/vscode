@@ -55,31 +55,28 @@ export class FileDialogService extends AbstractFileDialogService implements IFil
 			options.defaultUri = await this.defaultFilePath(schema);
 		}
 
+		// Prefer native OS File Explorer picker in Chrome/Edge whenever Web File System Access is available
+		const activeWindow = getActiveWindow();
+		if (WebFileSystemAccess.supported(activeWindow)) {
+			let fileHandle: FileSystemHandle | undefined = undefined;
+			try {
+				([fileHandle] = await activeWindow.showOpenFilePicker({ multiple: false }));
+			} catch {
+				return; // User cancelled native File Explorer dialog
+			}
+			if (WebFileSystemAccess.isFileSystemFileHandle(fileHandle)) {
+				const uri = await this.fileSystemProvider.registerFileHandle(fileHandle);
+				this.addFileToRecentlyOpened(uri);
+				await this.openerService.open(uri, { fromUserGesture: true, editorOptions: { pinned: true } });
+				return;
+			}
+		}
+
 		if (this.shouldUseSimplified(schema)) {
 			return super.pickFileAndOpenSimplified(schema, options, false);
 		}
 
-		const activeWindow = getActiveWindow();
-		if (!WebFileSystemAccess.supported(activeWindow)) {
-			return this.showUnsupportedBrowserWarning('open');
-		}
-
-		let fileHandle: FileSystemHandle | undefined = undefined;
-		try {
-			([fileHandle] = await activeWindow.showOpenFilePicker({ multiple: false }));
-		} catch (error) {
-			return; // `showOpenFilePicker` will throw an error when the user cancels
-		}
-
-		if (!WebFileSystemAccess.isFileSystemFileHandle(fileHandle)) {
-			return;
-		}
-
-		const uri = await this.fileSystemProvider.registerFileHandle(fileHandle);
-
-		this.addFileToRecentlyOpened(uri);
-
-		await this.openerService.open(uri, { fromUserGesture: true, editorOptions: { pinned: true } });
+		return this.showUnsupportedBrowserWarning('open');
 	}
 
 	async pickFolderAndOpen(options: IPickAndOpenOptions): Promise<void> {

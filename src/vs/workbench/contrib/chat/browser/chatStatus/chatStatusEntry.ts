@@ -194,18 +194,9 @@ export class ChatStatusBarEntry extends Disposable implements IWorkbenchContribu
 	}
 
 	private update(): void {
-		const sentiment = this.chatEntitlementService.sentiment;
-		if (!sentiment.hidden) {
-			const props = this.getEntryProps();
-			if (this.entry) {
-				this.entry.update(props);
-			} else {
-				this.entry = this.statusbarService.addEntry(props, 'chat.statusBarEntry', StatusbarAlignment.RIGHT, { location: { id: 'status.editor.mode', priority: 100.1 }, alignment: StatusbarAlignment.RIGHT });
-			}
-		} else {
-			this.entry?.dispose();
-			this.entry = undefined;
-		}
+		// Nodal: remove legacy Copilot robot icon from the bottom-right status bar
+		this.entry?.dispose();
+		this.entry = undefined;
 	}
 
 	private showDashboard(): boolean {

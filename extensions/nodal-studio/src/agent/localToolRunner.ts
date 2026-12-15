@@ -10,6 +10,7 @@ import { promisify } from 'util';
 import { HighlightedElementContext, NodalToolCall, NodalToolResult } from './agentTypes';
 import { NodalSafetyWall } from './safetyWall';
 import { NodalSnapshotManager, SnapshotRestoreHost } from './snapshotManager';
+import { getDacdraftCloudEndpoints } from '../cloudConfig';
 
 const execAsync = promisify(exec);
 
@@ -98,6 +99,14 @@ export class NodalLocalToolRunner {
 					return await this.runCommand(call);
 				case 'read_highlighted_element':
 					return this.runReadHighlightedElement(call);
+				case 'web_search':
+					return await this.runWebSearch(call);
+				case 'read_web_page':
+					return await this.runReadWebPage(call);
+				case 'search_templates':
+					return await this.runSearchTemplates(call);
+				case 'get_template':
+					return await this.runGetTemplate(call);
 				default:
 					return {
 						toolCallId: call.id,
@@ -489,5 +498,158 @@ export class NodalLocalToolRunner {
 			ok: true,
 			output: { highlighted: true, element: ctx }
 		};
+	}
+
+	private async runWebSearch(call: NodalToolCall): Promise<NodalToolResult> {
+		const query = String(call.input.query ?? '').trim();
+		const maxResults = Math.min(8, Math.max(1, Number(call.input.maxResults ?? 5)));
+		if (!query) {
+			return { toolCallId: call.id, name: 'web_search', ok: false, output: null, error: 'Missing query.' };
+		}
+		this.onNarrate?.(`Searching the web for "${query}"`);
+		try {
+			const url = `https://api.duckduckgo.com/?q=${encodeURIComponent(query)}&format=json&no_html=1&skip_disambig=1`;
+			const res = await fetch(url, { headers: { Accept: 'application/json' } });
+			if (!res.ok) {
+				throw new Error(`HTTP ${res.status}`);
+			}
+			const data = await res.json() as {
+				Heading?: string;
+				AbstractText?: string;
+				AbstractURL?: string;
+				RelatedTopics?: Array<{ Text?: string; FirstURL?: string; Topics?: Array<{ Text?: string; FirstURL?: string }> }>;
+			};
+			const items: Array<{ title: string; url: string }> = [];
+			if (data.AbstractText && data.AbstractURL) {
+				items.push({ title: `${data.Heading ? `${data.Heading}: ` : ''}${data.AbstractText}`, url: data.AbstractURL });
+			}
+			for (const t of data.RelatedTopics ?? []) {
+				if (items.length >= maxResults) { break; }
+				if (t.Text && t.FirstURL) {
+					items.push({ title: t.Text, url: t.FirstURL });
+				} else if (Array.isArray(t.Topics)) {
+					for (const sub of t.Topics) {
+						if (items.length >= maxResults) { break; }
+						if (sub.Text && sub.FirstURL) {
+							items.push({ title: sub.Text, url: sub.FirstURL });
+						}
+					}
+				}
+			}
+			return {
+				toolCallId: call.id,
+				name: 'web_search',
+				ok: true,
+				output: { query, count: items.length, results: items }
+			};
+		} catch (err) {
+			return {
+				toolCallId: call.id,
+				name: 'web_search',
+				ok: false,
+				output: null,
+				error: `Web search unavailable (offline or slow network): ${err instanceof Error ? err.message : String(err)}`
+			};
+		}
+	}
+
+	private async runReadWebPage(call: NodalToolCall): Promise<NodalToolResult> {
+		const rawUrl = String(call.input.url ?? '').trim();
+		if (!/^https?:\/\//i.test(rawUrl)) {
+			return { toolCallId: call.id, name: 'read_web_page', ok: false, output: null, error: 'URL must start with http:// or https://.' };
+		}
+		this.onNarrate?.(`Reading ${rawUrl}`);
+		try {
+			const res = await fetch(rawUrl, { headers: { 'User-Agent': 'Nodal-Agent/2.0' } });
+			if (!res.ok) {
+				throw new Error(`HTTP ${res.status}`);
+			}
+			const html = await res.text();
+			const plain = html
+				.replace(/<script[\s\S]*?<\/script>/gi, ' ')
+				.replace(/<style[\s\S]*?<\/style>/gi, ' ')
+				.replace(/<[^>]+>/g, ' ')
+				.replace(/\s+/g, ' ')
+				.trim()
+				.slice(0, 12000);
+			return {
+				toolCallId: call.id,
+				name: 'read_web_page',
+				ok: true,
+				output: { url: rawUrl, length: plain.length, content: plain }
+			};
+		} catch (err) {
+			return {
+				toolCallId: call.id,
+				name: 'read_web_page',
+				ok: false,
+				output: null,
+				error: `Could not read page: ${err instanceof Error ? err.message : String(err)}`
+			};
+		}
+	}
+
+	private async runSearchTemplates(call: NodalToolCall): Promise<NodalToolResult> {
+		const query = String(call.input.query ?? '').trim();
+		const category = String(call.input.category ?? '').trim();
+		this.onNarrate?.(`Searching Nodal Template Store${query ? ` for "${query}"` : ''}`);
+		try {
+			const endpoints = getDacdraftCloudEndpoints();
+			const qs = new URLSearchParams();
+			if (query) { qs.set('q', query); }
+			if (category) { qs.set('category', category); }
+			const res = await fetch(`${endpoints.siteUrl}/api/templates${qs.toString() ? `?${qs.toString()}` : ''}`);
+			if (!res.ok) {
+				throw new Error(`HTTP ${res.status}`);
+			}
+			const data = await res.json() as Record<string, unknown>;
+			return {
+				toolCallId: call.id,
+				name: 'search_templates',
+				ok: true,
+				output: {
+					...(data && typeof data === 'object' ? data : { data }),
+					approvalGate: 'Present matching templates with owner and licence, then call propose_plan and wait for user approval before generating code.'
+				}
+			};
+		} catch (err) {
+			return {
+				toolCallId: call.id,
+				name: 'search_templates',
+				ok: false,
+				output: null,
+				error: `Template Store search failed: ${err instanceof Error ? err.message : String(err)}`
+			};
+		}
+	}
+
+	private async runGetTemplate(call: NodalToolCall): Promise<NodalToolResult> {
+		const id = String(call.input.id ?? '').trim();
+		if (!id) {
+			return { toolCallId: call.id, name: 'get_template', ok: false, output: null, error: 'Missing template id.' };
+		}
+		this.onNarrate?.(`Loading template "${id}" from Nodal Template Store`);
+		try {
+			const endpoints = getDacdraftCloudEndpoints();
+			const res = await fetch(`${endpoints.siteUrl}/api/templates/${encodeURIComponent(id)}`);
+			if (!res.ok) {
+				throw new Error(`HTTP ${res.status}`);
+			}
+			const data = await res.json();
+			return {
+				toolCallId: call.id,
+				name: 'get_template',
+				ok: true,
+				output: data
+			};
+		} catch (err) {
+			return {
+				toolCallId: call.id,
+				name: 'get_template',
+				ok: false,
+				output: null,
+				error: `Could not load template "${id}": ${err instanceof Error ? err.message : String(err)}`
+			};
+		}
 	}
 }

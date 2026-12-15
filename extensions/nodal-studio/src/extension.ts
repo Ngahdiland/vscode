@@ -11,6 +11,9 @@ import * as vscode from 'vscode';
 
 const execAsync = promisify(exec);
 import { NodalLocalToolRunner } from './agent/localToolRunner';
+import { NodalConversationMessage, HighlightedElementContext } from './agent/agentTypes';
+import { runNodalAgentLoop } from './agent/nodalAgentLoop';
+import { resolveElementSource } from './agent/sourceMapper';
 import { registerNodalChatParticipant } from './agent/nodalChatParticipant';
 import { NodalSafetyWall } from './agent/safetyWall';
 import { NodalSnapshotManager } from './agent/snapshotManager';
@@ -22,7 +25,7 @@ import { NodalUpdaterService } from './updater/nodalUpdater';
 import { NodalAgentUiController } from './views/agentUiBridge';
 import { NodalAgentModePanel, NodalAgentSidebarProvider } from './views/agentWorkspaceViews';
 import { NodalCanvasPanel } from './views/canvasPanel';
-import { NodalTemplateStoreViewProvider } from './views/sidebarViews';
+import { fetchNodalTemplates, NodalTemplateStoreViewProvider } from './views/sidebarViews';
 import { NodalVoiceController } from './voice/nodalVoice';
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -58,19 +61,7 @@ export function activate(context: vscode.ExtensionContext): void {
 		vscode.commands.registerCommand('nodal.voiceDictate', () => voiceController.startVoiceDictation()),
 		vscode.commands.registerCommand('nodal.liveVoiceChat', () => voiceController.startLiveVoiceChat()),
 		vscode.commands.registerCommand('nodal.openTemplateStore', async () => {
-			const endpoints = getDacdraftCloudEndpoints();
-			const action = await vscode.window.showQuickPick(
-				[
-					{ label: '$(extensions) Open Template Store Sidebar', id: 'sidebar' },
-					{ label: '$(globe) Open DACdraft Template Catalogue in Browser', id: 'web' }
-				],
-				{ title: 'Nodal Template Store' }
-			);
-			if (action?.id === 'sidebar') {
-				await vscode.commands.executeCommand('nodal.templateStoreView.focus');
-			} else if (action?.id === 'web') {
-				await vscode.env.openExternal(vscode.Uri.parse(`${endpoints.siteUrl}/applications/nodal`));
-			}
+			await vscode.commands.executeCommand('nodal.workbench.openTemplateStore');
 		}),
 		vscode.commands.registerCommand('nodal.switchMode', async () => {
 			const picked = await vscode.window.showQuickPick(
@@ -208,28 +199,63 @@ export function activate(context: vscode.ExtensionContext): void {
 			walk(root);
 			return files;
 		}),
-		vscode.commands.registerCommand('nodal.internal.runTerminal', async (command: string) => {
+		vscode.commands.registerCommand('nodal.internal.runTerminal', async (command: string, customCwd?: string) => {
 			const folder = vscode.workspace.workspaceFolders?.[0];
-			if (!folder || !command?.trim()) {
-				return { output: 'No workspace folder open.', exitCode: 1 };
+			const cwd = (customCwd && fs.existsSync(customCwd)) ? customCwd : folder?.uri.fsPath;
+			if (!cwd || !command?.trim()) {
+				return { output: 'No project folder path available.', exitCode: 1, cwd: cwd ?? '' };
 			}
 			try {
 				const { stdout, stderr } = await execAsync(command.trim(), {
-					cwd: folder.uri.fsPath,
+					cwd,
 					timeout: 30000,
 					maxBuffer: 512 * 1024
 				});
 				return {
 					output: `${stdout}${stderr ? `\n${stderr}` : ''}`.trim() || '(completed with no output)',
-					exitCode: 0
+					exitCode: 0,
+					cwd
 				};
 			} catch (err) {
 				const e = err as { code?: number; stdout?: string; stderr?: string; message?: string };
 				return {
 					output: `${e.stdout ?? ''}\n${e.stderr ?? ''}\n${e.message ?? ''}`.trim(),
-					exitCode: e.code ?? 1
+					exitCode: e.code ?? 1,
+					cwd
 				};
 			}
+		}),
+		vscode.commands.registerCommand('nodal.internal.getMachineCommandHistory', () => {
+			const candidates: string[] = [];
+			if (process.env.APPDATA) {
+				candidates.push(path.join(process.env.APPDATA, 'Microsoft', 'Windows', 'PowerShell', 'PSReadLine', 'ConsoleHost_history.txt'));
+			}
+			if (process.env.USERPROFILE) {
+				candidates.push(path.join(process.env.USERPROFILE, '.bash_history'));
+			}
+			for (const file of candidates) {
+				try {
+					if (fs.existsSync(file)) {
+						const lines = fs.readFileSync(file, 'utf8')
+							.split(/\r?\n/)
+							.map(l => l.trim())
+							.filter(Boolean);
+						// Return newest unique commands first (up to 80)
+						const seen = new Set<string>();
+						const recent: string[] = [];
+						for (let i = lines.length - 1; i >= 0 && recent.length < 80; i--) {
+							if (!seen.has(lines[i])) {
+								seen.add(lines[i]);
+								recent.push(lines[i]);
+							}
+						}
+						return recent;
+					}
+				} catch {
+					// Try next candidate
+				}
+			}
+			return [];
 		}),
 		vscode.commands.registerCommand('nodal.internal.openFile', async (relPath: string) => {
 			const folder = vscode.workspace.workspaceFolders?.[0];
@@ -240,12 +266,14 @@ export function activate(context: vscode.ExtensionContext): void {
 			const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(safe.absPath));
 			await vscode.window.showTextDocument(doc, { preview: false });
 		}),
-		vscode.commands.registerCommand('nodal.internal.listFileTree', () => {
-			const folder = vscode.workspace.workspaceFolders?.[0];
-			if (!folder) {
+		vscode.commands.registerCommand('nodal.internal.listFileTree', (targetRoot?: string) => {
+			const root = (typeof targetRoot === 'string' && targetRoot.trim() && fs.existsSync(targetRoot.trim()))
+				? targetRoot.trim()
+				: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+			if (!root) {
 				return null;
 			}
-			const root = folder.uri.fsPath;
+			const folderName = path.basename(root) || root;
 			const ignored = new Set(['node_modules', '.git', '.next', 'out', 'dist', '.build', '.nodal', '.turbo']);
 			interface TreeNode {
 				name: string;
@@ -287,7 +315,7 @@ export function activate(context: vscode.ExtensionContext): void {
 				return [...dirs, ...files].slice(0, 80);
 			};
 			return {
-				name: folder.name,
+				name: folderName,
 				path: '',
 				kind: 'directory' as const,
 				children: buildTree(root, 0)
@@ -340,18 +368,456 @@ export function activate(context: vscode.ExtensionContext): void {
 				void vscode.window.showWarningMessage(`Could not install ${extId}: ${err instanceof Error ? err.message : String(err)}`);
 				return false;
 			}
+		}),
+		vscode.commands.registerCommand('nodal.internal.readFilePreview', (relPath: string, targetRoot?: string) => {
+			const root = (typeof targetRoot === 'string' && targetRoot.trim() && fs.existsSync(targetRoot.trim()))
+				? targetRoot.trim()
+				: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+			if (!root || !relPath) {
+				return null;
+			}
+			try {
+				const safe = safetyWall.resolveSafeWorkspacePath(root, relPath);
+				if (safetyWall.isSecretFile(safe.relPath)) {
+					return { path: safe.relPath, content: '(Protected secret file hidden from preview)' };
+				}
+				const content = fs.readFileSync(safe.absPath, 'utf8');
+				return { path: safe.relPath, content: content.slice(0, 25000) };
+			} catch {
+				return null;
+			}
+		}),
+		vscode.commands.registerCommand('nodal.internal.revealInExplorer', async (targetRoot?: string) => {
+			const root = (typeof targetRoot === 'string' && targetRoot.trim() && fs.existsSync(targetRoot.trim()))
+				? targetRoot.trim()
+				: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+			if (root) {
+				await vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(root));
+			}
+		}),
+		vscode.commands.registerCommand('nodal.internal.pickFolderDialog', async (initialDir?: string) => {
+			const defaultUri = (typeof initialDir === 'string' && initialDir.trim() && fs.existsSync(initialDir.trim()))
+				? vscode.Uri.file(initialDir.trim())
+				: vscode.workspace.workspaceFolders?.[0]?.uri;
+			const uris = await vscode.window.showOpenDialog({
+				canSelectFiles: false,
+				canSelectFolders: true,
+				canSelectMany: false,
+				defaultUri,
+				openLabel: 'Select Folder',
+				title: 'Open Folder'
+			});
+			const picked = uris?.[0]?.fsPath;
+			if (!picked) {
+				return { cancelled: true };
+			}
+			return { cancelled: false, path: picked };
+		}),
+		vscode.commands.registerCommand('nodal.internal.cloneGithubRepo', async (repoUrl: string, parentDir?: string) => {
+			const cleanUrl = (repoUrl || '').trim();
+			if (!/^https?:\/\/(www\.)?github\.com\/[^\s]+/i.test(cleanUrl) && !/^git@github\.com:[^\s]+/i.test(cleanUrl)) {
+				return { ok: false, error: 'Enter a valid GitHub repository URL (e.g. https://github.com/owner/repo).' };
+			}
+			const baseDir = (parentDir && parentDir.trim() && fs.existsSync(parentDir.trim()))
+				? parentDir.trim()
+				: (vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ? path.dirname(vscode.workspace.workspaceFolders[0].uri.fsPath) : require('os').homedir());
+			const repoName = cleanUrl.replace(/\.git$/i, '').split('/').filter(Boolean).pop() || `repo-${Date.now().toString(36)}`;
+			const targetDir = path.join(baseDir, repoName);
+			try {
+				if (fs.existsSync(targetDir)) {
+					return { ok: true, name: repoName, path: targetDir, existed: true };
+				}
+				await execAsync(`git clone "${cleanUrl}" "${targetDir}"`, { timeout: 120000, maxBuffer: 4 * 1024 * 1024 });
+				return { ok: true, name: repoName, path: targetDir };
+			} catch (err) {
+				const msg = err instanceof Error ? err.message : String(err);
+				return { ok: false, error: `Git clone failed: ${msg.slice(0, 240)}` };
+			}
+		}),
+		vscode.commands.registerCommand('nodal.internal.createProjectFolder', async (parentDir: string, folderName: string) => {
+			const cleanName = (folderName || '').trim().replace(/[<>:"/\\|?*]+/g, '-');
+			const baseDir = (parentDir || '').trim() || vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || '';
+			if (!cleanName || !baseDir) {
+				return null;
+			}
+			try {
+				const target = path.join(baseDir, cleanName);
+				fs.mkdirSync(target, { recursive: true });
+				return { name: cleanName, path: target };
+			} catch (err) {
+				console.error('[nodal-studio] createProjectFolder error:', err);
+				return null;
+			}
+		}),
+		vscode.commands.registerCommand('nodal.internal.setHighlightedElement', (payload: {
+			tagName?: string;
+			label?: string;
+			className?: string;
+			textContent?: string;
+			domPath?: string;
+			computedStyles?: Record<string, string>;
+			pageLayoutSummary?: string;
+			screenshotBase64?: string;
+			workspacePath?: string;
+		} | null) => {
+			if (!payload) {
+				NodalCanvasPanel.setHighlightedElement(null);
+				return null;
+			}
+			const root = (payload.workspacePath && fs.existsSync(payload.workspacePath))
+				? payload.workspacePath
+				: (vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || '');
+			const mapped = root ? resolveElementSource(root, {
+				tagName: payload.tagName,
+				className: payload.className,
+				textContent: payload.textContent
+			}) : null;
+			const full: HighlightedElementContext = {
+				tagName: payload.tagName || 'div',
+				label: payload.label,
+				className: payload.className,
+				textContent: payload.textContent,
+				domPath: payload.domPath,
+				sourceFile: mapped?.sourceFile,
+				startLine: mapped?.startLine,
+				endLine: mapped?.endLine,
+				computedStyles: payload.computedStyles,
+				pageLayoutSummary: payload.pageLayoutSummary,
+				screenshotBase64: payload.screenshotBase64,
+				capturedAt: Date.now()
+			};
+			NodalCanvasPanel.setHighlightedElement(full);
+			return full;
+		}),
+		vscode.commands.registerCommand('nodal.internal.listTemplates', async (category?: string, query?: string) => {
+			return await fetchNodalTemplates(category, query);
+		}),
+		vscode.commands.registerCommand('nodal.internal.readAgentsRulebook', (workspacePath?: string) => {
+			const root = (workspacePath && fs.existsSync(workspacePath))
+				? workspacePath
+				: (vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || '');
+			const defaultTemplate = [
+				'# AGENTS.md — Nodal Project Rulebook',
+				'',
+				'## Priorities',
+				'- UI craft and responsiveness come first. Backend support follows cleanly.',
+				'- Never use Unicode emojis in code, comments, or UI copy. Use crisp SVG icons or Codicons.',
+				'',
+				'## Honesty & Safety',
+				'- Never claim a file was edited, a command ran, or a build passed unless actually executed via tools.',
+				'- Every file edit must go through Nodal snapshots so 1-click Undo always works.',
+				'- Ask permission before deleting files, installing packages, or running destructive commands.',
+				'',
+				'## Templates & Licences',
+				'- Always credit template owner and licence. Pause for user approval before generating from a template.'
+			].join('\n');
+			if (!root) {
+				return { exists: false, path: '', content: defaultTemplate };
+			}
+			const filePath = path.join(root, 'AGENTS.md');
+			try {
+				if (fs.existsSync(filePath)) {
+					return { exists: true, path: filePath, content: fs.readFileSync(filePath, 'utf8') };
+				}
+			} catch {
+				// Fall through to default template
+			}
+			return { exists: false, path: filePath, content: defaultTemplate };
+		}),
+		vscode.commands.registerCommand('nodal.internal.saveAgentsRulebook', (workspacePath: string, content: string) => {
+			const root = (workspacePath && fs.existsSync(workspacePath))
+				? workspacePath
+				: (vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || '');
+			if (!root || typeof content !== 'string') {
+				return { ok: false, error: 'Open a project folder first.' };
+			}
+			try {
+				const filePath = path.join(root, 'AGENTS.md');
+				fs.writeFileSync(filePath, content, 'utf8');
+				return { ok: true, path: filePath };
+			} catch (err) {
+				return { ok: false, error: err instanceof Error ? err.message : String(err) };
+			}
+		}),
+		vscode.commands.registerCommand('nodal.internal.completeWebAuth', async (payload: { token: string; provider?: string; email?: string; name?: string }) => {
+			await authService.setSessionFromWebHandoff(payload);
+		}),
+		vscode.commands.registerCommand('nodal.internal.checkGitPushed', async (workspacePath?: string) => {
+			const root = (workspacePath && fs.existsSync(workspacePath))
+				? workspacePath
+				: (vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || '');
+			if (!root) {
+				return { isGitRepo: false, hasRemote: false, isPushed: false };
+			}
+			try {
+				await execAsync('git rev-parse --is-inside-work-tree', { cwd: root, timeout: 4000 });
+				let hasRemote = false;
+				let ahead = 0;
+				try {
+					await execAsync('git rev-parse --abbrev-ref --symbolic-full-name @{u}', { cwd: root, timeout: 4000 });
+					hasRemote = true;
+					const { stdout: aheadOut } = await execAsync('git rev-list --count @{u}..HEAD', { cwd: root, timeout: 4000 });
+					ahead = parseInt((aheadOut || '0').trim(), 10) || 0;
+				} catch {
+					hasRemote = false;
+				}
+				const { stdout: statusOut } = await execAsync('git status --porcelain', { cwd: root, timeout: 4000 });
+				const hasDirty = Boolean((statusOut || '').trim());
+				// If a remote upstream exists and HEAD is already pushed (ahead === 0 and no local dirty edits), prompt before local rewind
+				return { isGitRepo: true, hasRemote, isPushed: hasRemote && ahead === 0 && !hasDirty };
+			} catch {
+				return { isGitRepo: false, hasRemote: false, isPushed: false };
+			}
+		}),
+		vscode.commands.registerCommand('nodal.internal.rewindRuns', async (runIds: string[], workspacePath?: string) => {
+			const root = (workspacePath && fs.existsSync(workspacePath))
+				? workspacePath
+				: (vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || '');
+			if (!root || !Array.isArray(runIds) || runIds.length === 0) {
+				return { restoredCount: 0, deletedCount: 0 };
+			}
+			const runner = new NodalLocalToolRunner({
+				workspaceRoot: root,
+				snapshots: snapshotManager,
+				safetyWall,
+				onFileEdited: () => NodalCanvasPanel.refreshPreview()
+			});
+			let restoredCount = 0;
+			let deletedCount = 0;
+			for (let i = runIds.length - 1; i >= 0; i--) {
+				const rid = runIds[i];
+				if (!rid) { continue; }
+				const res = await snapshotManager.restoreRun(rid, runner.createRestoreHost());
+				restoredCount += res.restoredFiles.length;
+				deletedCount += res.deletedFiles.length;
+			}
+			return { restoredCount, deletedCount };
+		}),
+		vscode.commands.registerCommand('nodal.internal.getRunDiffs', (runId?: string) => {
+			const targetRunId = runId || snapshotManager.getLatestRunId();
+			if (!targetRunId) {
+				return { runId: null, files: [] };
+			}
+			const snaps = snapshotManager.getSnapshots().filter(s => s.runId === targetRunId);
+			const byFile = new Map<string, { path: string; existedBefore: boolean; diff: string }>();
+			for (const snap of snaps) {
+				for (const [relPath, entry] of Object.entries(snap.files)) {
+					byFile.set(relPath, {
+						path: relPath,
+						existedBefore: entry.existedBefore,
+						diff: entry.diff || '(modified)'
+					});
+				}
+			}
+			return { runId: targetRunId, files: Array.from(byFile.values()) };
 		})
 	);
 
-	const syncOverlayAuth = () => {
+	const activeOverlayRuns = new Map<string, vscode.CancellationTokenSource>();
+	context.subscriptions.push(
+		vscode.commands.registerCommand('nodal.internal.cancelAgentTurn', (chatId?: string) => {
+			if (chatId) {
+				const cts = activeOverlayRuns.get(chatId);
+				cts?.cancel();
+				activeOverlayRuns.delete(chatId);
+				return;
+			}
+			for (const cts of activeOverlayRuns.values()) {
+				cts.cancel();
+			}
+			activeOverlayRuns.clear();
+		}),
+		vscode.commands.registerCommand('nodal.internal.runAgentTurn', async (payload: {
+			chatId: string;
+			messageId: string;
+			prompt: string;
+			model?: string;
+			workspacePath?: string;
+			history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+		}) => {
+			if (!payload?.prompt || !payload?.chatId) {
+				return;
+			}
+			const existing = activeOverlayRuns.get(payload.chatId);
+			existing?.cancel();
+			existing?.dispose();
+			const cts = new vscode.CancellationTokenSource();
+			activeOverlayRuns.set(payload.chatId, cts);
+
+			const folder = vscode.workspace.workspaceFolders?.[0];
+			const workspaceRoot = (payload.workspacePath && fs.existsSync(payload.workspacePath))
+				? payload.workspacePath
+				: (folder?.uri.fsPath || '');
+			const workspaceName = workspaceRoot ? path.basename(workspaceRoot) : 'Nodal Workspace';
+			const session = authService.getSession();
+			const endpoints = getDacdraftCloudEndpoints();
+			const model = payload.model || 'claude-sonnet-4-6';
+
+			const emit = (ev: Record<string, unknown>) => {
+				void vscode.commands.executeCommand('nodal.workbench.agentEvent', {
+					chatId: payload.chatId,
+					messageId: payload.messageId,
+					...ev
+				});
+			};
+
+			if (!workspaceRoot) {
+				emit({ type: 'error', message: 'Open a project folder first so Nodal Agent knows which codebase to inspect and edit.' });
+				activeOverlayRuns.delete(payload.chatId);
+				cts.dispose();
+				return;
+			}
+
+			emit({ type: 'status', status: 'thinking', text: `Connecting to ${model}...` });
+
+			const overlayStream = {
+				markdown(value: string | vscode.MarkdownString) {
+					const text = typeof value === 'string' ? value : value.value;
+					if (text) {
+						emit({ type: 'delta', text });
+					}
+				},
+				progress(value: string) {
+					if (value) {
+						const lower = value.toLowerCase();
+						const phase = lower.includes('running command') || lower.includes('executing')
+							? 'running_cmd'
+							: lower.includes('waiting') || lower.includes('approval') || lower.includes('permission')
+								? 'awaiting_approval'
+								: 'thinking';
+						emit({ type: 'status', status: phase, text: value });
+						emit({ type: 'narration', text: value });
+					}
+				},
+				button(cmd: vscode.Command) {
+					emit({ type: 'status', status: 'awaiting_approval', text: `Waiting for approval: ${cmd.title}` });
+					emit({
+						type: 'button',
+						title: cmd.title,
+						command: cmd.command,
+						args: cmd.arguments ?? []
+					});
+				}
+			} as unknown as vscode.ChatResponseStream;
+
+			const history: NodalConversationMessage[] = (payload.history ?? []).slice(-10).map(m => ({
+				role: m.role,
+				content: m.content
+			}));
+
+			try {
+				const result = await runNodalAgentLoop({
+					prompt: payload.prompt,
+					history,
+					gatewayUrl: `${endpoints.siteUrl}/api/agent`,
+					token: session?.token || 'dev-local-session',
+					model,
+					workspaceRoot,
+					workspaceName,
+					stream: overlayStream,
+					cancellationToken: cts.token,
+					snapshots: snapshotManager,
+					safetyWall,
+					tierCoordinator,
+					getHighlightedElement: () => NodalCanvasPanel.getHighlightedElement(),
+					onPreviewRefresh: (relPath) => {
+						emit({ type: 'file_edited', path: relPath });
+						NodalCanvasPanel.refreshPreview();
+					}
+				});
+
+				emit({
+					type: 'done',
+					runId: result.runId,
+					modifiedFiles: result.modifiedFiles,
+					creditsSpent: result.creditsSpent,
+					creditsRemaining: result.creditsRemaining,
+					interrupted: result.interrupted
+				});
+			} catch (err) {
+				const msg = err instanceof Error ? err.message : String(err);
+				emit({ type: 'error', message: msg });
+			} finally {
+				if (activeOverlayRuns.get(payload.chatId) === cts) {
+					activeOverlayRuns.delete(payload.chatId);
+				}
+				cts.dispose();
+			}
+		})
+	);
+
+	const syncOverlayAuth = async () => {
 		const session = authService.getSession();
-		void vscode.commands.executeCommand('nodal.workbench.syncAuthState', session
-			? { signedIn: true, name: session.displayName, email: session.email, provider: session.provider }
-			: { signedIn: false }
-		);
+		if (!session) {
+			void vscode.commands.executeCommand('nodal.workbench.syncAuthState', { signedIn: false });
+			return;
+		}
+
+		let credits = 100;
+		let plan = 'Free';
+		let modelUsage: Array<{ modelId: string; creditsUsed: number; requests: number }> = [];
+
+		try {
+			const endpoints = getDacdraftCloudEndpoints();
+			const res = await fetch(endpoints.meApiUrl, {
+				headers: { Authorization: `Bearer ${session.token}` }
+			});
+			if (res.ok) {
+				const data = await res.json() as {
+					user?: { credits?: number; plan?: string };
+					recentUsage?: Array<{ modelId?: string; creditsUsed?: number }>;
+				};
+				if (typeof data.user?.credits === 'number') {
+					credits = data.user.credits;
+				}
+				if (typeof data.user?.plan === 'string' && data.user.plan) {
+					plan = data.user.plan;
+				}
+				if (Array.isArray(data.recentUsage)) {
+					const byModel = new Map<string, { creditsUsed: number; requests: number }>();
+					for (const row of data.recentUsage) {
+						const mid = row.modelId || 'claude-sonnet-4-6';
+						const cur = byModel.get(mid) ?? { creditsUsed: 0, requests: 0 };
+						cur.creditsUsed += Number(row.creditsUsed || 0);
+						cur.requests += 1;
+						byModel.set(mid, cur);
+					}
+					modelUsage = Array.from(byModel.entries()).map(([modelId, v]) => ({
+						modelId,
+						creditsUsed: v.creditsUsed,
+						requests: v.requests
+					}));
+				}
+			}
+		} catch {
+			// Fall back to cached session details when offline
+		}
+
+		void vscode.commands.executeCommand('nodal.workbench.syncAuthState', {
+			signedIn: true,
+			name: session.displayName,
+			email: session.email,
+			provider: session.provider,
+			credits,
+			plan,
+			modelUsage
+		});
 	};
-	context.subscriptions.push(authService.onDidChangeSession(syncOverlayAuth));
-	setTimeout(syncOverlayAuth, 800);
+	context.subscriptions.push(authService.onDidChangeSession(() => { void syncOverlayAuth(); }));
+	const syncOverlayWorkspace = () => {
+		const folder = vscode.workspace.workspaceFolders?.[0];
+		if (folder) {
+			void vscode.commands.executeCommand('nodal.workbench.syncWorkspace', {
+				name: folder.name,
+				path: folder.uri.fsPath
+			});
+		}
+	};
+	context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(() => syncOverlayWorkspace()));
+	setTimeout(() => {
+		void syncOverlayAuth();
+		syncOverlayWorkspace();
+	}, 800);
 
 	try {
 		context.subscriptions.push(registerNodalChatParticipant(context, authService, snapshotManager, safetyWall, tierCoordinator));

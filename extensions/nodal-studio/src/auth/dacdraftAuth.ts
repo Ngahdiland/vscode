@@ -7,6 +7,14 @@ import * as vscode from 'vscode';
 import { getDacdraftCloudEndpoints } from '../cloudConfig';
 
 const SESSION_SECRET_KEY = 'nodal.dacdraft.session';
+// Temporary dev bypass while building core features; set to false when returning to login flow.
+const DEV_AUTO_SIGN_IN = true;
+const DEV_FALLBACK_SESSION: DacdraftSession = {
+	token: 'dev-local-session',
+	provider: 'github',
+	email: 'dev@nodal.local',
+	displayName: 'Nodal Dev'
+};
 
 export type DacdraftAuthProvider = 'google' | 'github' | 'microsoft' | 'email';
 
@@ -45,6 +53,30 @@ export class DacdraftAuthService implements vscode.Disposable {
 
 	public getSession(): DacdraftSession | undefined {
 		return this.currentSession;
+	}
+
+	public async setSessionFromWebHandoff(input: {
+		token: string;
+		provider?: string;
+		email?: string;
+		name?: string;
+	}): Promise<void> {
+		if (!input?.token) {
+			return;
+		}
+		const provider = (input.provider === 'google' || input.provider === 'github' || input.provider === 'microsoft' || input.provider === 'email')
+			? input.provider
+			: 'github';
+		const session: DacdraftSession = {
+			token: input.token,
+			provider,
+			email: input.email || undefined,
+			displayName: input.name || undefined
+		};
+		this.currentSession = session;
+		await this.context.secrets.store(SESSION_SECRET_KEY, JSON.stringify(session));
+		this.updateStatusBar();
+		this._onDidChangeSession.fire(session);
 	}
 
 	public async signIn(): Promise<void> {
@@ -166,7 +198,11 @@ export class DacdraftAuthService implements vscode.Disposable {
 				await this.context.secrets.delete(SESSION_SECRET_KEY);
 			}
 		}
+		if (!this.currentSession && DEV_AUTO_SIGN_IN) {
+			this.currentSession = DEV_FALLBACK_SESSION;
+		}
 		this.updateStatusBar();
+		this._onDidChangeSession.fire(this.currentSession);
 	}
 
 	private updateStatusBar(): void {

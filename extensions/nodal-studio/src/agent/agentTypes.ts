@@ -13,7 +13,11 @@ export type NodalToolName =
 	| 'run_command'
 	| 'read_highlighted_element'
 	| 'propose_plan'
-	| 'propose_diagnosis';
+	| 'propose_diagnosis'
+	| 'web_search'
+	| 'read_web_page'
+	| 'search_templates'
+	| 'get_template';
 
 export interface NodalToolDefinition {
 	readonly name: NodalToolName;
@@ -292,6 +296,51 @@ export const NODAL_CORE_TOOLS: NodalToolDefinition[] = [
 				}
 			},
 			required: ['rootCause', 'options']
+		}
+	},
+	{
+		name: 'web_search',
+		description: 'Research Mode (A8): Search the web for documentation, libraries, or UI patterns and return concise results with URLs.',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				query: { type: 'string', description: 'Search query string.' },
+				maxResults: { type: 'number', description: 'Maximum results to return (default 5).' }
+			},
+			required: ['query']
+		}
+	},
+	{
+		name: 'read_web_page',
+		description: 'Research Mode (A8): Fetch and read plain-text content from a public http/https documentation or reference URL.',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				url: { type: 'string', description: 'Public http:// or https:// URL to read.' }
+			},
+			required: ['url']
+		}
+	},
+	{
+		name: 'search_templates',
+		description: 'Template Store (S4): Search the Nodal Template Store catalog by category or keyword. Always present choices and get user approval before generating code from a template.',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				query: { type: 'string', description: 'Optional keyword search (e.g. dashboard, ecommerce, landing).' },
+				category: { type: 'string', description: 'Optional category filter (e.g. SaaS, E-Commerce, Portfolio, Mobile, Dashboard).' }
+			}
+		}
+	},
+	{
+		name: 'get_template',
+		description: 'Template Store (S4): Fetch full details, licence, owner attribution, image URL, and design tokens for a specific template ID.',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				id: { type: 'string', description: 'Template ID from search_templates.' }
+			},
+			required: ['id']
 		}
 	}
 ];

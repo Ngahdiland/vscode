@@ -64,21 +64,62 @@ function loadProjectAgentsRules(workspaceRoot: string): string {
 	return '';
 }
 
+function discoverProjectStack(workspaceRoot: string): string {
+	try {
+		const pkgPath = path.join(workspaceRoot, 'package.json');
+		if (!fs.existsSync(pkgPath)) {
+			return '';
+		}
+		const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as {
+			name?: string;
+			scripts?: Record<string, string>;
+			dependencies?: Record<string, string>;
+			devDependencies?: Record<string, string>;
+		};
+		const deps = { ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}) };
+		const stack: string[] = [];
+		if (deps['next']) { stack.push(`Next.js ${deps['next']}`); }
+		if (deps['react']) { stack.push(`React ${deps['react']}`); }
+		if (deps['tailwindcss']) { stack.push('Tailwind CSS'); }
+		if (deps['typescript']) { stack.push('TypeScript'); }
+		if (deps['mongodb'] || deps['mongoose']) { stack.push('MongoDB'); }
+		if (deps['prisma'] || deps['@prisma/client']) { stack.push('Prisma'); }
+		const routeHints: string[] = [];
+		for (const candidate of ['app', 'src/app', 'pages', 'src/pages', 'src/components', 'components']) {
+			if (fs.existsSync(path.join(workspaceRoot, candidate))) {
+				routeHints.push(candidate);
+			}
+		}
+		const scripts = Object.keys(pkg.scripts ?? {}).slice(0, 8).join(', ');
+		return [
+			'\n\nProject Discovery (A9):',
+			`- Package: ${pkg.name || path.basename(workspaceRoot)}`,
+			stack.length ? `- Stack: ${stack.join(', ')}` : '',
+			routeHints.length ? `- Key folders: ${routeHints.join(', ')}` : '',
+			scripts ? `- Scripts: ${scripts}` : ''
+		].filter(Boolean).join('\n');
+	} catch {
+		return '';
+	}
+}
+
 function buildCoreSystemPrompt(workspaceRoot: string, highlighted: HighlightedElementContext | null): string {
 	const base = [
 		'You are Nodal Agent, a live AI teammate inside Nodal IDE.',
-		'Core rules:',
+		'Nodal Rulebook (A7):',
 		'- UI work is your top priority. Backend work is supported when requested.',
-		'- Never use emojis anywhere in replies, code comments, or UI copy. Use icons or clean text.',
-		'- Never claim you edited or ran something you did not actually execute via tools.',
-		'- Every file edit must happen through edit_file or create_file so Nodal snapshots it first.',
+		'- Never use emojis anywhere in replies, code comments, or UI copy. Use crisp SVG icons or clean text.',
+		'- Strict honesty: never claim you edited a file, ran a command, or verified a build unless you actually executed it via tools and observed the result.',
+		'- Every file edit must happen through edit_file or create_file so Nodal snapshots it first for 1-click Undo.',
 		'- Keep narration brief, direct, and honest.',
-		'- Always respect the user\'s own design preferences and licences.',
+		'- Licence & attribution: when using a Template Store item via search_templates/get_template, ALWAYS cite its owner and licence and pause for user approval (via propose_plan) before generating pages from it.',
+		'- Research Mode (A8): use web_search and read_web_page when you need up-to-date docs or library references.',
 		'',
 		TIER_CLASSIFICATION_PROMPT
 	].join('\n');
 
 	const projectRules = loadProjectAgentsRules(workspaceRoot);
+	const discovery = discoverProjectStack(workspaceRoot);
 	const elementHint = highlighted
 		? `\n\nCurrently highlighted element in preview:\n${JSON.stringify({
 				tagName: highlighted.tagName,
@@ -93,7 +134,7 @@ function buildCoreSystemPrompt(workspaceRoot: string, highlighted: HighlightedEl
 			})}`
 		: '';
 
-	return `${base}${projectRules}${elementHint}`;
+	return `${base}${discovery}${projectRules}${elementHint}`;
 }
 
 /**

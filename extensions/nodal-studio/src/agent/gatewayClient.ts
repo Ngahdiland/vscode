@@ -32,23 +32,38 @@ export interface GatewayTurnResponse {
 export async function streamGatewayTurn(request: GatewayTurnRequest): Promise<GatewayTurnResponse> {
 	const controller = new AbortController();
 	const cancelSub = request.cancellationToken.onCancellationRequested(() => controller.abort());
+	const timeoutId = setTimeout(() => controller.abort(), 45000);
 
 	try {
-		const response = await fetch(request.gatewayUrl, {
-			method: 'POST',
-			headers: {
-				'Content-Type': 'application/json',
-				'Authorization': `Bearer ${request.token}`
-			},
-			body: JSON.stringify({
-				model: request.model,
-				systemPrompt: request.systemPrompt,
-				messages: request.messages,
-				tools: request.tools,
-				workspaceName: request.workspaceName
-			}),
-			signal: controller.signal
-		});
+		let response: Response;
+		try {
+			response = await fetch(request.gatewayUrl, {
+				method: 'POST',
+				headers: {
+					'Content-Type': 'application/json',
+					'Authorization': `Bearer ${request.token}`
+				},
+				body: JSON.stringify({
+					model: request.model,
+					systemPrompt: request.systemPrompt,
+					messages: request.messages,
+					tools: request.tools,
+					workspaceName: request.workspaceName
+				}),
+				signal: controller.signal
+			});
+		} catch (netErr) {
+			if (request.cancellationToken.isCancellationRequested) {
+				throw new Error('Run cancelled by user.');
+			}
+			const detail = netErr instanceof Error ? netErr.message : String(netErr);
+			if (detail.toLowerCase().includes('abort')) {
+				throw new Error('Connection timed out (slow internet). Please check your connection and try again.');
+			}
+			throw new Error(`Could not reach Nodal AI Gateway (offline or network blocked): ${detail}`);
+		} finally {
+			clearTimeout(timeoutId);
+		}
 
 		if (!response.ok) {
 			let detail = `HTTP ${response.status}`;

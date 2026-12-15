@@ -33,12 +33,15 @@
 		"onCommand:nodal.undoLastRun",
 		"onCommand:nodal.undoStep",
 		"onCommand:nodal.approvePlan",
-		"onCommand:nodal.chooseDiagnosisOption"
+		"onCommand:nodal.chooseDiagnosisOption",
+		"onCommand:nodal.internal.pickFolderDialog",
+		"onCommand:nodal.internal.createProjectFolder"
 	],
 	"contributes": {
 		"configurationDefaults": {
 			"workbench.colorTheme": "Nodal Dark",
-			"workbench.secondarySideBar.defaultVisibility": "visible"
+			"workbench.secondarySideBar.defaultVisibility": "visible",
+			"window.menuBarVisibility": "classic"
 		},
 		"chatParticipants": [
 			{
@@ -72,11 +75,6 @@
 					"id": "nodal-templates",
 					"title": "Template Store",
 					"icon": "media/template-store.svg"
-				},
-				{
-					"id": "nodal-agent-container",
-					"title": "Nodal Agent",
-					"icon": "media/Nodal_Network_icon.png"
 				}
 			]
 		},
@@ -86,13 +84,6 @@
 					"type": "webview",
 					"id": "nodal.templateStoreView",
 					"name": "Template Store"
-				}
-			],
-			"nodal-agent-container": [
-				{
-					"type": "webview",
-					"id": "nodal.agentSidebarView",
-					"name": "Nodal Agent"
 				}
 			]
 		},

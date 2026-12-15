@@ -21,8 +21,17 @@ export class NodalCanvasPanel {
 	private previewUrl = 'http://localhost:3000';
 	private highlightedElement: HighlightedElementContext | null = null;
 
+	private static sharedHighlightedElement: HighlightedElementContext | null = null;
+
 	public static getHighlightedElement(): HighlightedElementContext | null {
-		return NodalCanvasPanel.instance?.highlightedElement ?? null;
+		return NodalCanvasPanel.instance?.highlightedElement ?? NodalCanvasPanel.sharedHighlightedElement;
+	}
+
+	public static setHighlightedElement(el: HighlightedElementContext | null): void {
+		NodalCanvasPanel.sharedHighlightedElement = el;
+		if (NodalCanvasPanel.instance) {
+			NodalCanvasPanel.instance.highlightedElement = el;
+		}
 	}
 
 	public static refreshPreview(): void {
