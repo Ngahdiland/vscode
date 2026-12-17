@@ -1,3 +1,30 @@
+NODAL SOFTWARE LICENSE AGREEMENT AND TERMS OF USE
+Copyright (c) 2026 DACdraft, Inc. All rights reserved.
+
+Welcome to Nodal by DACdraft, Inc.
+
+By installing or using Nodal ("the Software"), you agree to the DACdraft Terms of Service and Privacy Policy available at:
+  - Terms of Service: https://nodal-web-app.vercel.app/terms
+  - Privacy Policy:   https://nodal-web-app.vercel.app/privacy
+
+1. GRANT OF LICENSE
+DACdraft, Inc. grants you a non-exclusive, revocable license to install and use Nodal on your devices for software development, UI design, and AI-assisted engineering workflows.
+
+2. NODAL AI SERVICES & CREDITS
+Nodal integrates Claude and Gemini AI agents, Visual Canvas, and the Nodal Template Store through your DACdraft account. Usage of hosted AI models is governed by your active Nodal plan and AI credit balance.
+
+3. COMMAND-LINE INTERFACE (CLI)
+Installing Nodal registers the `nodal` command-line tool in your system PATH so you can launch Nodal or open any folder directly from your terminal using `nodal` or `nodal .`.
+
+4. TEMPLATE STORE & THIRD-PARTY LICENCES
+Templates and UI designs in the Nodal Template Store retain their respective creator attribution and open-source or DACdraft licences.
+
+---
+
+UPSTREAM OPEN-SOURCE NOTICE (MIT License)
+
+Nodal is built upon open-source Code - OSS components.
+
 MIT License
 
 Copyright (c) 2015 - present Microsoft Corporation

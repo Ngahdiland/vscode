@@ -3,8 +3,14 @@
  *  Licensed under the MIT License.
  *--------------------------------------------------------------------------------------------*/
 
+import { createTrustedTypesPolicy } from '../../../../base/browser/trustedTypes.js';
 import { FileAccess } from '../../../../base/common/network.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
+
+const nodalOverlayPolicy = createTrustedTypesPolicy('nodalOverlay', { createHTML: (s: string) => s });
+function setSafeHtml(el: HTMLElement, html: string): void {
+	el.innerHTML = (nodalOverlayPolicy ? nodalOverlayPolicy.createHTML(html) : html) as unknown as string;
+}
 
 export interface NodalModelUsageRow {
 	modelId: string;
@@ -1521,7 +1527,7 @@ function renderTemplatePreviewModal(): string {
 	const t = previewTemplate;
 	return `
 		<div class="nodal-modal-bg" data-action="closeTemplatePreview">
-			<div class="nodal-modal" style="max-width:760px;height:auto;max-height:88vh;" onclick="event.stopPropagation()">
+			<div class="nodal-modal" style="max-width:760px;height:auto;max-height:88vh;" data-stopprop="1">
 				<div style="padding:11px 16px;border-bottom:1px solid rgba(255,255,255,0.08);display:flex;align-items:center;justify-content:space-between;gap:12px;">
 					<div style="display:flex;align-items:center;gap:10px;min-width:0;">
 						<button class="nodal-pill" style="padding:3px 9px;font-size:11px;" data-action="closeTemplatePreview">Back</button>
@@ -1646,7 +1652,7 @@ function renderChatContextMenu(): string {
 	const left = Math.min(chatContextMenu.x, (globalThis.innerWidth || 1280) - 210);
 	const top = Math.min(chatContextMenu.y, (globalThis.innerHeight || 720) - 160);
 	return `
-		<div class="nodal-chat-ctx-menu" style="position:fixed;left:${left}px;top:${top}px;z-index:2147483647;min-width:196px;background:#0C1118;border:1px solid rgba(255,255,255,0.14);border-radius:9px;padding:5px;box-shadow:0 16px 40px rgba(0,0,0,0.75);display:flex;flex-direction:column;gap:2px;" onclick="event.stopPropagation()">
+		<div class="nodal-chat-ctx-menu" style="position:fixed;left:${left}px;top:${top}px;z-index:2147483647;min-width:196px;background:#0C1118;border:1px solid rgba(255,255,255,0.14);border-radius:9px;padding:5px;box-shadow:0 16px 40px rgba(0,0,0,0.75);display:flex;flex-direction:column;gap:2px;" data-stopprop="1">
 			<div style="font-size:10px;color:#64748B;padding:3px 8px;text-transform:uppercase;letter-spacing:0.05em;">Export Conversation</div>
 			<button class="nodal-nav-btn" style="padding:6px 8px;font-size:12px;" data-ctxexp="md">Export as Markdown (.md)</button>
 			<button class="nodal-nav-btn" style="padding:6px 8px;font-size:12px;" data-ctxexp="pdf">Export as PDF (.pdf)</button>
@@ -1664,7 +1670,7 @@ function renderRewindConfirmModal(): string {
 	if (pendingUndoRunId) {
 		return `
 			<div class="nodal-modal-bg" style="background:transparent;backdrop-filter:none;" data-action="cancelRewindModal">
-				<div class="nodal-modal" style="max-width:420px;height:auto;background:#0C1118;border:1px solid rgba(245,158,11,0.45);box-shadow:0 24px 70px rgba(0,0,0,0.85);" onclick="event.stopPropagation()">
+				<div class="nodal-modal" style="max-width:420px;height:auto;background:#0C1118;border:1px solid rgba(245,158,11,0.45);box-shadow:0 24px 70px rgba(0,0,0,0.85);" data-stopprop="1">
 					<div style="padding:12px 16px;border-bottom:1px solid rgba(255,255,255,0.08);display:flex;align-items:center;justify-content:space-between;">
 						<span style="font-weight:600;font-size:13px;color:#FCD34D;">Confirm Undo</span>
 						<button class="nodal-icon-btn" title="Close" data-action="cancelRewindModal">${ICONS.close}</button>
@@ -1683,7 +1689,7 @@ function renderRewindConfirmModal(): string {
 	const isPushed = Boolean(pendingRewind?.isPushed);
 	return `
 		<div class="nodal-modal-bg" style="background:transparent;backdrop-filter:none;" data-action="cancelRewindModal">
-			<div class="nodal-modal" style="max-width:440px;height:auto;background:#0C1118;border:1px solid rgba(245,158,11,0.45);box-shadow:0 24px 70px rgba(0,0,0,0.85);" onclick="event.stopPropagation()">
+			<div class="nodal-modal" style="max-width:440px;height:auto;background:#0C1118;border:1px solid rgba(245,158,11,0.45);box-shadow:0 24px 70px rgba(0,0,0,0.85);" data-stopprop="1">
 				<div style="padding:12px 16px;border-bottom:1px solid rgba(255,255,255,0.08);display:flex;align-items:center;justify-content:space-between;">
 					<span style="font-weight:600;font-size:13px;color:#FCD34D;">${isPushed ? 'Changes Already Pushed to GitHub' : 'Confirm Reverse'}</span>
 					<button class="nodal-icon-btn" title="Close" data-action="cancelRewindModal">${ICONS.close}</button>
@@ -1712,7 +1718,7 @@ function renderNewProjectModal(): string {
 	const parentPath = newProjectParentPath || getActiveProject()?.path || workspaceInfo.path || 'C:\\404\\real Projects';
 	return `
 		<div class="nodal-modal-bg" style="background:transparent;backdrop-filter:none;" data-action="closeNewProjectModal">
-			<div class="nodal-modal" style="max-width:500px;height:auto;background:#0C1118;border:1px solid rgba(255,255,255,0.16);box-shadow:0 28px 80px rgba(0,0,0,0.85);" onclick="event.stopPropagation()">
+			<div class="nodal-modal" style="max-width:500px;height:auto;background:#0C1118;border:1px solid rgba(255,255,255,0.16);box-shadow:0 28px 80px rgba(0,0,0,0.85);" data-stopprop="1">
 				<div style="padding:12px 16px;border-bottom:1px solid rgba(255,255,255,0.08);display:flex;align-items:center;justify-content:space-between;">
 					<div style="display:flex;align-items:center;gap:8px;">
 						${newProjectSource !== 'choose' ? `<button class="nodal-pill" style="padding:2px 8px;font-size:11px;" data-action="projSourceChoose">Back</button>` : ''}
@@ -1793,7 +1799,7 @@ function renderSettingsModal(): string {
 	}
 	return `
 		<div class="nodal-modal-bg" data-action="closeSettingsBackdrop">
-			<div class="nodal-modal" onclick="event.stopPropagation()">
+			<div class="nodal-modal" data-stopprop="1">
 				<div style="padding:12px 16px;border-bottom:1px solid rgba(255,255,255,0.08);display:flex;align-items:center;justify-content:space-between;">
 					<div style="display:flex;align-items:center;gap:10px;">
 						<span style="width:28px;height:28px;border-radius:8px;background:rgba(34,197,94,0.14);color:#4ADE80;display:inline-flex;align-items:center;justify-content:center;">${ICONS.settings}</span>
@@ -1943,7 +1949,7 @@ function renderOverlay(): void {
 	}
 
 	if (!authState.signedIn) {
-		root.innerHTML = `
+		setSafeHtml(root, `
 			<div class="nodal-so-full">
 				<div class="nodal-so-halo"></div>
 				<div class="nodal-so-center">
@@ -1959,7 +1965,7 @@ function renderOverlay(): void {
 					</div>
 				</div>
 			</div>
-		`;
+		`);
 		bindOverlayEvents(root);
 		return;
 	}
@@ -2004,7 +2010,7 @@ function renderOverlay(): void {
 	const leftStartCollapsed = !leftRailOpen || animateLeftOpen;
 	const rightStartCollapsed = !rightDrawerOpen || animateRightOpen;
 
-	root.innerHTML = `
+	setSafeHtml(root, `
 		${renderTopMenubar()}
 		<div class="nodal-am-shell">
 			<aside id="nodalLeftRail" class="nodal-am-left ${leftStartCollapsed ? 'collapsed' : ''}" style="width:${leftWidth}px;">
@@ -2387,7 +2393,7 @@ function renderOverlay(): void {
 		${renderTemplatePreviewModal()}
 		${renderRewindConfirmModal()}
 		${renderChatContextMenu()}
-	`;
+	`);
 
 	if (animateLeftOpen) {
 		animateLeftOpen = false;
@@ -2914,6 +2920,9 @@ async function executeChatRewind(req: { chatId: string; msgIndex: number; prompt
 }
 
 function bindOverlayEvents(root: HTMLElement): void {
+	root.querySelectorAll<HTMLElement>('[data-stopprop]').forEach(el => {
+		el.addEventListener('click', (e) => e.stopPropagation());
+	});
 	// Click outside any open dropdown/popover to dismiss cleanly
 	root.onclick = (e) => {
 		const target = e.target as HTMLElement | null;
@@ -3942,7 +3951,7 @@ function syncIdeChatPromptRail(): void {
 		rail.style.left = '4px';
 		auxBar.appendChild(rail);
 	}
-	rail.innerHTML = `
+	setSafeHtml(rail, `
 		<span style="font-size:9px;color:#64748B;font-weight:600;margin-bottom:2px;">${requestRows.length}</span>
 		${requestRows.map((row, idx) => {
 			const txt = (row.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 56) || `Prompt ${idx + 1}`;
@@ -3954,7 +3963,7 @@ function syncIdeChatPromptRail(): void {
 				</div>
 			`;
 		}).join('')}
-	`;
+	`);
 	rail.querySelectorAll<HTMLElement>('[data-idejump]').forEach(btn => {
 		btn.onclick = (e) => {
 			e.stopPropagation();
@@ -4018,7 +4027,7 @@ function renderIdeAgentPanel(): void {
 	// Show sessions belonging specifically to the currently open IDE project
 	const projectChats = (activeProj?.chats ?? []).map(c => ({ proj: activeProj, chat: c }));
 
-	panel.innerHTML = `
+	setSafeHtml(panel, `
 		<div style="flex:1;display:flex;flex-direction:column;min-width:0;position:relative;background:var(--vscode-sideBar-background, #0B100D);">
 			<header style="height:38px;padding:0 10px;border-bottom:1px solid var(--vscode-sideBar-border, var(--vscode-panel-border, rgba(255,255,255,0.08)));background:var(--vscode-sideBarSectionHeader-background, var(--vscode-sideBar-background, transparent));display:flex;align-items:center;justify-content:space-between;gap:8px;flex-shrink:0;">
 				<div style="display:flex;align-items:center;gap:7px;min-width:0;">
@@ -4171,7 +4180,7 @@ function renderIdeAgentPanel(): void {
 				}).join('')}
 			</div>
 		</aside>
-	`;
+	`);
 
 	const ideInput = panel.querySelector<HTMLTextAreaElement>('#nodalIdeInput');
 	if (ideInput) {
@@ -4349,7 +4358,7 @@ export function syncSidebarSignedOutSplash(commandService?: ICommandService): vo
 	auxBar.style.position = 'relative';
 	const splash = doc.createElement('div');
 	splash.id = SIDEBAR_SPLASH_ID;
-	splash.innerHTML = `
+	setSafeHtml(splash, `
 		<div class="nodal-so-halo" style="width:240px;height:240px;"></div>
 		<div class="nodal-so-center" style="max-width:260px;">
 			<div style="display:inline-flex;">${renderNodalLogo(52)}</div>
@@ -4357,7 +4366,7 @@ export function syncSidebarSignedOutSplash(commandService?: ICommandService): vo
 			<p style="margin-bottom:18px;">Sign in to connect Nodal Agent models and AI credits</p>
 			<button class="nodal-btn-green" id="nodalSidebarSignInBtn">Sign in to Nodal</button>
 		</div>
-	`;
+	`);
 	auxBar.appendChild(splash);
 	const btn = splash.querySelector<HTMLButtonElement>('#nodalSidebarSignInBtn');
 	if (btn) {
@@ -4402,6 +4411,86 @@ export function openNodalAgentModeOverlay(commandService: ICommandService): void
 	void loadWorkspaceData();
 }
 
+const NODAL_SETUP_MODAL_ID = 'nodal-first-run-setup-modal';
+const NODAL_SETUP_DONE_KEY = 'nodal.firstRunSetupDone.v1';
+
+export function showNodalSetupModal(commandService?: ICommandService, onDismiss?: () => void): void {
+	if (commandService) {
+		commandServiceRef = commandService;
+	}
+	const doc = globalThis.document;
+	if (!doc || doc.getElementById(NODAL_SETUP_MODAL_ID)) {
+		return;
+	}
+	ensureStyles();
+	const backdrop = doc.createElement('div');
+	backdrop.id = NODAL_SETUP_MODAL_ID;
+	backdrop.style.cssText = 'position:fixed;inset:0;z-index:10050;background:rgba(4,7,11,0.72);backdrop-filter:blur(8px);display:flex;align-items:center;justify-content:center;padding:24px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;';
+	setSafeHtml(backdrop, `
+		<div style="width:100%;max-width:640px;background:#0C1118;border:1px solid rgba(255,255,255,0.12);border-radius:16px;box-shadow:0 32px 90px rgba(0,0,0,0.65);overflow:hidden;color:#F8FAFC;display:flex;flex-direction:column;">
+			<div style="padding:14px 18px;display:flex;align-items:center;justify-content:space-between;">
+				<div style="display:flex;align-items:center;gap:6px;">
+					<span style="width:20px;height:6px;border-radius:99px;background:#22C55E;display:inline-block;"></span>
+					<span style="width:6px;height:6px;border-radius:99px;background:rgba(255,255,255,0.18);display:inline-block;"></span>
+				</div>
+				<button id="nodalSetupCloseX" title="Close" style="border:none;background:transparent;color:#94A3B8;cursor:pointer;width:28px;height:28px;border-radius:7px;display:inline-flex;align-items:center;justify-content:center;">${ICONS.close}</button>
+			</div>
+			<div style="padding:26px 42px 34px;display:flex;align-items:center;gap:32px;">
+				<div style="width:128px;height:128px;border-radius:24px;background:radial-gradient(circle at 30% 25%, rgba(34,197,94,0.22), rgba(14,20,29,0.95));border:1px solid rgba(34,197,94,0.32);display:flex;align-items:center;justify-content:center;flex-shrink:0;box-shadow:0 16px 40px rgba(34,197,94,0.14);">
+					${renderNodalLogo(76)}
+				</div>
+				<div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:12px;">
+					<div>
+						<h2 style="margin:0;font-size:24px;font-weight:700;letter-spacing:-0.02em;color:#F8FAFC;">Welcome to Nodal</h2>
+						<p style="margin:6px 0 0;font-size:13px;line-height:1.5;color:#94A3B8;">Sign in to Nodal to unlock Claude &amp; Gemini AI agents, Visual Canvas, and the Full HD Template Store.</p>
+					</div>
+					<div style="display:flex;align-items:center;gap:10px;margin-top:4px;flex-wrap:wrap;">
+						<button id="nodalSetupGithub" style="border:none;background:#22C55E;color:#051109;font-weight:600;font-size:13px;padding:9px 16px;border-radius:9px;cursor:pointer;display:inline-flex;align-items:center;gap:8px;">
+							<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.11.78-.25.78-.55 0-.27-.01-1.17-.02-2.12-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.23-1.28-5.23-5.68 0-1.25.45-2.28 1.19-3.08-.12-.29-.52-1.46.11-3.04 0 0 .97-.31 3.17 1.18a10.98 10.98 0 0 1 5.78 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.58.23 2.75.11 3.04.74.8 1.19 1.83 1.19 3.08 0 4.41-2.69 5.39-5.25 5.67.41.36.78 1.06.78 2.13 0 1.54-.01 2.78-.01 3.16 0 .31.21.67.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/></svg>
+							<span>Continue with GitHub</span>
+						</button>
+						<button id="nodalSetupEmail" style="border:1px solid rgba(255,255,255,0.14);background:rgba(255,255,255,0.05);color:#F8FAFC;font-weight:500;font-size:13px;padding:9px 15px;border-radius:9px;cursor:pointer;display:inline-flex;align-items:center;gap:7px;">
+							<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-10 6L2 7"/></svg>
+							<span>Continue with Email</span>
+						</button>
+					</div>
+				</div>
+			</div>
+			<div style="padding:14px 24px;border-top:1px solid rgba(255,255,255,0.07);background:rgba(255,255,255,0.02);display:flex;align-items:center;justify-content:space-between;gap:12px;">
+				<span style="font-size:11px;color:#64748B;">Powered by <strong style="color:#94A3B8;">DACdraft</strong> · By continuing you agree to our <a href="https://nodal-web-app.vercel.app/terms" target="_blank" rel="noopener" style="color:#4ADE80;text-decoration:none;">Terms</a> &amp; <a href="https://nodal-web-app.vercel.app/privacy" target="_blank" rel="noopener" style="color:#4ADE80;text-decoration:none;">Privacy</a>.</span>
+				<button id="nodalSetupSkip" style="border:none;background:transparent;color:#CBD5E1;font-size:12px;font-weight:500;cursor:pointer;white-space:nowrap;">Continue without Signing In</button>
+			</div>
+		</div>
+	`);
+	doc.body.appendChild(backdrop);
+
+	const dismiss = () => {
+		try { globalThis.localStorage?.setItem(NODAL_SETUP_DONE_KEY, '1'); } catch { /* ignore */ }
+		backdrop.remove();
+		onDismiss?.();
+	};
+	backdrop.querySelector<HTMLButtonElement>('#nodalSetupCloseX')?.addEventListener('click', dismiss);
+	backdrop.querySelector<HTMLButtonElement>('#nodalSetupSkip')?.addEventListener('click', dismiss);
+	backdrop.querySelector<HTMLButtonElement>('#nodalSetupGithub')?.addEventListener('click', () => {
+		dismiss();
+		void commandServiceRef?.executeCommand('nodal.signIn');
+	});
+	backdrop.querySelector<HTMLButtonElement>('#nodalSetupEmail')?.addEventListener('click', () => {
+		dismiss();
+		globalThis.open?.('https://nodal-web-app.vercel.app/login?mode=email', '_blank', 'noopener');
+	});
+}
+
+function maybeShowNodalSetupModal(): void {
+	try {
+		if (!globalThis.localStorage?.getItem(NODAL_SETUP_DONE_KEY)) {
+			showNodalSetupModal();
+		}
+	} catch {
+		// ignore
+	}
+}
+
 export function setNodalAuthOverlayState(state: NodalAuthOverlayState, commandService?: ICommandService): void {
 	if (commandService) {
 		commandServiceRef = commandService;
@@ -4415,4 +4504,5 @@ export function setNodalAuthOverlayState(state: NodalAuthOverlayState, commandSe
 	}
 	renderOverlay();
 	syncSidebarSignedOutSplash();
+	maybeShowNodalSetupModal();
 }

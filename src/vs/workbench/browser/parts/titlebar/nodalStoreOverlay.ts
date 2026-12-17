@@ -3,7 +3,13 @@
  *  Licensed under the MIT License.
  *--------------------------------------------------------------------------------------------*/
 
+import { createTrustedTypesPolicy } from '../../../../base/browser/trustedTypes.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
+
+const nodalStorePolicy = createTrustedTypesPolicy('nodalStore', { createHTML: (s: string) => s });
+function setStoreHtml(el: HTMLElement, html: string): void {
+	el.innerHTML = (nodalStorePolicy ? nodalStorePolicy.createHTML(html) : html) as unknown as string;
+}
 
 export interface NodalStoreShot {
 	id: string;
@@ -493,7 +499,7 @@ function renderStore(): void {
 		return true;
 	});
 
-	root.innerHTML = `
+	setStoreHtml(root, `
 		<aside class="ns-left">
 			<div style="padding:4px 10px 8px;display:flex;align-items:center;justify-content:space-between;">
 				<span style="font-size:10.5px;font-weight:700;letter-spacing:0.08em;color:#64748B;">NODAL STORE</span>
@@ -603,7 +609,7 @@ function renderStore(): void {
 				</div>
 			`}
 		</main>
-	`;
+	`);
 
 	root.querySelectorAll<HTMLElement>('[data-nscat]').forEach(el => {
 		el.onclick = () => {
