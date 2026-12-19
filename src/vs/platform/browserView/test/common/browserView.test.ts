@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { AGENT_HOST_SCHEME, toAgentHostUri } from '../../../agentHost/common/agentHostUri.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { extUri, extUriIgnorePathCase } from '../../../../base/common/resources.js';
@@ -45,10 +44,6 @@ suite('BrowserView', () => {
 			posixColon: remoteUrlToFileUrl(network, 'vscode-remote://ssh-remote%2Bhost/a:b/c:d e.html'),
 			windowsDrive: remoteUrlToFileUrl(network, 'vscode-remote://ssh-remote%2Bhost/c:/work/index.html'),
 			encodedSuffix: remoteUrlToFileUrl(network, 'vscode-remote://ssh-remote%2Bhost/a/i.html?q=a%26b#item%2520id'),
-			agentHostQuery: remoteUrlToFileUrl({ authority: 'host-a' }, toAgentHostUri(URI.file('/a/i.html').with({ query: 'q=a%26b' }), 'host-a').toString()),
-			agentHost: remoteUrlToFileUrl({ authority: 'Host-A' }, toAgentHostUri(URI.file('/a/index.html'), 'host-a').toString()),
-			agentHostUncShare: remoteUrlToFileUrl({ authority: 'host-a' }, toAgentHostUri(URI.from({ scheme: 'file', authority: 'server', path: '/share/index.html' }), 'host-a').toString()),
-			otherAgentHost: remoteUrlToFileUrl({ authority: 'host-b' }, toAgentHostUri(URI.file('/a/index.html'), 'host-a').toString()),
 		}, {
 			sameRemote: 'file:///a/index.html?x=1#top',
 			noNetwork: url,
@@ -58,10 +53,6 @@ suite('BrowserView', () => {
 			posixColon: 'file:///a:b/c:d%20e.html',
 			windowsDrive: 'file:///c:/work/index.html',
 			encodedSuffix: 'file:///a/i.html?q=a%26b#item%2520id',
-			agentHostQuery: 'file:///a/i.html?q=a%26b',
-			agentHost: 'file:///a/index.html',
-			agentHostUncShare: toAgentHostUri(URI.from({ scheme: 'file', authority: 'server', path: '/share/index.html' }), 'host-a').toString(),
-			otherAgentHost: toAgentHostUri(URI.file('/a/index.html'), 'host-a').toString(),
 		});
 	});
 
@@ -87,19 +78,16 @@ suite('BrowserView', () => {
 		const network = { authority: 'ssh-remote+host' };
 		const remote = URI.from({ scheme: 'vscode-remote', authority: 'ssh-remote+host', path: '/a/index.html' });
 		const windowsRemote = URI.from({ scheme: 'vscode-remote', authority: 'ssh-remote+host', path: '/c:/Repo/index.html' });
-		const agentHost = toAgentHostUri(URI.file('/a/index.html'), 'host-a');
 
 		assert.deepStrictEqual({
 			remoteFile: isBrowserViewAssociatedResourceNavigation(remote, 'file:///a/index.html?x=1', network),
 			remoteOther: isBrowserViewAssociatedResourceNavigation(remote, 'file:///a/other.html', network),
-			agentHostFile: isBrowserViewAssociatedResourceNavigation(agentHost, 'file:///a/index.html#top', { authority: 'host-a' }),
 			remoteWithoutNetwork: isBrowserViewAssociatedResourceNavigation(remote, 'file:///a/index.html'),
 			windowsRemoteCase: isBrowserViewAssociatedResourceNavigation(windowsRemote, 'file:///c:/repo/index.html?x=1', network, extUriIgnorePathCase),
 			caseSensitiveRemoteCase: isBrowserViewAssociatedResourceNavigation(windowsRemote, 'file:///c:/repo/index.html?x=1', network, extUri),
 		}, {
 			remoteFile: true,
 			remoteOther: false,
-			agentHostFile: true,
 			remoteWithoutNetwork: false,
 			windowsRemoteCase: true,
 			caseSensitiveRemoteCase: false,
@@ -219,13 +207,9 @@ suite('BrowserView', () => {
 	test('finds the file on the remote disk', () => {
 		assert.deepStrictEqual({
 			remote: getBrowserViewRemoteFile(URI.from({ scheme: 'vscode-remote', authority: 'ssh-remote+a', path: '/repo' })),
-			agentHost: getBrowserViewRemoteFile(toAgentHostUri(URI.file('/repo'), 'host-a')),
-			fileAuthority: getBrowserViewRemoteFile(toAgentHostUri(URI.from({ scheme: 'file', authority: 'server', path: '/share' }), 'host-a')),
 			local: getBrowserViewRemoteFile(URI.file('/repo')),
 		}, {
 			remote: { scheme: 'vscode-remote', authority: 'ssh-remote+a', fileUri: URI.file('/repo') },
-			agentHost: { scheme: AGENT_HOST_SCHEME, authority: 'host-a', fileUri: URI.file('/repo') },
-			fileAuthority: undefined,
 			local: undefined,
 		});
 	});
@@ -234,12 +218,8 @@ suite('BrowserView', () => {
 		for (const path of ['//repo', '///repo']) {
 			assert.deepStrictEqual({
 				remote: getBrowserViewRemoteFile(URI.from({ scheme: 'vscode-remote', authority: 'ssh-remote+a', path, query: 'q=1', fragment: 'top' })),
-				agentHost: getBrowserViewRemoteFile(toAgentHostUri(URI.file('/repo').with({ query: 'q=1', fragment: 'top' }), 'host-a').with({ path })),
-				agentHostWithoutMetadata: getBrowserViewRemoteFile(URI.from({ scheme: AGENT_HOST_SCHEME, authority: 'host-a', path })),
 			}, {
 				remote: { scheme: 'vscode-remote', authority: 'ssh-remote+a', fileUri: URI.file('/repo').with({ query: 'q=1', fragment: 'top' }) },
-				agentHost: { scheme: AGENT_HOST_SCHEME, authority: 'host-a', fileUri: URI.file('/repo').with({ query: 'q=1', fragment: 'top' }) },
-				agentHostWithoutMetadata: { scheme: AGENT_HOST_SCHEME, authority: 'host-a', fileUri: URI.file('/repo') },
 			});
 		}
 	});

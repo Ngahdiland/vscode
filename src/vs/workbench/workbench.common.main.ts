@@ -11,9 +11,6 @@ import './api/browser/extensionHost.contribution.js';
 import './browser/workbench.contribution.js';
 import './browser/workbench.zenMode.contribution.js';
 
-import './common/agentsColors.js';
-import './common/agentsSizes.js';
-
 //#endregion
 
 
@@ -140,10 +137,6 @@ import './services/editor/common/customEditorLabelService.js';
 import './services/dataChannel/browser/dataChannelService.js';
 import './services/github/browser/githubService.js';
 import './services/inlineCompletions/common/inlineCompletionsUnification.js';
-import './services/chat/common/chatEntitlementService.js';
-import './services/agentHost/common/agentHostResourceService.js';
-import '../platform/agentHost/browser/agentHostConnectionsService.js';
-import '../platform/agentHost/browser/remoteAgentHostLocationPreferenceService.js';
 import './services/log/common/defaultLogLevels.js';
 
 import { InstantiationType, registerSingleton } from '../platform/instantiation/common/extensions.js';
@@ -175,7 +168,6 @@ import { McpGalleryService } from '../platform/mcp/common/mcpGalleryService.js';
 import { AllowedMcpServersService } from '../platform/mcp/common/allowedMcpServersService.js';
 import { IWebWorkerService } from '../platform/webWorker/browser/webWorkerService.js';
 import { WebWorkerService } from '../platform/webWorker/browser/webWorkerServiceImpl.js';
-import { AgentHostMcpOAuthMetadataService, IAgentHostMcpOAuthMetadataService } from '../platform/agentHost/common/agentHostMcpOAuthMetadataService.js';
 
 registerSingleton(IUserDataSyncLogService, UserDataSyncLogService, InstantiationType.Delayed);
 registerSingleton(IArtifactIntegrationRegistry, ArtifactIntegrationRegistry, InstantiationType.Delayed);
@@ -194,19 +186,11 @@ registerSingleton(IOpenerService, OpenerService, InstantiationType.Delayed);
 registerSingleton(IWebWorkerService, WebWorkerService, InstantiationType.Delayed);
 registerSingleton(IMcpGalleryService, McpGalleryService, InstantiationType.Delayed);
 registerSingleton(IAllowedMcpServersService, AllowedMcpServersService, InstantiationType.Delayed);
-registerSingleton(IAgentHostMcpOAuthMetadataService, AgentHostMcpOAuthMetadataService, InstantiationType.Delayed);
 
 //#endregion
 
 
 //#region --- workbench contributions
-
-// Default Account
-import './services/accounts/browser/defaultAccount.js';
-
-// Account Policy Gate
-import './services/policies/browser/accountPolicyGate.contribution.js';
-import './services/policies/browser/managedSettingsUpdate.contribution.js';
 
 // Policy Telemetry
 import './services/policies/browser/policyTelemetry.contribution.js';
@@ -228,36 +212,7 @@ import './contrib/notebook/browser/notebook.contribution.js';
 // Speech
 import './contrib/speech/browser/speech.contribution.js';
 
-// Chat
-import './contrib/chat/browser/chat.shared.contribution.js';
-import './contrib/chat/browser/chat.contribution.js';
-import './contrib/chat/browser/agentSessions/agentHost/agentHost.contribution.js';
-import './contrib/chat/browser/remoteAgentHost/remoteAgentHost.contribution.js';
-import './contrib/chat/browser/chat.view.contribution.js';
-import './contrib/inlineChat/browser/inlineChat.contribution.js';
-
-// Copilot Voice
-import './contrib/agentsVoice/browser/agentsVoice.contribution.js';
-import './contrib/mcp/browser/mcp.contribution.js';
-import './contrib/mcp/browser/mcp.view.contribution.js';
-import './contrib/chat/browser/chatSessions/chatSessions.contribution.js';
-import './contrib/sessions/browser/editorWindow/editorWindowSessions.contribution.js';
-import './contrib/sessionChanges/browser/sessionChanges.contribution.js';
-import './contrib/sessions/browser/sessionInputBanners/sessionWorktreeCleanup.contribution.js';
-import './contrib/sessions/browser/chatView/chatViewOpenInChatPart.contribution.js';
-import './contrib/sessions/providers/agentsView/browser/agentsViewProviders.contribution.js';
-// Worktree support of the editor window, not of the Agents window or its mobile package
-import './contrib/chat/browser/agentSessions/agentHost/agentHostWorktree.contribution.js';
-import './contrib/sessions/browser/agentsView/agentHostWorktreeComposerFolders.js';
-import './contrib/sessions/browser/agentsView/agentHostWorktreeChatResolver.contribution.js';
-import './contrib/chat/browser/contextContrib/chatContext.contribution.js';
 import './contrib/imageCarousel/browser/imageCarousel.contribution.js';
-import './contrib/sessions/browser/chatView/chatViewSessionsList.contribution.js';
-// Continue on > Web and Mobile for cloud and local sessions
-import './contrib/sessions/browser/openOn/sessionOpenOn.contribution.js';
-// Forwarded ports of the cloud sandbox a chat runs in
-import './contrib/sessions/browser/sessionPorts/editorWindowSessionPorts.contribution.js';
-import './contrib/sessions/providers/remoteAgentHost/browser/editorCloudSandboxPorts.contribution.js';
 
 // Screenshot Tool
 import './contrib/screenshotTool/browser/screenshotTool.contribution.js';
@@ -425,13 +380,6 @@ import './contrib/welcomeViews/common/newFile.contribution.js';
 // Welcome Onboarding
 import './contrib/welcomeOnboarding/browser/welcomeOnboarding.contribution.js';
 
-// Onboarding (scenario engine)
-import './contrib/onboarding/browser/onboarding.contribution.js';
-import './contrib/chat/browser/onboarding/modelPickerTryout.contribution.js';
-import './contrib/chat/browser/onboarding/chatInputSpotlightTour.js';
-import './contrib/chat/browser/onboarding/agentPickerSpotlight.contribution.js';
-import './contrib/codeEditor/browser/diffEditorTryout.contribution.js';
-
 // Call Hierarchy
 import './contrib/callHierarchy/browser/callHierarchy.contribution.js';
 
@@ -459,9 +407,6 @@ import './contrib/userDataProfile/browser/userDataProfile.contribution.js';
 
 // Continue Edit Session
 import './contrib/editSessions/browser/editSessions.contribution.js';
-
-// Remote Coding Agents
-import './contrib/remoteCodingAgents/browser/remoteCodingAgents.contribution.js';
 
 // Code Actions
 import './contrib/codeActions/browser/codeActions.contribution.js';
@@ -509,9 +454,6 @@ import './contrib/dropOrPasteInto/browser/dropOrPasteInto.contribution.js';
 
 // Edit Telemetry
 import './contrib/editTelemetry/browser/editTelemetry.contribution.js';
-
-// AI Tool Usage
-import './contrib/aiToolUsage/browser/aiToolUsage.contribution.js';
 
 // Opener
 import './contrib/opener/browser/opener.contribution.js';

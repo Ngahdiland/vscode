@@ -2,7 +2,7 @@
 	"nameShort": "Nodal",
 	"nameLong": "Nodal",
 	"applicationName": "nodal",
-	"dataFolderName": ".nodal-ide",
+	"dataFolderName": ".nodal",
 	"sharedDataFolderName": ".nodal-shared",
 	"win32MutexName": "nodal",
 	"licenseName": "MIT",
@@ -50,7 +50,6 @@
 		"https://dacdraft.com",
 		"https://open-vsx.org"
 	],
-	"agentsTelemetryAppName": "agents",
 	"webviewContentExternalBaseUrlTemplate": "https://{{uuid}}.vscode-cdn.net/insider/ef65ac1ba57f57f2a3961bfe94aa20481caca4c6/out/vs/workbench/contrib/webview/browser/pre/",
 	"builtInExtensions": [
 		{
@@ -102,15 +101,6 @@
 			}
 		}
 	],
-	"trustedExtensionAuthAccess": {
-		"github": [
-			"nodal.nodal-studio"
-		],
-		"microsoft": [
-			"vscode.github-authentication",
-			"nodal.nodal-studio"
-		]
-	},
 	"onboardingKeymaps": [
 		{
 			"id": "vscode",
@@ -192,6 +182,9 @@
 			"type": "light"
 		}
 	],
-	"builtInExtensionsEnabledWithAutoUpdates": [],
-	"sessionsWindowAllowedExtensions": []
+	"configurationDefaults": {
+		"window.menuBarVisibility": "classic",
+		"telemetry.telemetryLevel": "off"
+	},
+	"builtInExtensionsEnabledWithAutoUpdates": []
 }

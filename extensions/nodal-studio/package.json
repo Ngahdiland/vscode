@@ -14,12 +14,18 @@
 	],
 	"type": "commonjs",
 	"extensionKind": [
+		"ui",
 		"workspace"
 	],
+	"capabilities": {
+		"virtualWorkspaces": true,
+		"untrustedWorkspaces": {
+			"supported": true
+		}
+	},
 	"main": "./out/extension",
 	"activationEvents": [
 		"onStartupFinished",
-		"onCommand:nodal.signIn",
 		"onCommand:nodal.signOut",
 		"onCommand:nodal.openSettings",
 		"onCommand:nodal.openCanvas",
@@ -40,35 +46,8 @@
 	"contributes": {
 		"configurationDefaults": {
 			"workbench.colorTheme": "Nodal Dark",
-			"workbench.secondarySideBar.defaultVisibility": "visible",
-			"window.menuBarVisibility": "classic"
+			"workbench.secondarySideBar.defaultVisibility": "visible"
 		},
-		"chatParticipants": [
-			{
-				"id": "nodal.agent",
-				"name": "nodal",
-				"fullName": "Nodal Agent",
-				"description": "Plan-first, permission-gated Nodal AI Agent powered by DACdraft",
-				"commands": [
-					{
-						"name": "plan",
-						"description": "Draft a structured implementation plan for approval before building"
-					},
-					{
-						"name": "canvas",
-						"description": "Open the 3-mode Nodal Visual Canvas beside your editor"
-					},
-					{
-						"name": "template",
-						"description": "Browse Image-to-Design templates from the Nodal Template Store"
-					},
-					{
-						"name": "settings",
-						"description": "Open Nodal Settings or General Settings"
-					}
-				]
-			}
-		],
 		"viewsContainers": {
 			"activitybar": [
 				{
@@ -143,12 +122,6 @@
 				"title": "Start Live Voice Chat",
 				"category": "Nodal",
 				"icon": "$(radio-tower)"
-			},
-			{
-				"command": "nodal.signIn",
-				"title": "Sign in to Nodal",
-				"category": "Nodal",
-				"icon": "$(account)"
 			},
 			{
 				"command": "nodal.signOut",

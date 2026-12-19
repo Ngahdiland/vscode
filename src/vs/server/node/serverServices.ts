@@ -5,15 +5,12 @@
 
 import { hostname, release } from 'os';
 import { Emitter, Event } from '../../base/common/event.js';
-import { CancellationError } from '../../base/common/errors.js';
 import { DisposableStore, toDisposable } from '../../base/common/lifecycle.js';
 import { Schemas } from '../../base/common/network.js';
 import * as path from '../../base/common/path.js';
 import { IURITransformer } from '../../base/common/uriIpc.js';
-import { generateUuid } from '../../base/common/uuid.js';
 import { getMachineId, getSqmMachineId, getDevDeviceId } from '../../base/node/id.js';
 import { Promises } from '../../base/node/pfs.js';
-import { findFreePortFaster } from '../../base/node/ports.js';
 import { ClientConnectionEvent, IMessagePassingProtocol, IPCServer, StaticRouter } from '../../base/parts/ipc/common/ipc.js';
 import { ProtocolConstants } from '../../base/parts/ipc/common/ipc.net.js';
 import { IConfigurationService } from '../../platform/configuration/common/configuration.js';
@@ -22,7 +19,6 @@ import { ExtensionHostDebugBroadcastChannel } from '../../platform/debug/common/
 import { IDownloadService } from '../../platform/download/common/download.js';
 import { DownloadServiceChannelClient } from '../../platform/download/common/downloadIpc.js';
 import { IEnvironmentService, INativeEnvironmentService } from '../../platform/environment/common/environment.js';
-import { getUserDataPath } from '../../platform/environment/node/userDataPath.js';
 import { ExtensionGalleryServiceWithNoStorageService } from '../../platform/extensionManagement/common/extensionGalleryService.js';
 import { IAllowedExtensionsService, IExtensionGalleryService } from '../../platform/extensionManagement/common/extensionManagement.js';
 import { ExtensionSignatureVerificationService, IExtensionSignatureVerificationService } from '../../platform/extensionManagement/node/extensionSignatureVerificationService.js';
@@ -60,7 +56,7 @@ import { ServerTelemetryChannel } from '../../platform/telemetry/common/remoteTe
 import { IServerTelemetryService, ServerNullTelemetryService, ServerTelemetryService } from '../../platform/telemetry/common/serverTelemetryService.js';
 import { RemoteTerminalChannel } from './remoteTerminalChannel.js';
 import { createURITransformer } from '../../base/common/uriTransformer.js';
-import { ServerConnectionToken, ServerConnectionTokenType } from './serverConnectionToken.js';
+import { ServerConnectionToken } from './serverConnectionToken.js';
 import { getRedactedServerParsedArgs, ServerEnvironmentService, ServerParsedArgs } from './serverEnvironmentService.js';
 import { REMOTE_TERMINAL_CHANNEL_NAME } from '../../workbench/contrib/terminal/common/remote/remoteTerminalChannel.js';
 import { REMOTE_FILE_SYSTEM_CHANNEL_NAME } from '../../workbench/services/remote/common/remoteFileSystemProviderClient.js';
@@ -81,14 +77,6 @@ import { RemoteExtensionsScannerChannel, RemoteExtensionsScannerService } from '
 import { RemoteExtensionsScannerChannelName } from '../../platform/remote/common/remoteExtensionsScanner.js';
 import { RemoteUserDataProfilesServiceChannel } from '../../platform/userDataProfile/common/userDataProfileIpc.js';
 import { NodePtyHostStarter } from '../../platform/terminal/node/nodePtyHostStarter.js';
-import { NodeAgentHostStarter } from '../../platform/agentHost/node/nodeAgentHostStarter.js';
-import { readLocalAgentHostEndpoint } from '../../platform/agentHost/node/localAgentHostMetadata.js';
-import { formatAgentHostUrlHost } from '../../platform/agentHost/node/sshRemoteAgentHostHelpers.js';
-import '../../platform/agentHost/common/agentHostStarter.config.contribution.js';
-import { readGithubEnvironmentOptions, ServerAgentHostManager } from './serverAgentHostManager.js';
-import { ServerAgentHostEnvironment } from './serverAgentHostEnvironment.js';
-import { AgentHostChannel, UnavailableAgentHostChannel } from './agentHostChannel.js';
-import { AgentHostIpcChannels } from '../../platform/agentHost/common/agentService.js';
 import { IServerLifetimeService, ServerLifetimeService } from './serverLifetimeService.js';
 import { CSSDevelopmentService, ICSSDevelopmentService } from '../../platform/cssDev/node/cssDevService.js';
 import { AllowedExtensionsService } from '../../platform/extensionManagement/common/allowedExtensionsService.js';
@@ -112,10 +100,6 @@ import { SandboxHelperService } from '../../platform/sandbox/node/sandboxHelper.
 const eventPrefix = 'monacoworkbench';
 
 export async function setupServerServices(connectionToken: ServerConnectionToken, args: ServerParsedArgs, REMOTE_DATA_FOLDER: string, disposables: DisposableStore) {
-	const githubEnvironment = readGithubEnvironmentOptions(process.env);
-	if (githubEnvironment && !(args['agent-host-port'] || args['agent-host-path'])) {
-		throw new Error('GitHub environment hosting requires an explicitly spawned agent host');
-	}
 	const services = new ServiceCollection();
 	const socketServer = new SocketServer<RemoteAgentConnectionContext>();
 
@@ -249,120 +233,6 @@ export async function setupServerServices(connectionToken: ServerConnectionToken
 		shutdownWithoutDelay: !!args['remote-auto-shutdown-without-delay'],
 	}, process.exit);
 	services.set(IServerLifetimeService, serverLifetimeService);
-
-	// Explicit endpoints are spawned; otherwise discover a shared host or lazily start a shareable TCP host.
-
-	const spawnPort = args['agent-host-port'];
-	const spawnPath = args['agent-host-path'];
-	const spawnAgentHost = !!(spawnPort || spawnPath);
-	if (spawnAgentHost) {
-		const agentHostStarter = instantiationService.createInstance(NodeAgentHostStarter);
-		agentHostStarter.setWebSocketConfig({
-			port: spawnPort,
-			socketPath: spawnPath,
-			host: args.host || 'localhost',
-			connectionToken: connectionToken.type === ServerConnectionTokenType.Mandatory ? connectionToken.value : undefined,
-		});
-		const agentHostManager = disposables.add(instantiationService.createInstance(ServerAgentHostManager, agentHostStarter, {
-			githubEnvironment,
-			onGithubEnvironmentReady: environmentId => console.log(`__VSCODE_GITHUB_ENVIRONMENT_READY__:${environmentId}`),
-			onRestartLimitReached: githubEnvironment ? () => process.exit(1) : undefined,
-		}));
-		if (githubEnvironment) {
-			const shutdown = () => {
-				void agentHostManager.shutdown().then(() => process.exit(0), error => {
-					logService.error('GitHub environment shutdown failed', error);
-					process.exit(1);
-				});
-			};
-			process.stdin.once('end', shutdown);
-			disposables.add(toDisposable(() => process.stdin.removeListener('end', shutdown)));
-			process.stdin.resume();
-			await agentHostManager.ensureStarted();
-		}
-
-		// A runtime-assigned port is not known here, so only bridge dialable spawn endpoints.
-		const spawnPortNumber = spawnPort ? parseInt(spawnPort, 10) : NaN;
-		const hasUsableSpawnPort = Number.isFinite(spawnPortNumber) && spawnPortNumber > 0;
-		const bridgePort = hasUsableSpawnPort ? spawnPort : undefined;
-		const bridgeHost = args.host ?? 'localhost';
-		if (bridgePort || spawnPath) {
-			const agentHostBridge = disposables.add(new AgentHostChannel<RemoteAgentConnectionContext>(
-				socketServer,
-				{
-					host: bridgeHost,
-					port: bridgePort,
-					socketPath: spawnPath,
-					connectionToken: connectionToken.type === ServerConnectionTokenType.Mandatory ? connectionToken.value : undefined,
-				},
-				logService,
-			));
-			socketServer.registerChannel(AgentHostIpcChannels.RemoteProxy, agentHostBridge);
-			logService.info(`[AgentHostChannel] Registered IPC channel '${AgentHostIpcChannels.RemoteProxy}' (upstream: ${spawnPath ?? `${bridgeHost}:${bridgePort}`})`);
-		} else {
-			socketServer.registerChannel(AgentHostIpcChannels.RemoteProxy, new UnavailableAgentHostChannel<RemoteAgentConnectionContext>());
-			logService.info(`[AgentHostChannel] Registered unavailable IPC channel '${AgentHostIpcChannels.RemoteProxy}': no dialable spawned endpoint.`);
-		}
-	} else {
-		try {
-			const registryUserDataPath = getUserDataPath({ _: [] }, productService.nameShort);
-			const host = '127.0.0.1';
-			const connectionToken = generateUuid();
-			let ownPort: Promise<string> | undefined;
-			const agentHostStarter = instantiationService.createInstance(NodeAgentHostStarter);
-			const agentHostManager = disposables.add(instantiationService.createInstance(
-				ServerAgentHostManager,
-				agentHostStarter,
-				{ startMode: 'lazy' },
-			));
-			const environment = disposables.add(new ServerAgentHostEnvironment((env, debugEnv) => agentHostStarter.setEnvironment(env, debugEnv), logService));
-			// Forwarding belongs to the management connection, not the upstream WebSocket that closes on a host crash.
-			disposables.add(socketServer.onDidRemoveConnection(({ ctx }) => {
-				void environment.remove(ctx).catch(error => logService.error('[AgentHostChannel] Failed to release disconnected renderer environment', error));
-			}));
-			const agentHostBridge = disposables.add(new AgentHostChannel<RemoteAgentConnectionContext>(
-				socketServer,
-				async (options, ctx) => {
-					const sharedEndpoint = await readLocalAgentHostEndpoint(registryUserDataPath, productService.quality, options?.preferredAgentLocation, logService).catch(error => {
-						logService.warn('[AgentHostChannel] Failed to read the agent host endpoint registry; starting our own agent host', error);
-						return undefined;
-					});
-					// Our lazy host also publishes in the registry, using this server's unique connection token.
-					if (sharedEndpoint && sharedEndpoint.connectionToken !== connectionToken) {
-						await environment.remove(ctx);
-						if (options?.env || options?.debugEnv) {
-							logService.trace('[AgentHostChannel] Ignoring renderer environment overrides for a shared agent host');
-						}
-						return sharedEndpoint.endpoint.type === 'tcp'
-							? { host: formatAgentHostUrlHost(sharedEndpoint.endpoint.host), port: String(sharedEndpoint.endpoint.port), connectionToken: sharedEndpoint.connectionToken }
-							: { socketPath: sharedEndpoint.endpoint.path, connectionToken: sharedEndpoint.connectionToken };
-					}
-					ownPort ??= findFreePortFaster(10000 + Math.floor(Math.random() * 50000), 100, 5000, host).then(freePort => {
-						if (!freePort) {
-							ownPort = undefined;
-							throw new Error('No free port available for the agent host');
-						}
-						const port = String(freePort);
-						agentHostStarter.setWebSocketConfig({ host, port, connectionToken, registryUserDataPath });
-						return port;
-					});
-					const port = await ownPort;
-					if (!socketServer.connections.some(connection => connection.ctx === ctx)) {
-						throw new CancellationError();
-					}
-					await environment.update(ctx, options);
-					await agentHostManager.ensureStarted();
-					return { host, port, connectionToken };
-				},
-				logService,
-			));
-			socketServer.registerChannel(AgentHostIpcChannels.RemoteProxy, agentHostBridge);
-			logService.info(`[AgentHostChannel] Registered lazy IPC channel '${AgentHostIpcChannels.RemoteProxy}' with shared endpoint discovery`);
-		} catch (error) {
-			socketServer.registerChannel(AgentHostIpcChannels.RemoteProxy, new UnavailableAgentHostChannel<RemoteAgentConnectionContext>());
-			logService.error(`[AgentHostChannel] Failed to register IPC channel '${AgentHostIpcChannels.RemoteProxy}'`, error);
-		}
-	}
 
 	services.set(IAllowedMcpServersService, new SyncDescriptor(AllowedMcpServersService));
 	services.set(IMcpResourceScannerService, new SyncDescriptor(McpResourceScannerService));

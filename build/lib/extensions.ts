@@ -65,13 +65,7 @@ function updateExtensionPackageJSON(input: Stream, update: (data: any) => any): 
  * The esbuild scripts of the extensions whose build doesn't use `esbuild.mts`, with their arguments.
  * With `typeCheckAfterBuild`, the type check runs after the script instead of alongside it.
  */
-const esbuildScriptsByExtension: Record<string, { readonly script: string; readonly args: readonly string[]; readonly typeCheckAfterBuild?: boolean }> = {
-	// Builds the bundles that ship, without the test bundles that would make the integration tests run
-	// the extension tests too. The source maps go to `dist-sourcemaps`, which the product build uploads
-	// (see `build/azure-pipelines/copilot/upload-sourcemaps-steps.yml`). The script ends with Copilot's
-	// postinstall.
-	'copilot': { script: '.esbuild.mts', args: ['--sourcemaps', '--shipped-bundles-only'], typeCheckAfterBuild: true },
-};
+const esbuildScriptsByExtension: Record<string, { readonly script: string; readonly args: readonly string[]; readonly typeCheckAfterBuild?: boolean }> = {};
 
 function fromLocal(extensionPath: string, forWeb: boolean): Stream {
 
@@ -355,11 +349,9 @@ export function fromGithub({ name, version, repo, sha256, metadata }: IExtension
  */
 const nativeExtensions = [
 	'git',
-	'microsoft-authentication',
 ];
 
 const excludedExtensions = [
-	'copilot',
 	'vscode-api-tests',
 	'vscode-colorize-tests',
 	'vscode-colorize-perf-tests',
@@ -574,24 +566,6 @@ export function getSharedExtensionDependencyStream(folder: string, destination: 
 			file.path = path.join(file.cwd, destination, relative);
 			return file;
 		}));
-}
-
-/**
- * Packages the built-in Copilot extension like the other local extensions (see
- * {@link doPackageLocalExtensionsStream}), on its own because the platform Compile jobs build it
- * after preparing it (see `build/azure-pipelines/copilot/builtin-steps.yml`). Its packaged
- * dependencies hold the parts of `node_modules` that Copilot loads at runtime.
- */
-export function packageCopilotExtensionStream(): Stream {
-	const extensionPath = path.join(root, 'extensions', 'copilot');
-	if (!fs.existsSync(extensionPath)) {
-		return Readable.from([]);
-	}
-
-	return minifyExtensionResources(
-		fromLocal(extensionPath, false)
-			.pipe(rename(p => p.dirname = `extensions/copilot/${p.dirname}`))
-	).pipe(util2.setExecutableBit(['**/*.sh']));
 }
 
 export function packageMarketplaceExtensionsStream(forWeb: boolean): Stream {

@@ -33,10 +33,10 @@ import { LayoutSettings, ModernUIDensity } from '../../../../services/layout/bro
 import { IManagedSettingsPresentationService, ManagedSettingsPresentationService } from '../../../../services/configuration/common/managedSettingsPresentation.js';
 import { terminalContribConfiguration } from '../../../terminal/terminalContribExports.js';
 import { SettingMatches } from '../../browser/preferencesSearch.js';
-import { chatNetworkDomainConfigurationProperties } from '../../../chat/browser/chatNetworkConfiguration.js';
-import { getDefaultModelPolicyDescription } from '../../../chat/common/modelSelection.js';
 import { getIndicatorsLabelAriaLabel } from '../../browser/settingsEditorSettingIndicators.js';
 import { IUserDataProfilesService } from '../../../../../platform/userDataProfile/common/userDataProfile.js';
+
+const testPolicyDescription = (policyValue: unknown, overriddenValue: unknown) => `Managed policy value: ${policyValue} (overriding ${overriddenValue})`;
 
 suite('SettingsTree managed default descriptions', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -44,7 +44,7 @@ suite('SettingsTree managed default descriptions', () => {
 	const key = 'test.managedDefaultModelDescription';
 	const configurationNode: IConfigurationNode = {
 		id: 'managedDefaultDescriptionTest',
-		properties: { [key]: { type: 'string', default: '', policyValueDescription: getDefaultModelPolicyDescription } },
+		properties: { [key]: { type: 'string', default: '', policyValueDescription: testPolicyDescription } },
 	};
 	suiteSetup(() => registry.registerConfiguration(configurationNode));
 	suiteTeardown(() => registry.deregisterConfigurations([configurationNode]));
@@ -105,8 +105,8 @@ suite('SettingsTree managed default descriptions', () => {
 				savedUser: configuration.inspect(key).userLocalValue,
 				savedWorkspace: configuration.inspect(key).workspaceValue,
 			}, {
-				managed: { value: 'opus', managed: true, description: getDefaultModelPolicyDescription('opus', saved), accessible: getDefaultModelPolicyDescription('opus', saved) },
-				changed: { value: 'auto', managed: true, description: getDefaultModelPolicyDescription('auto', saved), accessible: getDefaultModelPolicyDescription('auto', saved) },
+				managed: { value: 'opus', managed: true, description: testPolicyDescription('opus', saved), accessible: testPolicyDescription('opus', saved) },
+				changed: { value: 'auto', managed: true, description: testPolicyDescription('auto', saved), accessible: testPolicyDescription('auto', saved) },
 				removed: { value: saved, managed: false, description: undefined },
 				savedUser: 'gemini', savedWorkspace: 'auto',
 			});
@@ -255,7 +255,7 @@ suite('SettingsTree managed sandbox', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	const registry = Registry.as<IConfigurationRegistry>(Extensions.Configuration);
 	assert.ok(terminalContribConfiguration);
-	const configurationNode = { id: 'sandboxPresentationTest', properties: Object.fromEntries(Object.entries({ ...terminalContribConfiguration, ...chatNetworkDomainConfigurationProperties }).filter(([, property]) => property.managedSettingsPresentation)) };
+	const configurationNode = { id: 'sandboxPresentationTest', properties: Object.fromEntries(Object.entries(terminalContribConfiguration).filter(([, property]) => property.managedSettingsPresentation)) };
 	suiteSetup(() => registry.registerConfiguration(configurationNode));
 	suiteTeardown(() => registry.deregisterConfigurations([configurationNode]));
 

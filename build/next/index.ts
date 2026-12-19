@@ -104,15 +104,10 @@ const desktopWorkerEntryPoints = [
 // Desktop workbench and code entry points
 const desktopEntryPoints = [
 	desktopWorkbenchEntryPoint,
-	'vs/sessions/sessions.desktop.main',
 	'vs/workbench/contrib/debug/node/telemetryApp',
 	'vs/platform/files/node/watcher/watcherMain',
 	'vs/platform/localTranscription/node/localTranscriptionMain',
 	'vs/platform/terminal/node/ptyHostMain',
-	'vs/platform/agentHost/node/agentHostMain',
-	'vs/platform/agentHost/node/diffWorkerMain',
-	'vs/platform/agentHost/node/copilot/extensionHost/agentHostExtensionBootstrap',
-	'vs/platform/agentHost/node/copilot/extensionHost/agentHostExtensionApi',
 	'vs/workbench/api/node/extensionHostProcess',
 ];
 
@@ -120,14 +115,10 @@ const codeEntryPoints = [
 	'vs/code/node/cliProcessMain',
 	'vs/code/electron-utility/sharedProcess/sharedProcessMain',
 	'vs/code/electron-browser/workbench/workbench',
-	'vs/sessions/electron-browser/sessions',
 ];
 
 // Additional web-only entry points (CDN build only, not in server-web)
-const sessionsWebEntryPoint = 'vs/sessions/sessions.web.main.internal';
-const webOnlyEntryPoints = [
-	sessionsWebEntryPoint,
-];
+const webOnlyEntryPoints: string[] = [];
 
 const keyboardMapEntryPoints = [
 	'vs/workbench/services/keybinding/browser/keyboardLayouts/layout.contribution.linux',
@@ -140,8 +131,6 @@ const serverEntryPoints = [
 	'vs/workbench/api/node/extensionHostProcess',
 	'vs/platform/files/node/watcher/watcherMain',
 	'vs/platform/terminal/node/ptyHostMain',
-	'vs/platform/agentHost/node/agentHostMain',
-	'vs/platform/agentHost/node/diffWorkerMain',
 ];
 
 /**
@@ -194,8 +183,6 @@ function getCssBundleEntryPointsForTarget(target: BuildTarget): Set<string> {
 			return new Set([
 				desktopWorkbenchEntryPoint,
 				'vs/code/electron-browser/workbench/workbench',
-				'vs/sessions/sessions.desktop.main',
-				'vs/sessions/electron-browser/sessions',
 			]);
 		case 'server':
 			return new Set(); // Server has no UI
@@ -206,7 +193,6 @@ function getCssBundleEntryPointsForTarget(target: BuildTarget): Set<string> {
 		case 'web':
 			return new Set([
 				'vs/workbench/workbench.web.main.internal',
-				'vs/sessions/sessions.web.main.internal',
 			]);
 		case 'mobile':
 			return new Set([mobileEntryPoint]);
@@ -746,15 +732,7 @@ async function bundleToOutput(outDir: string, doMinify: boolean, doNls: boolean,
 	// Compile standalone TypeScript files (like Electron preload scripts) that cannot be bundled
 	await compileStandaloneFiles(path.join(REPO_ROOT, SRC_DIR), outDirPath, target, doMinify, sourceMapBaseUrl);
 
-	if (target !== 'server') {
-		await bundleAgentHostCrypto({
-			minify: doMinify,
-			outDir: path.join(outDir, agentHostCryptoOutDir),
-			sourceMapBaseUrl: sourceMapBaseUrl ? `${sourceMapBaseUrl}/${agentHostCryptoOutDir}` : undefined,
-		});
-	}
-
-	if (allEntryPoints.includes(sessionsWebEntryPoint) || mobile) {
+	if (mobile) {
 		await bundleDevTunnelsWeb({
 			minify: doMinify,
 			outDir: path.join(outDir, devTunnelsWebOutDir),

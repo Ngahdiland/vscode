@@ -12,7 +12,6 @@ import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { BrowserViewStorageScope, IBrowserViewEditorOpenOptions, IBrowserViewNavigationEvent, IBrowserViewNetwork, IBrowserViewNetworkFileSystem } from '../../../../../platform/browserView/common/browserView.js';
-import { toAgentHostUri } from '../../../../../platform/agentHost/common/agentHostUri.js';
 import { BrowserViewUri } from '../../../../../platform/browserView/common/browserViewUri.js';
 import { IContextKeyService, RawContextKey } from '../../../../../platform/contextkey/common/contextkey.js';
 import { BrowserEditorInput, BrowserEditorSerializer, IBrowserEditorInputData } from '../../common/browserEditorInput.js';
@@ -22,8 +21,7 @@ import { applyAvailableEditorIds } from '../../../../common/contextkeys.js';
 import { IEditorResolverService, RegisteredEditorPriority } from '../../../../services/editor/common/editorResolverService.js';
 import { IModelService } from '../../../../../editor/common/services/model.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
-import { IEditorService, type PreferredGroup } from '../../../../services/editor/common/editorService.js';
-import { formatBrowserEditorList, getBrowserPageResourceNavigationError } from '../../electron-browser/tools/browserToolHelpers.js';
+import { type PreferredGroup } from '../../../../services/editor/common/editorService.js';
 
 class TestBrowserViewWorkbenchService implements IBrowserViewWorkbenchService {
 	declare readonly _serviceBrand: undefined;
@@ -367,31 +365,6 @@ suite('BrowserEditorInput', () => {
 		});
 	});
 
-	test('describes and restricts resource-backed pages for browser tools', () => {
-		const associatedResource = URI.file('/workspace/index.html');
-		const input = createInput({
-			id: 'resource-browser',
-			associatedResource,
-			url: associatedResource.toString(),
-			title: 'Resource editor'
-		});
-		const regularInput = createInput({ id: 'regular-browser' });
-
-		assert.deepStrictEqual({
-			context: formatBrowserEditorList(instantiationService.get(IEditorService), [input]),
-			query: getBrowserPageResourceNavigationError(input, associatedResource.with({ query: 'view=preview' }).toString()),
-			fragment: getBrowserPageResourceNavigationError(input, associatedResource.with({ fragment: 'content' }).toString()),
-			otherResource: getBrowserPageResourceNavigationError(input, URI.file('/workspace/other.html').toString()),
-			regularPage: getBrowserPageResourceNavigationError(regularInput, 'https://example.com')
-		}, {
-			context: '- [resource-browser] Resource editor (file:///workspace/index.html) (resource-backed; navigation is limited to this resource) (not visible)',
-			query: undefined,
-			fragment: undefined,
-			otherResource: 'This browser page is associated with a resource and cannot be navigated to a different resource. Only query and fragment changes are allowed. Use a different page or open a new one with the open_browser_page tool.',
-			regularPage: undefined
-		});
-	});
-
 	test('retries a failed model resolution', async () => {
 		const model = new class extends mock<IBrowserViewModel>() { override dispose() { } };
 		let attempts = 0;
@@ -479,34 +452,6 @@ suite('BrowserEditorInput', () => {
 					}
 				}
 			}
-		});
-	});
-
-	test('follows renames of agent host files and uses the network of the resolved model', async () => {
-		const associatedResource = toAgentHostUri(URI.file('/repo/index.html'), 'host');
-		const target = toAgentHostUri(URI.file('/repo/renamed.html'), 'host');
-		const session = { scope: BrowserViewStorageScope.Workspace, network: { authority: 'host' } } as const;
-		const input = createInput({ id: 'agent-host', associatedResource, session, url: 'file:///repo/index.html?view=preview#content' });
-		const before = await input.rename(1, target);
-		input.model = new class extends mock<IBrowserViewModel>() {
-			override readonly network = undefined;
-			override readonly onDidChangeFavicon = Event.None;
-			override readonly onDidChangeLoadingState = Event.None;
-			override readonly onDidChangeTitle = Event.None;
-			override readonly onDidNavigate = Event.None;
-			override readonly onWillDispose = Event.None;
-			override readonly onDidClose = Event.None;
-			override dispose() { }
-		};
-
-		assert.deepStrictEqual({
-			renamed: (before?.editor as IUntypedEditorInput).options?.viewState,
-			localModelNetwork: input.activeNetwork,
-			localModelNavigation: getBrowserPageResourceNavigationError(input, 'file:///repo/index.html?x=1'),
-		}, {
-			renamed: { url: 'file:///repo/renamed.html?view=preview#content', title: undefined, favicon: undefined, session },
-			localModelNetwork: undefined,
-			localModelNavigation: 'This browser page is associated with a resource and cannot be navigated to a different resource. Only query and fragment changes are allowed. Use a different page or open a new one with the open_browser_page tool.',
 		});
 	});
 });

@@ -24,7 +24,7 @@ import { asJson, IRequestService } from '../../../../platform/request/common/req
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { DeferredPromise, disposableTimeout, RunOnceScheduler, timeout } from '../../../../base/common/async.js';
 import { StopWatch } from '../../../../base/common/stopwatch.js';
-import { CopilotAssignmentFilterProvider, GitHubCoreAssignmentsFilterProvider } from './assignmentFilters.js';
+import { GitHubCoreAssignmentsFilterProvider } from './assignmentFilters.js';
 import { IDefaultAccountService } from '../../../../platform/defaultAccount/common/defaultAccount.js';
 import { AssignmentContextFilter } from './assignmentContextFilter.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
@@ -600,10 +600,6 @@ export class WorkbenchAssignmentService extends Disposable implements IAssignmen
 			this.environmentService.isSessionsWindow ? WindowKind.Agents : WindowKind.Editor
 		);
 
-		const extensionsFilterProvider = this.instantiationService.createInstance(CopilotAssignmentFilterProvider);
-		this.tasSetupDisposables.add(extensionsFilterProvider);
-		this.tasSetupDisposables.add(extensionsFilterProvider.onDidChangeFilters(() => this.refetchAssignments(true)));
-
 		// Both endpoints remain active; the assignments API uses its own userParam names.
 		const assignmentsEndpoint = this.getAssignmentsEndpoint();
 		const signedOut = !this.defaultAccountService.currentDefaultAccount;
@@ -625,7 +621,6 @@ export class WorkbenchAssignmentService extends Disposable implements IAssignmen
 		const assignmentsFilterProviders: IExperimentationFilterProvider[] = [
 			coreAssignmentsFilterProvider,
 			githubAssignmentsFilterProvider,
-			{ getFilters: () => extensionsFilterProvider.getAssignmentsFilters() },
 		];
 
 		const tasConfig = this.productService.tasConfig!;
@@ -641,7 +636,7 @@ export class WorkbenchAssignmentService extends Disposable implements IAssignmen
 		// module loading time from the measurement.
 		const fetchStopWatch = StopWatch.create();
 		const tasClient = new tasClientModule.ExperimentationService({
-			filterProviders: [filterProvider, extensionsFilterProvider],
+			filterProviders: [filterProvider],
 			telemetry,
 			storageKey: ASSIGNMENT_STORAGE_KEY,
 			keyValueStorage,

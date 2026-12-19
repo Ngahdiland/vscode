@@ -16,8 +16,6 @@ import { IEditorResolverService, RegisteredEditorPriority } from '../../../servi
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { Schemas } from '../../../../base/common/network.js';
-import { AGENT_HOST_SCHEME } from '../../../../platform/agentHost/common/agentHostUri.js';
-import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { BROWSER_FILE_SCHEMES, BrowserRemoteProxyEnabledSettingId, IBrowserViewCDPService, IBrowserViewWorkbenchService } from '../common/browserView.js';
 import { BrowserViewWorkbenchService } from './browserViewWorkbenchService.js';
@@ -34,7 +32,6 @@ import './features/browserHistoryFeature.js';
 import './features/browserPermissionsFeature.js';
 import './features/browserDataStorageFeatures.js';
 import './features/browserDevToolsFeature.js';
-import './features/browserEditorChatFeatures.js';
 import './features/browserEditorErrorFeatures.js';
 import './features/browserEditorZoomFeature.js';
 import './features/browserEditorEmulationFeatures.js';
@@ -68,7 +65,6 @@ class BrowserEditorResolverContribution implements IWorkbenchContribution {
 		@IBrowserViewWorkbenchService browserViewWorkbenchService: IBrowserViewWorkbenchService,
 		@ITelemetryService telemetryService: ITelemetryService,
 		@IConfigurationService configurationService: IConfigurationService,
-		@IWorkbenchEnvironmentService environmentService: IWorkbenchEnvironmentService,
 	) {
 		editorResolverService.registerEditor(
 			`${Schemas.vscodeBrowser}:/**`,
@@ -108,9 +104,7 @@ class BrowserEditorResolverContribution implements IWorkbenchContribution {
 			}
 		);
 
-		// Only the Agents window has a network resolver for agent hosts.
-		const fileSchemes = BROWSER_FILE_SCHEMES.filter(scheme => scheme !== AGENT_HOST_SCHEME || environmentService.isSessionsWindow);
-		for (const scheme of fileSchemes) {
+		for (const scheme of BROWSER_FILE_SCHEMES) {
 			for (const extension of ['html', 'htm', 'mhtml', 'mht']) {
 				editorResolverService.registerEditor(
 					`${scheme}:/**/*.${extension}`,

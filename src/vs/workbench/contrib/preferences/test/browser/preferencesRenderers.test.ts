@@ -19,8 +19,9 @@ import { MarkerService } from '../../../../../platform/markers/common/markerServ
 import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { SettingsEditorModel } from '../../../../services/preferences/common/preferencesModels.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
-import { getDefaultModelPolicyDescription } from '../../../chat/common/modelSelection.js';
 import { UserSettingsRenderer } from '../../browser/preferencesRenderers.js';
+
+const testPolicyDescription = (policyValue: unknown, overriddenValue: unknown) => `Managed policy value: ${policyValue} (overriding ${overriddenValue})`;
 
 suite('Settings JSON policy descriptions', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -35,7 +36,7 @@ suite('Settings JSON policy descriptions', () => {
 					[key]: {
 						type: 'string',
 						default: '',
-						policyValueDescription: customDescription ? getDefaultModelPolicyDescription : undefined,
+						policyValueDescription: customDescription ? testPolicyDescription : undefined,
 						policy: {
 							name: 'TestPolicyDescription',
 							category: PolicyCategory.InteractiveSession,
@@ -75,7 +76,7 @@ suite('Settings JSON policy descriptions', () => {
 			renderer.render();
 			assert.deepStrictEqual({ managed, removed: markers.read({ resource: textModel.uri, owner: 'UnsupportedSettingsRenderer' }), saved: textModel.getValue() }, {
 				managed: [{
-					message: customDescription ? getDefaultModelPolicyDescription('opus', 'gemini') : 'This setting cannot be applied because it is configured in the system policy.',
+					message: customDescription ? testPolicyDescription('opus', 'gemini') : 'This setting cannot be applied because it is configured in the system policy.',
 					severity: MarkerSeverity.Hint,
 					tags: [MarkerTag.Unnecessary],
 				}],

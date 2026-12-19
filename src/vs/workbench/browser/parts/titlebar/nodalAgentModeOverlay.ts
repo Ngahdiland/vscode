@@ -4,11 +4,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { createTrustedTypesPolicy } from '../../../../base/browser/trustedTypes.js';
-import { FileAccess } from '../../../../base/common/network.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
+import { NODAL_LOGO_DATA_URI } from './nodalLogoDataUri.js';
 
 const nodalOverlayPolicy = createTrustedTypesPolicy('nodalOverlay', { createHTML: (s: string) => s });
-function setSafeHtml(el: HTMLElement, html: string): void {
+export function setSafeHtml(el: HTMLElement, html: string): void {
 	el.innerHTML = (nodalOverlayPolicy ? nodalOverlayPolicy.createHTML(html) : html) as unknown as string;
 }
 
@@ -146,18 +146,11 @@ const PROJECTS_STORAGE_KEY = 'nodal.agentMode.projects.v1';
 const DEV_DEMO_AGENT_MODE = true;
 const demoTimersByChat: Record<string, Array<ReturnType<typeof setTimeout>>> = {};
 
-// Temporary dev bypass while building core features; set signedIn: false when returning to login flow.
 let authState: NodalAuthOverlayState = {
-	signedIn: true,
-	name: 'Nodal Dev',
-	email: 'dev@nodal.local',
-	provider: 'github',
-	credits: 250,
-	plan: 'Pro',
-	modelUsage: [
-		{ model: 'claude-sonnet-4-6', calls: 4, credits: 12 },
-		{ model: 'gemini-2.5-pro', calls: 2, credits: 6 }
-	]
+	signedIn: false,
+	credits: 0,
+	plan: 'Free',
+	modelUsage: []
 };
 let overlayVisible = false;
 let leftRailOpen = true;
@@ -249,6 +242,8 @@ let idePanelResizeBound = false;
 let chatContextMenu: { x: number; y: number; projectId: string; chatId: string } | null = null;
 let pendingRewind: { chatId: string; msgIndex: number; promptText: string; runIds: string[]; isPushed?: boolean } | null = null;
 let pendingUndoRunId: string | null = null;
+let selectedPluginIdx: number | null = null;
+let newProjectShowNameStep = false;
 let commandServiceRef: ICommandService | undefined;
 let handoffListenerBound = false;
 
@@ -453,12 +448,6 @@ function getPlanUpgradeInfo(rawPlan?: string): { currentName: string; nextName: 
 	return { currentName: 'Nodal Free', nextName: 'Pro', nextSlug: 'pro', subtitle: 'Higher limits on Nodal Pro' };
 }
 
-const UPGRADE_TIERS = [
-	{ id: 'pro', name: 'Pro', credits: '1,000 cr/mo', desc: 'Priority Claude Sonnet & Gemini Pro' },
-	{ id: 'ultra', name: 'Ultra', credits: '5,000 cr/mo', desc: 'Full Claude Opus 4.6 & Live Voice' },
-	{ id: 'super-ultra', name: 'Super Ultra', credits: '20,000 cr/mo', desc: 'Unlimited team speed & priority gateway' }
-];
-
 const STARTER_CARDS = [
 	{
 		title: 'Audit & harden codebase',
@@ -542,7 +531,7 @@ const TOP_AGENT_PLUGINS = [
 ];
 
 function getNodalIconUrl(): string {
-	return FileAccess.asBrowserUri('vs/workbench/browser/parts/titlebar/media/nodal-icon.png').toString(true);
+	return NODAL_LOGO_DATA_URI;
 }
 
 function renderNodalLogo(size: number): string {
@@ -706,6 +695,29 @@ function ensureStyles(): void {
 	color: var(--vscode-sideBar-foreground, var(--vscode-foreground, #E2E8F0));
 	display: flex; overflow: hidden;
 	font-family: var(--vscode-font-family, -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif);
+}
+.part.auxiliarybar > .content > .composite,
+.part.auxiliarybar .pane-body .interactive-session {
+	visibility: hidden !important;
+	pointer-events: none !important;
+}
+#${OVERLAY_ID} *, #${IDE_AGENT_PANEL_ID} * {
+	scrollbar-width: thin;
+	scrollbar-color: rgba(255,255,255,0.14) transparent;
+}
+#${OVERLAY_ID} *::-webkit-scrollbar, #${IDE_AGENT_PANEL_ID} *::-webkit-scrollbar {
+	width: 6px;
+	height: 6px;
+}
+#${OVERLAY_ID} *::-webkit-scrollbar-track, #${IDE_AGENT_PANEL_ID} *::-webkit-scrollbar-track {
+	background: transparent;
+}
+#${OVERLAY_ID} *::-webkit-scrollbar-thumb, #${IDE_AGENT_PANEL_ID} *::-webkit-scrollbar-thumb {
+	background: rgba(255,255,255,0.14);
+	border-radius: 999px;
+}
+#${OVERLAY_ID} *::-webkit-scrollbar-thumb:hover, #${IDE_AGENT_PANEL_ID} *::-webkit-scrollbar-thumb:hover {
+	background: rgba(255,255,255,0.28);
 }
 .nodal-ide-sessions {
 	width: 196px;
@@ -1225,10 +1237,35 @@ function renderRightDrawerBody(): string {
 				</form>
 
 				<div>
+					${selectedPluginIdx !== null && TOP_AGENT_PLUGINS[selectedPluginIdx] ? (() => {
+						const p = TOP_AGENT_PLUGINS[selectedPluginIdx];
+						return `
+							<div style="display:flex;flex-direction:column;gap:14px;padding:6px 2px;">
+								<button class="nodal-pill" style="width:fit-content;padding:3px 10px;font-size:11px;" data-openplugin="-1">← Back to Plugins</button>
+								<div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;">
+									<div style="display:flex;align-items:center;gap:12px;min-width:0;">
+										<span style="width:44px;height:44px;border-radius:11px;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.1);display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;">${p.logo}</span>
+										<div style="min-width:0;">
+											<div style="font-size:16px;font-weight:700;color:#F8FAFC;">${escapeHtml(p.name)}</div>
+											<div style="font-size:11.5px;color:#94A3B8;margin-top:2px;">${escapeHtml(p.desc)}</div>
+										</div>
+									</div>
+									<button class="nodal-btn-green" style="padding:6px 14px;font-size:11.5px;flex-shrink:0;${p.active ? 'background:rgba(34,197,94,0.14);color:#4ADE80;border:1px solid rgba(34,197,94,0.4);' : ''}" data-toggleplugin="${selectedPluginIdx}">${p.active ? 'Installed' : 'Add'}</button>
+								</div>
+								<div style="padding:12px;border-radius:10px;background:#0D131D;border:1px solid rgba(255,255,255,0.08);font-size:11.5px;color:#94A3B8;line-height:1.5;">
+									${p.active ? 'Connected and active in Nodal Agent. Tools, skills, and context are ready to run in your workspace.' : 'Click Add to connect this plugin and unlock its tools, skills, and MCP servers inside Nodal Agent.'}
+								</div>
+								<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;padding-top:8px;border-top:1px solid rgba(255,255,255,0.08);font-size:11.5px;">
+									<div><div style="color:#64748B;font-size:10px;">Developer</div><div style="color:#E2E8F0;font-weight:600;margin-top:2px;">${escapeHtml(p.name)} / DACdraft</div></div>
+									<div><div style="color:#64748B;font-size:10px;">Version</div><div style="color:#E2E8F0;font-weight:600;margin-top:2px;">2.0.0</div></div>
+								</div>
+							</div>
+						`;
+					})() : `
 					<div style="font-size:10.5px;color:#4ADE80;text-transform:uppercase;letter-spacing:0.05em;margin-bottom:6px;font-weight:600;">Top Agent Mode Plugins</div>
 					<div style="display:flex;flex-direction:column;gap:6px;">
-						${TOP_AGENT_PLUGINS.map(p => `
-							<div class="nodal-plugin-card">
+						${TOP_AGENT_PLUGINS.map((p, pIdx) => `
+							<div class="nodal-plugin-card" style="cursor:pointer;" data-openplugin="${pIdx}">
 								<div style="display:flex;align-items:center;gap:10px;min-width:0;">
 									<span style="width:28px;height:28px;border-radius:7px;background:rgba(255,255,255,0.05);display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;">${p.logo}</span>
 									<div style="min-width:0;">
@@ -1236,10 +1273,11 @@ function renderRightDrawerBody(): string {
 										<div style="font-size:11px;color:#94A3B8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(p.desc)}</div>
 									</div>
 								</div>
-								<span style="font-size:10.5px;padding:2px 8px;border-radius:99px;${p.active ? 'background:rgba(34,197,94,0.14);color:#4ADE80;' : 'background:rgba(255,255,255,0.06);color:#94A3B8;'}">${p.active ? 'Ready' : 'Connect'}</span>
+								<span style="font-size:10.5px;padding:2px 8px;border-radius:99px;${p.active ? 'background:rgba(34,197,94,0.14);color:#4ADE80;' : 'background:rgba(255,255,255,0.06);color:#94A3B8;'}">${p.active ? 'Installed' : '+ Add'}</span>
 							</div>
 						`).join('')}
 					</div>
+					`}
 				</div>
 
 				<div>
@@ -1764,27 +1802,34 @@ function renderNewProjectModal(): string {
 							</button>
 						</div>
 					</form>
+				` : !newProjectShowNameStep ? `
+					<div style="padding:18px;display:flex;flex-direction:column;gap:14px;">
+						<div style="font-size:12px;color:#94A3B8;">Select an existing folder on your computer — Nodal automatically uses the folder name as your project name.</div>
+						<button type="button" class="nodal-btn-green" style="width:100%;padding:11px 14px;font-size:12.5px;display:inline-flex;align-items:center;justify-content:center;gap:8px;" data-action="openExistingLocalFolder">
+							${ICONS.plus}
+							<span>Add Folder</span>
+						</button>
+						<div style="display:flex;align-items:center;justify-content:space-between;padding-top:4px;border-top:1px solid rgba(255,255,255,0.07);">
+							<span style="font-size:11.5px;color:#64748B;">Don't have a folder yet?</span>
+							<button type="button" class="nodal-pill" style="padding:4px 12px;font-size:11.5px;" data-action="projSkipToCreate">Skip → Create New Folder</button>
+						</div>
+					</div>
 				` : `
 					<form id="nodalNewProjectForm" style="padding:16px;display:flex;flex-direction:column;gap:12px;">
-						<div style="display:flex;align-items:center;justify-content:space-between;padding:10px 12px;border-radius:9px;background:rgba(34,197,94,0.07);border:1px solid rgba(34,197,94,0.25);">
-							<span style="font-size:12px;color:#E2E8F0;font-weight:500;">Open an existing folder on disk</span>
-							<button type="button" class="nodal-btn-green" style="padding:5px 12px;font-size:11.5px;" data-action="openExistingLocalFolder">Open Folder</button>
-						</div>
-						<div style="font-size:10.5px;color:#64748B;text-transform:uppercase;letter-spacing:0.05em;">Or create a new folder</div>
 						<label style="display:flex;flex-direction:column;gap:5px;font-size:11.5px;color:#94A3B8;">
-							<span>Project Folder Name</span>
-							<input id="nodalNewProjName" type="text" value="${escapeHtml(newProjectNameDraft)}" placeholder="e.g. my-next-app" required style="background:#070B10;color:#F1F5F9;border:1px solid rgba(255,255,255,0.12);border-radius:8px;padding:8px 10px;font-size:12.5px;outline:none;" />
+							<span>Set Project Name</span>
+							<input id="nodalNewProjName" type="text" value="${escapeHtml(newProjectNameDraft)}" placeholder="Enter project name..." required style="background:#070B10;color:#F1F5F9;border:1px solid rgba(255,255,255,0.12);border-radius:8px;padding:8px 10px;font-size:12.5px;outline:none;" />
 						</label>
 						<div style="display:flex;flex-direction:column;gap:5px;font-size:11.5px;color:#94A3B8;">
-							<span>Location</span>
+							<span>Parent Location</span>
 							<div style="display:flex;gap:6px;align-items:center;">
 								<input id="nodalNewProjParent" type="text" value="${escapeHtml(parentPath)}" style="flex:1;background:#070B10;color:#CBD5E1;border:1px solid rgba(255,255,255,0.12);border-radius:8px;padding:8px 10px;font-size:11.5px;font-family:Consolas,monospace;outline:none;" />
 								<button type="button" class="nodal-pill" data-action="browseNewProjectParent">Browse</button>
 							</div>
 						</div>
 						<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
-							<button type="button" class="nodal-pill" data-action="closeNewProjectModal">Cancel</button>
-							<button type="submit" class="nodal-btn-green" style="padding:7px 14px;font-size:12px;">Create Project</button>
+							<button type="button" class="nodal-pill" data-action="projBackToAddFolder">Back</button>
+							<button type="submit" class="nodal-btn-green" style="padding:7px 14px;font-size:12px;">Create</button>
 						</div>
 					</form>
 				`}
@@ -3285,7 +3330,7 @@ function bindOverlayEvents(root: HTMLElement): void {
 				savePersistedMode('ide');
 				renderOverlay();
 			} else if (act === 'signIn') {
-				void commandServiceRef?.executeCommand('nodal.signIn');
+				void commandServiceRef?.executeCommand('nodal.openSetupWizard');
 			} else if (act === 'signOut') {
 				authState = { signedIn: false };
 				settingsModalOpen = false;
@@ -3358,10 +3403,19 @@ function bindOverlayEvents(root: HTMLElement): void {
 				globalThis.setTimeout(() => root.querySelector<HTMLInputElement>('#nodalGithubUrlInput')?.focus(), 20);
 			} else if (act === 'projSourceLocal') {
 				newProjectSource = 'local';
+				newProjectShowNameStep = false;
 				newProjectError = '';
+				renderOverlay();
+			} else if (act === 'projSkipToCreate') {
+				newProjectShowNameStep = true;
+				renderOverlay();
+				globalThis.setTimeout(() => root.querySelector<HTMLInputElement>('#nodalNewProjName')?.focus(), 20);
+			} else if (act === 'projBackToAddFolder') {
+				newProjectShowNameStep = false;
 				renderOverlay();
 			} else if (act === 'closeNewProjectModal') {
 				newProjectModalOpen = false;
+				newProjectShowNameStep = false;
 				newProjectError = '';
 				renderOverlay();
 			} else if (act === 'openExistingLocalFolder') {
@@ -3640,6 +3694,26 @@ function bindOverlayEvents(root: HTMLElement): void {
 			const t = templateCards.find(x => x.id === id);
 			if (t) {
 				submitAgentPrompt(`Build a responsive Next.js page inspired by template "${t.name}" (id: ${t.id}, owner: ${t.owner}, licence: ${t.licence}, palette: ${t.palette.join(', ')}, fonts: ${t.fonts}). First propose a plan with propose_plan and wait for my approval before creating files.`);
+			}
+		};
+	});
+
+	root.querySelectorAll<HTMLElement>('[data-openplugin]').forEach(el => {
+		el.onclick = (e) => {
+			e.stopPropagation();
+			const idx = Number(el.getAttribute('data-openplugin') ?? '-1');
+			selectedPluginIdx = idx >= 0 ? idx : null;
+			renderOverlay();
+		};
+	});
+
+	root.querySelectorAll<HTMLElement>('[data-toggleplugin]').forEach(el => {
+		el.onclick = (e) => {
+			e.stopPropagation();
+			const idx = Number(el.getAttribute('data-toggleplugin') ?? '-1');
+			if (idx >= 0 && TOP_AGENT_PLUGINS[idx]) {
+				TOP_AGENT_PLUGINS[idx].active = !TOP_AGENT_PLUGINS[idx].active;
+				renderOverlay();
 			}
 		};
 	});
@@ -3926,64 +4000,6 @@ function bindOverlayEvents(root: HTMLElement): void {
 	}
 }
 
-let idePromptRailBound = false;
-
-function syncIdeChatPromptRail(): void {
-	const doc = globalThis.document;
-	if (!doc) {
-		return;
-	}
-	const auxBar = doc.querySelector<HTMLElement>('.part.auxiliarybar');
-	if (!auxBar) {
-		return;
-	}
-	const requestRows = Array.from(auxBar.querySelectorAll<HTMLElement>('.interactive-item-container.interactive-request'));
-	let rail = auxBar.querySelector<HTMLElement>('#nodal-ide-prompt-rail');
-	if (requestRows.length === 0) {
-		rail?.remove();
-		return;
-	}
-	auxBar.style.position = 'relative';
-	if (!rail) {
-		rail = doc.createElement('div');
-		rail.id = 'nodal-ide-prompt-rail';
-		rail.className = 'nodal-prompt-rail';
-		rail.style.left = '4px';
-		auxBar.appendChild(rail);
-	}
-	setSafeHtml(rail, `
-		<span style="font-size:9px;color:#64748B;font-weight:600;margin-bottom:2px;">${requestRows.length}</span>
-		${requestRows.map((row, idx) => {
-			const txt = (row.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 56) || `Prompt ${idx + 1}`;
-			const isLast = idx === requestRows.length - 1;
-			return `
-				<div class="nodal-pdot-wrap">
-					<button class="nodal-pdot ${isLast ? 'active' : ''}" data-idejump="${idx}"></button>
-					<div class="nodal-pdot-tip">#${idx + 1} · ${escapeHtml(txt)}</div>
-				</div>
-			`;
-		}).join('')}
-	`);
-	rail.querySelectorAll<HTMLElement>('[data-idejump]').forEach(btn => {
-		btn.onclick = (e) => {
-			e.stopPropagation();
-			const idx = Number(btn.getAttribute('data-idejump') ?? '0');
-			rail?.querySelectorAll('.nodal-pdot').forEach((d, i) => d.classList.toggle('active', i === idx));
-			requestRows[idx]?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-		};
-	});
-}
-
-function ensureIdePromptRailObserver(): void {
-	if (idePromptRailBound || !globalThis.document || typeof MutationObserver === 'undefined') {
-		return;
-	}
-	idePromptRailBound = true;
-	const obs = new MutationObserver(() => syncIdeChatPromptRail());
-	obs.observe(globalThis.document.body, { childList: true, subtree: true });
-	syncIdeChatPromptRail();
-}
-
 function renderIdeAgentPanel(): void {
 	const doc = globalThis.document;
 	if (!doc || !authState.signedIn) {
@@ -4102,7 +4118,7 @@ function renderIdeAgentPanel(): void {
 						const claudePct = Math.max(0, Math.min(100, Math.round(100 - claudeUsed)));
 						const geminiPct = Math.max(0, Math.min(100, Math.round(100 - geminiUsed)));
 						return `
-						<div class="nodal-model-menu" style="left:0;bottom:calc(100% + 6px);width:265px;">
+						<div class="nodal-model-menu" style="left:0;bottom:calc(100% + 6px);width:265px;z-index:950;">
 							<div style="font-size:10px;color:#64748B;padding:3px 7px 2px;">Model</div>
 							${MODELS.map(m => `
 								<button class="nodal-nav-btn" style="padding:5px 7px;font-size:11.5px;justify-content:space-between;background:${activeModel === m.id ? 'rgba(255,255,255,0.06)' : 'transparent'};" data-idepickmodel="${m.id}">
@@ -4371,7 +4387,7 @@ export function syncSidebarSignedOutSplash(commandService?: ICommandService): vo
 	const btn = splash.querySelector<HTMLButtonElement>('#nodalSidebarSignInBtn');
 	if (btn) {
 		btn.onclick = () => {
-			void commandServiceRef?.executeCommand('nodal.signIn');
+			void commandServiceRef?.executeCommand('nodal.openSetupWizard');
 		};
 	}
 }
@@ -4401,94 +4417,104 @@ export function submitNodalPromptExternal(prompt: string, commandService?: IComm
 	}
 }
 
+let windowSyncInitialized = false;
+let windowSyncChannel: BroadcastChannel | null = null;
+let isDedicatedAgentWindow = false;
+const PENDING_WIN_ROLE_KEY = 'nodal.pendingWindowRole';
+const PENDING_WIN_PROJ_KEY = 'nodal.pendingWindowProject';
+const AGENT_WIN_HB_KEY = 'nodal.agentWindowHeartbeat';
+const IDE_WIN_HB_KEY = 'nodal.ideWindowHeartbeat';
+
+function ensureWindowSync(): void {
+	if (windowSyncInitialized) {
+		return;
+	}
+	windowSyncInitialized = true;
+	try {
+		const params = new URLSearchParams(globalThis.location?.search || '');
+		const pendingRole = globalThis.localStorage?.getItem(PENDING_WIN_ROLE_KEY);
+		if (params.get('nodalWindow') === 'agent' || pendingRole === 'agent') {
+			isDedicatedAgentWindow = true;
+			if (pendingRole === 'agent') {
+				globalThis.localStorage?.removeItem(PENDING_WIN_ROLE_KEY);
+			}
+			const pendingProjRaw = globalThis.localStorage?.getItem(PENDING_WIN_PROJ_KEY);
+			if (pendingProjRaw) {
+				globalThis.localStorage?.removeItem(PENDING_WIN_PROJ_KEY);
+				const pp = JSON.parse(pendingProjRaw) as { name?: string; path?: string };
+				if (pp?.name && pp?.path) {
+					syncWorkspaceProject(pp.name, pp.path);
+				}
+			}
+			overlayVisible = true;
+			renderOverlay();
+			void loadWorkspaceData();
+		} else if (pendingRole === 'ide') {
+			globalThis.localStorage?.removeItem(PENDING_WIN_ROLE_KEY);
+			isDedicatedAgentWindow = false;
+			overlayVisible = false;
+		}
+		if (typeof BroadcastChannel !== 'undefined') {
+			windowSyncChannel = new BroadcastChannel('nodal-window-sync');
+			windowSyncChannel.onmessage = (ev: MessageEvent) => {
+				const data = ev.data as { type?: string; name?: string; path?: string };
+				if (data?.type === 'focus-agent' && (isDedicatedAgentWindow || overlayVisible)) {
+					if (data.name && data.path) {
+						syncWorkspaceProject(data.name, data.path);
+						void loadWorkspaceData(false);
+					}
+					overlayVisible = true;
+					renderOverlay();
+					globalThis.window?.focus?.();
+				} else if (data?.type === 'focus-ide' && !isDedicatedAgentWindow && !overlayVisible) {
+					globalThis.window?.focus?.();
+				}
+			};
+		}
+		globalThis.setInterval(() => {
+			try {
+				if (isDedicatedAgentWindow || overlayVisible) {
+					globalThis.localStorage?.setItem(AGENT_WIN_HB_KEY, String(Date.now()));
+				} else {
+					globalThis.localStorage?.setItem(IDE_WIN_HB_KEY, String(Date.now()));
+				}
+			} catch { /* ignore */ }
+		}, 2000);
+	} catch {
+		// ignore
+	}
+}
+
 export function openNodalAgentModeOverlay(commandService: ICommandService): void {
 	commandServiceRef = commandService;
 	ensureAuthHandoffListener();
+	ensureWindowSync();
 	consumeLocalAuthHandoff();
+	const activeProj = getActiveProject();
+	const projPayload = { name: activeProj?.name || workspaceInfo.name, path: activeProj?.path || workspaceInfo.path };
+
+	// If another dedicated Agent Window is already open (heartbeat within 6s), focus it & jump to this project
+	try {
+		const lastAgentHb = Number(globalThis.localStorage?.getItem(AGENT_WIN_HB_KEY) || '0');
+		if (!isDedicatedAgentWindow && !overlayVisible && Date.now() - lastAgentHb < 6000) {
+			windowSyncChannel?.postMessage({ type: 'focus-agent', ...projPayload });
+			return;
+		}
+		// In Electron Desktop (vscode-file:), spawn a dedicated Agent Window if currently in IDE window
+		if (!isDedicatedAgentWindow && !overlayVisible && globalThis.location?.protocol === 'vscode-file:') {
+			globalThis.localStorage?.setItem(PENDING_WIN_ROLE_KEY, 'agent');
+			globalThis.localStorage?.setItem(PENDING_WIN_PROJ_KEY, JSON.stringify(projPayload));
+			void commandService.executeCommand('workbench.action.newWindow');
+			return;
+		}
+	} catch {
+		// Fall back to in-window overlay
+	}
+
 	overlayVisible = true;
 	savePersistedMode('agent');
 	renderOverlay();
 	void loadWorkspaceData();
-}
-
-const NODAL_SETUP_MODAL_ID = 'nodal-first-run-setup-modal';
-const NODAL_SETUP_DONE_KEY = 'nodal.firstRunSetupDone.v1';
-
-export function showNodalSetupModal(commandService?: ICommandService, onDismiss?: () => void): void {
-	if (commandService) {
-		commandServiceRef = commandService;
-	}
-	const doc = globalThis.document;
-	if (!doc || doc.getElementById(NODAL_SETUP_MODAL_ID)) {
-		return;
-	}
-	ensureStyles();
-	const backdrop = doc.createElement('div');
-	backdrop.id = NODAL_SETUP_MODAL_ID;
-	backdrop.style.cssText = 'position:fixed;inset:0;z-index:10050;background:rgba(4,7,11,0.72);backdrop-filter:blur(8px);display:flex;align-items:center;justify-content:center;padding:24px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;';
-	setSafeHtml(backdrop, `
-		<div style="width:100%;max-width:640px;background:#0C1118;border:1px solid rgba(255,255,255,0.12);border-radius:16px;box-shadow:0 32px 90px rgba(0,0,0,0.65);overflow:hidden;color:#F8FAFC;display:flex;flex-direction:column;">
-			<div style="padding:14px 18px;display:flex;align-items:center;justify-content:space-between;">
-				<div style="display:flex;align-items:center;gap:6px;">
-					<span style="width:20px;height:6px;border-radius:99px;background:#22C55E;display:inline-block;"></span>
-					<span style="width:6px;height:6px;border-radius:99px;background:rgba(255,255,255,0.18);display:inline-block;"></span>
-				</div>
-				<button id="nodalSetupCloseX" title="Close" style="border:none;background:transparent;color:#94A3B8;cursor:pointer;width:28px;height:28px;border-radius:7px;display:inline-flex;align-items:center;justify-content:center;">${ICONS.close}</button>
-			</div>
-			<div style="padding:26px 42px 34px;display:flex;align-items:center;gap:32px;">
-				<div style="width:128px;height:128px;border-radius:24px;background:radial-gradient(circle at 30% 25%, rgba(34,197,94,0.22), rgba(14,20,29,0.95));border:1px solid rgba(34,197,94,0.32);display:flex;align-items:center;justify-content:center;flex-shrink:0;box-shadow:0 16px 40px rgba(34,197,94,0.14);">
-					${renderNodalLogo(76)}
-				</div>
-				<div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:12px;">
-					<div>
-						<h2 style="margin:0;font-size:24px;font-weight:700;letter-spacing:-0.02em;color:#F8FAFC;">Welcome to Nodal</h2>
-						<p style="margin:6px 0 0;font-size:13px;line-height:1.5;color:#94A3B8;">Sign in to Nodal to unlock Claude &amp; Gemini AI agents, Visual Canvas, and the Full HD Template Store.</p>
-					</div>
-					<div style="display:flex;align-items:center;gap:10px;margin-top:4px;flex-wrap:wrap;">
-						<button id="nodalSetupGithub" style="border:none;background:#22C55E;color:#051109;font-weight:600;font-size:13px;padding:9px 16px;border-radius:9px;cursor:pointer;display:inline-flex;align-items:center;gap:8px;">
-							<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.11.78-.25.78-.55 0-.27-.01-1.17-.02-2.12-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.23-1.28-5.23-5.68 0-1.25.45-2.28 1.19-3.08-.12-.29-.52-1.46.11-3.04 0 0 .97-.31 3.17 1.18a10.98 10.98 0 0 1 5.78 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.58.23 2.75.11 3.04.74.8 1.19 1.83 1.19 3.08 0 4.41-2.69 5.39-5.25 5.67.41.36.78 1.06.78 2.13 0 1.54-.01 2.78-.01 3.16 0 .31.21.67.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/></svg>
-							<span>Continue with GitHub</span>
-						</button>
-						<button id="nodalSetupEmail" style="border:1px solid rgba(255,255,255,0.14);background:rgba(255,255,255,0.05);color:#F8FAFC;font-weight:500;font-size:13px;padding:9px 15px;border-radius:9px;cursor:pointer;display:inline-flex;align-items:center;gap:7px;">
-							<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-10 6L2 7"/></svg>
-							<span>Continue with Email</span>
-						</button>
-					</div>
-				</div>
-			</div>
-			<div style="padding:14px 24px;border-top:1px solid rgba(255,255,255,0.07);background:rgba(255,255,255,0.02);display:flex;align-items:center;justify-content:space-between;gap:12px;">
-				<span style="font-size:11px;color:#64748B;">Powered by <strong style="color:#94A3B8;">DACdraft</strong> · By continuing you agree to our <a href="https://nodal-web-app.vercel.app/terms" target="_blank" rel="noopener" style="color:#4ADE80;text-decoration:none;">Terms</a> &amp; <a href="https://nodal-web-app.vercel.app/privacy" target="_blank" rel="noopener" style="color:#4ADE80;text-decoration:none;">Privacy</a>.</span>
-				<button id="nodalSetupSkip" style="border:none;background:transparent;color:#CBD5E1;font-size:12px;font-weight:500;cursor:pointer;white-space:nowrap;">Continue without Signing In</button>
-			</div>
-		</div>
-	`);
-	doc.body.appendChild(backdrop);
-
-	const dismiss = () => {
-		try { globalThis.localStorage?.setItem(NODAL_SETUP_DONE_KEY, '1'); } catch { /* ignore */ }
-		backdrop.remove();
-		onDismiss?.();
-	};
-	backdrop.querySelector<HTMLButtonElement>('#nodalSetupCloseX')?.addEventListener('click', dismiss);
-	backdrop.querySelector<HTMLButtonElement>('#nodalSetupSkip')?.addEventListener('click', dismiss);
-	backdrop.querySelector<HTMLButtonElement>('#nodalSetupGithub')?.addEventListener('click', () => {
-		dismiss();
-		void commandServiceRef?.executeCommand('nodal.signIn');
-	});
-	backdrop.querySelector<HTMLButtonElement>('#nodalSetupEmail')?.addEventListener('click', () => {
-		dismiss();
-		globalThis.open?.('https://nodal-web-app.vercel.app/login?mode=email', '_blank', 'noopener');
-	});
-}
-
-function maybeShowNodalSetupModal(): void {
-	try {
-		if (!globalThis.localStorage?.getItem(NODAL_SETUP_DONE_KEY)) {
-			showNodalSetupModal();
-		}
-	} catch {
-		// ignore
-	}
 }
 
 export function setNodalAuthOverlayState(state: NodalAuthOverlayState, commandService?: ICommandService): void {
@@ -4496,13 +4522,13 @@ export function setNodalAuthOverlayState(state: NodalAuthOverlayState, commandSe
 		commandServiceRef = commandService;
 	}
 	ensureAuthHandoffListener();
+	ensureWindowSync();
 	authState = { ...state };
 	consumeLocalAuthHandoff();
-	if (!overlayVisible && getPersistedWorkspaceMode() === 'agent') {
+	if (!overlayVisible && (isDedicatedAgentWindow || getPersistedWorkspaceMode() === 'agent')) {
 		overlayVisible = true;
 		void loadWorkspaceData();
 	}
 	renderOverlay();
 	syncSidebarSignedOutSplash();
-	maybeShowNodalSetupModal();
 }

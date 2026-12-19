@@ -155,7 +155,7 @@ function openNodalSettingsPanel(
 		const config = vscode.workspace.getConfiguration('nodal');
 		switch (message.type) {
 			case 'signIn':
-				await vscode.commands.executeCommand('nodal.signIn');
+				await vscode.commands.executeCommand('nodal.openSetupWizard');
 				break;
 			case 'signOut':
 				await vscode.commands.executeCommand('nodal.signOut');

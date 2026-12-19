@@ -24,11 +24,7 @@ const commonResourcePatterns = [
 
 	// Images referenced from CSS or loaded dynamically
 	'vs/workbench/browser/media/code-icon.svg',
-	'vs/workbench/browser/parts/editor/media/letterpress*.svg',
-	'vs/workbench/contrib/chat/browser/widget/media/chatPet/**/*.{gif,png}',
-	'vs/sessions/contrib/chat/browser/media/*.svg',
-	'vs/sessions/services/chatBackground/browser/media/*.webp',
-	'vs/sessions/contrib/welcome/browser/media/themePreviews/*.svg'
+	'vs/workbench/browser/parts/editor/media/letterpress*.svg'
 ];
 
 // Resources for desktop target
@@ -38,8 +34,6 @@ const desktopResourcePatterns = [
 	// HTML
 	'vs/code/electron-browser/workbench/workbench.html',
 	'vs/code/electron-browser/workbench/workbench-dev.html',
-	'vs/sessions/electron-browser/sessions.html',
-	'vs/sessions/electron-browser/sessions-dev.html',
 	'vs/workbench/services/extensions/worker/webWorkerExtensionHostIframe.html',
 	'vs/workbench/contrib/webview/browser/pre/*.html',
 

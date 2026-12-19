@@ -9,7 +9,6 @@ import { Disposable, MutableDisposable } from '../../../../base/common/lifecycle
 import { localize } from '../../../../nls.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IFolderLocation } from '../../../../platform/workspace/common/folderLocations.js';
-import { getSessionWorkspaceTitleAriaLabel, ISessionWorkspaceTitle, renderSessionWorkspaceTitle } from '../../../services/sessions/browser/sessionWorkspaceTitle.js';
 
 /**
  * Renders the label of the command center into an element. While the folder is at an alternate location this is
@@ -27,24 +26,18 @@ export class CommandCenterLabel extends Disposable {
 	constructor(
 		private readonly labelElement: HTMLElement,
 		private readonly hoverDelegate: IHoverDelegate,
-		private readonly tooltip: (() => string | undefined) | undefined,
+		_tooltip: (() => string | undefined) | undefined,
 		@IHoverService private readonly hoverService: IHoverService
 	) {
 		super();
 	}
 
-	update(text: string, location: IFolderLocation | undefined, sessionWorkspaceTitle?: ISessionWorkspaceTitle): void {
+	update(text: string, location: IFolderLocation | undefined, _sessionWorkspaceTitle?: unknown): void {
 		this.hovers.clear();
 		const labelElement = this.labelElement;
-		labelElement.classList.toggle('has-folder-location', !!location && !sessionWorkspaceTitle);
+		labelElement.classList.toggle('has-folder-location', !!location);
 		labelElement.classList.remove('session-workspace-title');
 		labelElement.removeAttribute('aria-label');
-		if (sessionWorkspaceTitle) {
-			labelElement.replaceChildren();
-			this.hovers.value = renderSessionWorkspaceTitle(labelElement, sessionWorkspaceTitle, this.hoverService, this.hoverDelegate, this.tooltip);
-			labelElement.setAttribute('aria-label', getSessionWorkspaceTitleAriaLabel(sessionWorkspaceTitle));
-			return;
-		}
 		if (!location) {
 			labelElement.textContent = text;
 			return;

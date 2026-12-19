@@ -27,7 +27,6 @@ import { IRequestService } from '../../../../../platform/request/common/request.
 import { InMemoryStorageService, IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { NullTelemetryService } from '../../../../../platform/telemetry/common/telemetryUtils.js';
-import { IChatEntitlementService } from '../../../chat/common/chatEntitlementService.js';
 import { IWorkbenchEnvironmentService } from '../../../environment/common/environmentService.js';
 import { IExtensionService } from '../../../extensions/common/extensions.js';
 import { WorkbenchAssignmentService } from '../../common/assignmentService.js';
@@ -116,14 +115,6 @@ suite('WorkbenchAssignmentService polling', () => {
 			override readonly onDidChangeExtensionsStatus = Event.None;
 			override async getExtension() { return undefined; }
 		}());
-		const entitlementChanged = store.add(new Emitter<void>());
-		const chatEntitlementService = new class extends mock<IChatEntitlementService>() {
-			override readonly onDidChangeEntitlement = entitlementChanged.event;
-			override sku = 'pro';
-			override isInternal = false;
-			override copilotTrackingId = 'stale-chat-user';
-		}();
-		instantiationService.stub(IChatEntitlementService, chatEntitlementService);
 
 		let value: string | undefined = 'initial';
 		const requestedFilters: Record<string, string>[] = [];
@@ -171,13 +162,10 @@ suite('WorkbenchAssignmentService polling', () => {
 					tokenChanged.fire(defaultAccountService.copilotTokenInfo);
 				} else {
 					if (kind === 'sku') {
-						chatEntitlementService.sku = updated ? 'business' : 'pro';
-						entitlements.access_type_sku = chatEntitlementService.sku;
+						entitlements.access_type_sku = updated ? 'business' : 'pro';
 					} else {
-						chatEntitlementService.isInternal = updated;
 						entitlements.is_staff = updated;
 					}
-					entitlementChanged.fire();
 					accountChanged.fire(defaultAccountService.currentDefaultAccount);
 				}
 			},

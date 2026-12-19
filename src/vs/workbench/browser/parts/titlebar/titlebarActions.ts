@@ -6,6 +6,7 @@
 import { ILocalizedString, localize, localize2 } from '../../../../nls.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
+import { registerWorkbenchContribution2, WorkbenchPhase, type IWorkbenchContribution } from '../../../common/contributions.js';
 import { handleNodalAgentEvent, openNodalAgentModeOverlay, setNodalAuthOverlayState, submitNodalPromptExternal, syncNodalWorkspaceFromIde, syncSidebarSignedOutSplash, type NodalAgentOverlayEvent, type NodalAuthOverlayState } from './nodalAgentModeOverlay.js';
 import { hookTemplateStoreActivityBarIcon, openNodalStoreOverlay } from './nodalStoreOverlay.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
@@ -341,7 +342,7 @@ registerAction2(class NodalTitleBarAccountAction extends Action2 {
 
 	async run(accessor: ServicesAccessor): Promise<void> {
 		const commandService = accessor.get(ICommandService);
-		await commandService.executeCommand('nodal.signIn');
+		await commandService.executeCommand('nodal.auth.logout');
 	}
 });
 
@@ -421,3 +422,13 @@ registerAction2(class NodalAgentEventOverlayAction extends Action2 {
 		}
 	}
 });
+
+class NodalWorkbenchBootstrapContribution implements IWorkbenchContribution {
+	static readonly ID = 'workbench.contrib.nodalBootstrap';
+	constructor(@ICommandService commandService: ICommandService) {
+		syncSidebarSignedOutSplash(commandService);
+		hookTemplateStoreActivityBarIcon(commandService);
+	}
+}
+
+registerWorkbenchContribution2(NodalWorkbenchBootstrapContribution.ID, NodalWorkbenchBootstrapContribution, WorkbenchPhase.BlockRestore);

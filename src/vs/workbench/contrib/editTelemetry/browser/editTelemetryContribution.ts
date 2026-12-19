@@ -14,7 +14,6 @@ import { AnnotatedDocuments } from './helpers/annotatedDocuments.js';
 import { EditTrackingFeature } from './telemetry/editSourceTrackingFeature.js';
 import { VSCodeWorkspace } from './helpers/vscodeObservableWorkspace.js';
 import { EDIT_TELEMETRY_SETTING_ID } from './settingIds.js';
-import { IChatEntitlementService } from '../../../services/chat/common/chatEntitlementService.js';
 import { AiContributionFeature } from './aiContributionFeature.js';
 
 export class EditTelemetryContribution extends Disposable {
@@ -22,7 +21,6 @@ export class EditTelemetryContribution extends Disposable {
 		@IInstantiationService instantiationService: IInstantiationService,
 		@IConfigurationService configurationService: IConfigurationService,
 		@ITelemetryService telemetryService: ITelemetryService,
-		@IChatEntitlementService chatEntitlementService: IChatEntitlementService
 	) {
 		super();
 
@@ -49,10 +47,6 @@ export class EditTelemetryContribution extends Disposable {
 		const addAICoAuthor = observableConfigValue('git.addAICoAuthor', 'off', configurationService);
 		this._register(autorun(r => {
 			if (addAICoAuthor.read(r) === 'off') {
-				return;
-			}
-			const aiDisabled = chatEntitlementService.sentimentObs.read(r).hidden;
-			if (aiDisabled) {
 				return;
 			}
 			r.store.add(instantiationService.createInstance(AiContributionFeature, annotatedDocuments.read(r)));

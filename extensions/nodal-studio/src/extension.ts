@@ -14,7 +14,6 @@ import { NodalLocalToolRunner } from './agent/localToolRunner';
 import { NodalConversationMessage, HighlightedElementContext } from './agent/agentTypes';
 import { runNodalAgentLoop } from './agent/nodalAgentLoop';
 import { resolveElementSource } from './agent/sourceMapper';
-import { registerNodalChatParticipant } from './agent/nodalChatParticipant';
 import { NodalSafetyWall } from './agent/safetyWall';
 import { NodalSnapshotManager } from './agent/snapshotManager';
 import { NodalTierCoordinator } from './agent/tierCoordinator';
@@ -85,7 +84,6 @@ export function activate(context: vscode.ExtensionContext): void {
 				await NodalAgentModePanel.exitToIde();
 			}
 		}),
-		vscode.commands.registerCommand('nodal.signIn', () => authService.signIn()),
 		vscode.commands.registerCommand('nodal.signOut', () => authService.signOut()),
 		vscode.commands.registerCommand('nodal.checkForUpdates', () => updaterService.checkForUpdates(false)),
 		vscode.commands.registerCommand('nodal.undoLastRun', async (runId?: string) => {
@@ -749,7 +747,6 @@ export function activate(context: vscode.ExtensionContext): void {
 	const syncOverlayAuth = async () => {
 		const session = authService.getSession();
 		if (!session) {
-			void vscode.commands.executeCommand('nodal.workbench.syncAuthState', { signedIn: false });
 			return;
 		}
 
@@ -818,12 +815,6 @@ export function activate(context: vscode.ExtensionContext): void {
 		void syncOverlayAuth();
 		syncOverlayWorkspace();
 	}, 800);
-
-	try {
-		context.subscriptions.push(registerNodalChatParticipant(context, authService, snapshotManager, safetyWall, tierCoordinator));
-	} catch (error) {
-		console.warn('[nodal-studio] Chat participant registration skipped:', error);
-	}
 }
 
 export function deactivate(): void {

@@ -114,7 +114,7 @@ suite('Edit Telemetry', () => {
 
 		const w = new MutableObservableWorkspace();
 		const docs = disposables.add(new AnnotatedDocuments(w, instantiationService));
-		disposables.add(new EditSourceTrackingImpl(constObservable(true), docs, undefined, instantiationService, disposables.add(new TestLifecycleService())));
+		disposables.add(new EditSourceTrackingImpl(constObservable(true), docs, instantiationService, disposables.add(new TestLifecycleService())));
 
 		const d1 = disposables.add(w.createDocument({
 			uri: URI.parse('file:///a'), initialValue: `

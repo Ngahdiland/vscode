@@ -20,7 +20,6 @@ import { IUserDataProfile, IUserDataProfileOptions, IUserDataProfilesService, IU
 import { IAnyWorkspaceIdentifier, isEmptyWorkspaceIdentifier, isSingleFolderWorkspaceIdentifier, isWorkspaceIdentifier, IWorkspaceContextService, toWorkspaceIdentifier } from '../../../../platform/workspace/common/workspace.js';
 import { CONFIG_NEW_WINDOW_PROFILE } from '../../../common/configuration.js';
 import { IWorkbenchEnvironmentService } from '../../environment/common/environmentService.js';
-import { IAgentsModeService } from '../../agentsMode/common/agentsMode.js';
 import { IExtensionService } from '../../extensions/common/extensions.js';
 import { IHostService } from '../../host/browser/host.js';
 import { DidChangeUserDataProfileEvent, IProfileTemplateInfo, IUserDataProfileManagementService, IUserDataProfileService } from '../common/userDataProfile.js';
@@ -41,7 +40,6 @@ export class UserDataProfileManagementService extends Disposable implements IUse
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService,
 		@ILogService private readonly logService: ILogService,
-		@IAgentsModeService private readonly agentsModeService: IAgentsModeService,
 	) {
 		super();
 		this._register(userDataProfileService.onDidChangeCurrentProfile(e => this.onDidChangeCurrentProfile(e)));
@@ -72,12 +70,8 @@ export class UserDataProfileManagementService extends Disposable implements IUse
 		}
 	}
 
-	/**
-	 * The workspace the window's profile belongs to: the window's own workspace, also while it shows the workspace of a
-	 * session in Agents mode.
-	 */
 	private getWorkspaceIdentifier(): IAnyWorkspaceIdentifier {
-		return this.agentsModeService.getWindowWorkspace() ?? toWorkspaceIdentifier(this.workspaceContextService.getWorkspace());
+		return toWorkspaceIdentifier(this.workspaceContextService.getWorkspace());
 	}
 
 	private getWorkspaceUri(): URI | undefined {

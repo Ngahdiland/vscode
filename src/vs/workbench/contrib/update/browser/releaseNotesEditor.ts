@@ -51,8 +51,6 @@ import { asWebviewUri } from '../../webview/common/webview.js';
 import { IAccessibilityService } from '../../../../platform/accessibility/common/accessibility.js';
 import { AccessibilityVerbositySettingId } from '../../accessibility/browser/accessibilityConfiguration.js';
 import { AccessibilityCommandId } from '../../accessibility/common/accessibilityCommands.js';
-import { RUN_ONBOARDING_TRYOUT_COMMAND_ID } from '../../onboarding/common/onboardingTryout.js';
-import { ReleaseNotesTryouts } from './releaseNotesTryouts.js';
 import { indexReleaseNotesContent, initializeReleaseNotesTelemetry, ReleaseNotesSource, ReleaseNotesTelemetry } from './releaseNotesTelemetry.js';
 import { IHostService } from '../../../services/host/browser/host.js';
 import { ILifecycleService } from '../../../services/lifecycle/common/lifecycle.js';
@@ -89,8 +87,7 @@ export class ReleaseNotesManager extends Disposable {
 	private readonly _releaseNotesCache = new Map<string, Promise<{ text: string; revision: string }>>();
 
 	private _currentReleaseNotes: WebviewInput | undefined = undefined;
-	private readonly _currentDocument = this._register(new MutableDisposable<ReleaseNotesTryouts>());
-	private readonly _pendingDocument = this._register(new MutableDisposable<ReleaseNotesTryouts>());
+	private _currentDocumentId: string | undefined = undefined;
 	private readonly _webviewDisposables = this._register(new MutableDisposable<DisposableStore>());
 	private _showRequest = 0;
 	private _tokenizationRequest = 0;
@@ -130,8 +127,8 @@ export class ReleaseNotesManager extends Disposable {
 
 	private async updateTokenization(): Promise<void> {
 		const input = this._currentReleaseNotes;
-		const document = this._currentDocument.value;
-		if (!input || !document) {
+		const documentId = this._currentDocumentId;
+		if (!input || !documentId) {
 			return;
 		}
 		const request = ++this._tokenizationRequest;
@@ -142,13 +139,13 @@ export class ReleaseNotesManager extends Disposable {
 			const html = block.language === undefined ? escape(block.text) : await tokenizeToString(this._languageService, block.text, languageId);
 			return { id: block.id, html: html.replace(/\n$/, '') + '\n' };
 		}));
-		if (request !== this._tokenizationRequest || this._currentDocument.value !== document || this._store.isDisposed) {
+		if (request !== this._tokenizationRequest || this._currentDocumentId !== documentId || this._store.isDisposed) {
 			return;
 		}
 		const colorMap = TokenizationRegistry.getColorMap();
 		await input.webview.postMessage({
 			type: 'releaseNotesTokenization',
-			documentId: document.documentId,
+			documentId,
 			value: colorMap ? generateTokensCSSForColorMap(colorMap) : '',
 			codeBlocks,
 		});
@@ -165,13 +162,12 @@ export class ReleaseNotesManager extends Disposable {
 	}
 
 	public async show(version: string, useCurrentFile: boolean, source: ReleaseNotesSource = 'other'): Promise<boolean> {
-		const context: { tryouts?: ReleaseNotesTryouts } = {};
 		const telemetry = useCurrentFile ? undefined : this._instantiationService.createInstance(ReleaseNotesTelemetry, version, this._productService.quality, source, {
 			now: () => performance.now(),
-			getTryout: index => context.tryouts?.getTelemetryState(index),
+			getTryout: () => undefined,
 		});
 		try {
-			const result = await this.showContent(version, useCurrentFile, telemetry, context);
+			const result = await this.showContent(version, useCurrentFile, telemetry);
 			telemetry?.opened(result ? 'rendered' : 'superseded');
 			if (!result) {
 				telemetry?.dispose();
@@ -184,9 +180,8 @@ export class ReleaseNotesManager extends Disposable {
 		}
 	}
 
-	private async showContent(version: string, useCurrentFile: boolean, telemetry: ReleaseNotesTelemetry | undefined, context: { tryouts?: ReleaseNotesTryouts }): Promise<boolean> {
+	private async showContent(version: string, useCurrentFile: boolean, telemetry: ReleaseNotesTelemetry | undefined): Promise<boolean> {
 		const request = ++this._showRequest;
-		this._pendingDocument.clear();
 		const releaseNotes = await this.loadReleaseNotes(version, useCurrentFile);
 		if (telemetry) {
 			telemetry.metadata.notesRevision = releaseNotes.revision;
@@ -196,23 +191,10 @@ export class ReleaseNotesManager extends Disposable {
 		if (request !== this._showRequest || this._store.isDisposed) {
 			return false;
 		}
-		const tryouts = this._instantiationService.createInstance(ReleaseNotesTryouts);
-		context.tryouts = tryouts;
-		this._pendingDocument.value = tryouts;
+		const documentId = generateUuid();
 		const codeBlocks: IReleaseNotesCodeBlock[] = [];
-		let html: string;
-		try {
-			html = await this.renderBody({ text: releaseNotes.text, base, mediaBaseUrl: useCurrentFile ? undefined : 'https://code.visualstudio.com/assets/updates/', isPreview: useCurrentFile }, tryouts, codeBlocks, telemetry);
-		} catch (error) {
-			if (this._pendingDocument.value === tryouts) {
-				this._pendingDocument.clear();
-			}
-			throw error;
-		}
-		if (request !== this._showRequest || this._pendingDocument.value !== tryouts) {
-			if (this._pendingDocument.value === tryouts) {
-				this._pendingDocument.clear();
-			}
+		const html = await this.renderBody({ text: releaseNotes.text, base, mediaBaseUrl: useCurrentFile ? undefined : 'https://code.visualstudio.com/assets/updates/', isPreview: useCurrentFile }, documentId, codeBlocks, telemetry);
+		if (request !== this._showRequest || this._store.isDisposed) {
 			return false;
 		}
 		const title = nls.localize('releaseNotesInputName', "Release Notes: {0}", version);
@@ -253,8 +235,7 @@ export class ReleaseNotesManager extends Disposable {
 					this._showRequest++;
 					this._currentReleaseNotes = undefined;
 					this._codeBlocks = [];
-					this._currentDocument.clear();
-					this._pendingDocument.clear();
+					this._currentDocumentId = undefined;
 					this._webviewDisposables.clear();
 				}
 			};
@@ -264,7 +245,7 @@ export class ReleaseNotesManager extends Disposable {
 			disposables.add(input.webview.onDidClickLink(uri => this.onDidClickLink(URI.parse(uri)).catch(onUnexpectedError)));
 
 			disposables.add(input.webview.onMessage(e => {
-				if (this._currentReleaseNotes !== input || e.message?.documentId !== this._currentDocument.value?.documentId) {
+				if (this._currentReleaseNotes !== input || e.message?.documentId !== this._currentDocumentId) {
 					return;
 				}
 				if (e.message.type === 'releaseNotesReady') {
@@ -313,14 +294,11 @@ export class ReleaseNotesManager extends Disposable {
 		const input = this._currentReleaseNotes;
 		this._telemetryDocument.value?.tracker.finish('replaced');
 		this._telemetryDocument.clear();
-		this._currentDocument.value = this._pendingDocument.clearAndLeak();
+		this._currentDocumentId = documentId;
 		this._codeBlocks = codeBlocks;
 		if (telemetry) {
 			this.attachTelemetry(input, telemetry);
-			tryouts.onInteraction = (index, action, runId) => telemetry.tryout(index, action, runId);
 		}
-		tryouts.attach(input.webview, () => this._currentReleaseNotes === input
-			&& this._editorService.activeEditor === input && getWindow(input.webview.container).document.hasFocus());
 		input.webview.setHtml(html);
 		if (reuseWebview) {
 			this._webviewWorkbenchService.revealWebview(input, activeEditorPane ? activeEditorPane.group : this._editorGroupService.activeGroup, false);
@@ -347,7 +325,7 @@ export class ReleaseNotesManager extends Disposable {
 			}
 			telemetry.setVisibility(visible, active);
 			if (visible && !wasVisible) {
-				void input.webview.postMessage({ type: 'releaseNotesTelemetryMeasure', documentId: this._currentDocument.value?.documentId });
+				void input.webview.postMessage({ type: 'releaseNotesTelemetryMeasure', documentId: this._currentDocumentId });
 			}
 			wasVisible = visible;
 			if (telemetry.isTracking) {
@@ -483,11 +461,9 @@ export class ReleaseNotesManager extends Disposable {
 	private async onDidClickLink(uri: URI) {
 		if (uri.scheme === Schemas.codeSetting) {
 			// handled in receive message
-		} else if (uri.scheme === Schemas.command && uri.path === RUN_ONBOARDING_TRYOUT_COMMAND_ID) {
-			await this._currentDocument.value?.openLink(uri);
 		} else {
 			const updated = await this.addGAParameters(uri, 'ReleaseNotes');
-			await this._openerService.open(updated, { allowCommands: ['workbench.action.openSettings', 'summarize.release.notes', RUN_ONBOARDING_TRYOUT_COMMAND_ID] });
+			await this._openerService.open(updated, { allowCommands: ['workbench.action.openSettings', 'summarize.release.notes'] });
 		}
 	}
 
@@ -500,12 +476,12 @@ export class ReleaseNotesManager extends Disposable {
 		return uri;
 	}
 
-	private async renderBody(fileContent: { text: string; base: URI; mediaBaseUrl?: string; isPreview: boolean }, tryouts: ReleaseNotesTryouts, codeBlocks: IReleaseNotesCodeBlock[], telemetry?: ReleaseNotesTelemetry) {
+	private async renderBody(fileContent: { text: string; base: URI; mediaBaseUrl?: string; isPreview: boolean }, documentId: string, codeBlocks: IReleaseNotesCodeBlock[], telemetry?: ReleaseNotesTelemetry) {
 		const nonce = generateUuid();
 
 		const supported = !isWeb && !this._environmentService.isSessionsWindow;
 		const preference = this._configurationService.inspect<boolean>(highlightsVideoSetting);
-		const processedContent = await renderReleaseNotesMarkdown(fileContent.text, this._extensionService, this._languageService, this._simpleSettingRenderer, this._productService.quality, tryouts, codeBlocks, telemetry, fileContent.mediaBaseUrl, {
+		const processedContent = await renderReleaseNotesMarkdown(fileContent.text, this._extensionService, this._languageService, this._simpleSettingRenderer, this._productService.quality, undefined, codeBlocks, telemetry, fileContent.mediaBaseUrl, {
 			enabled: supported && this._configurationService.getValue<boolean>(highlightsVideoSetting) === true,
 			onDidResolve: available => {
 				if (available && supported && !fileContent.isPreview && !isConfigured(preference) && preference.policyValue === undefined && preference.memoryValue === undefined) {
@@ -988,7 +964,7 @@ export class ReleaseNotesManager extends Disposable {
 				${processedContent}
 				<script nonce="${nonce}">
 					const vscode = acquireVsCodeApi();
-					const documentId = ${JSON.stringify(tryouts.documentId)};
+					const documentId = ${JSON.stringify(documentId)};
 					const container = document.createElement('p');
 					container.style.display = 'flex';
 					container.style.alignItems = 'center';
@@ -1049,9 +1025,6 @@ export class ReleaseNotesManager extends Disposable {
 					(${initializeReleaseNotesNavigation.toString()})(document, window);
 					(${initializeReleaseNotesHighlightsVideo.toString()})(document, window);
 				</script>
-				<script nonce="${nonce}">
-					${tryouts.getScript()}
-				</script>
 			</body>
 		</html>`;
 	}
@@ -1072,7 +1045,7 @@ export class ReleaseNotesManager extends Disposable {
 		if (this._currentReleaseNotes) {
 			this._currentReleaseNotes.webview.postMessage({
 				type: 'showReleaseNotes',
-				documentId: this._currentDocument.value?.documentId,
+				documentId: this._currentDocumentId,
 				value: this._configurationService.getValue<boolean>('update.showReleaseNotes')
 			});
 		}
@@ -1141,7 +1114,7 @@ export async function renderReleaseNotesMarkdown(
 	languageService: ILanguageService,
 	simpleSettingRenderer: SimpleSettingRenderer,
 	quality?: string,
-	tryouts?: ReleaseNotesTryouts,
+	_reserved?: undefined,
 	codeBlocks?: IReleaseNotesCodeBlock[],
 	telemetry?: ReleaseNotesTelemetry,
 	mediaBaseUrl?: string,
@@ -1219,9 +1192,6 @@ export async function renderReleaseNotesMarkdown(
 	} else if (quality === 'insider') {
 		activeConditions.add('INSIDERS');
 	}
-	if (tryouts) {
-		activeConditions.add('TRYOUTS');
-	}
 	text = processConditionalBlocks(text, activeConditions);
 	text = text.replace(
 		/<!--\s*RELEASE_HIGHLIGHTS_START\s*-->([\s\S]*?)<!--\s*RELEASE_HIGHLIGHTS_END\s*-->/g,
@@ -1237,21 +1207,11 @@ export async function renderReleaseNotesMarkdown(
 		allowedAttributes: { augment: ['aria-role', 'viewBox', 'fill', 'xmlns', 'd', 'open', 'preload', 'crossorigin', 'kind', 'srclang', 'label', 'default', 'aria-label'] }
 	};
 	const codeBlockIds = new WeakMap<marked.Token, string>();
-	const tryoutCodeSpans = new WeakSet<marked.Tokens.Codespan>();
 	const renderCodeSpan = simpleSettingRenderer.getCodeSpanRenderer();
 	const renderer = new marked.Renderer();
 	const content = await renderMarkdownDocument(text, extensionService, languageService, {
 		sanitizerConfig,
 		markedExtensions: [{
-			tokenizer: {
-				codespan(source) {
-					const token = marked.Tokenizer.prototype.codespan.call(this, source);
-					if (token && !this.lexer.state.inLink && !this.lexer.state.inRawBlock) {
-						tryoutCodeSpans.add(token);
-					}
-					return token;
-				},
-			},
 			walkTokens: token => {
 				if (codeBlocks && token.type === 'code') {
 					const id = `release-notes-code-${generateUuid()}`;
@@ -1261,25 +1221,25 @@ export async function renderReleaseNotesMarkdown(
 			},
 			renderer: {
 				html: simpleSettingRenderer.getHtmlRenderer(),
-				codespan: token => (tryoutCodeSpans.has(token) ? tryouts?.renderCodeSpan(token.text) : undefined) ?? renderCodeSpan(token),
+				codespan: token => renderCodeSpan(token),
 				code: token => codeBlocks ? renderer.code(token).replace('<code', `<code id="${codeBlockIds.get(token)}"`) : false,
 			}
 		}]
 	});
 	const hasHighlightsVideo = videoAvailable && highlightsVideo?.enabled === true;
-	if (!hasHighlightsVideo && !mediaBaseUrl && !telemetry && (!tryouts || !tryouts.needsRender(content))) {
+	if (!hasHighlightsVideo && !mediaBaseUrl && !telemetry) {
 		return content;
 	}
-	const tryoutSanitizerConfig = {
+	const containerSanitizerConfig = {
 		...sanitizerConfig,
 		allowedTags: { override: allowedMarkdownHtmlTags, augment: [...sanitizerConfig.allowedTags.augment, 'button'] },
 		allowedAttributes: {
 			override: [...allowedMarkdownHtmlAttributes, 'name', 'id', 'class', 'role', 'tabindex', 'placeholder'],
-			augment: [...sanitizerConfig.allowedAttributes.augment, 'type', 'hidden', 'aria-label', 'aria-disabled', 'data-release-notes-tryout-id', 'data-release-notes-tryout-index', 'data-release-notes-content-index', 'data-release-notes-link-index'],
+			augment: [...sanitizerConfig.allowedAttributes.augment, 'type', 'hidden', 'aria-label', 'aria-disabled', 'data-release-notes-content-index', 'data-release-notes-link-index'],
 		},
 	};
 	const container = $('div');
-	safeSetInnerHtml(container, content.toString(), tryoutSanitizerConfig);
+	safeSetInnerHtml(container, content.toString(), containerSanitizerConfig);
 	if (hasHighlightsVideo) {
 		layoutReleaseHighlights(container);
 	}
@@ -1294,11 +1254,10 @@ export async function renderReleaseNotesMarkdown(
 			}
 		}
 	}
-	tryouts?.render(container);
 	if (telemetry) {
 		telemetry.manifest = indexReleaseNotesContent(container);
 	}
-	return sanitizeHtml(container.innerHTML, tryoutSanitizerConfig);
+	return sanitizeHtml(container.innerHTML, containerSanitizerConfig);
 }
 
 /* eslint-disable eslint-js/no-restricted-syntax -- Inspect only sanitized release-note HTML. */

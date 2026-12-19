@@ -9,8 +9,6 @@ import { matchesSomeScheme, Schemas } from '../../../base/common/network.js';
 import { extUri, extUriBiasedIgnorePathCase, extUriIgnorePathCase, IExtUri } from '../../../base/common/resources.js';
 import { URI, UriComponents } from '../../../base/common/uri.js';
 import { localize } from '../../../nls.js';
-import { AGENT_HOST_SCHEME, fromAgentHostUri, toAgentHostUri } from '../../agentHost/common/agentHostUri.js';
-import { AGENT_HOST_SESSION_LINK_SCHEME } from '../../agentHost/common/openSessionLink.js';
 import { ISandboxNetworkRestrictions } from '../../sandbox/common/sandboxSettingsResolutionHelper.js';
 import { ITunnelProxyInfo } from '../../tunnel/common/tunnelProxy.js';
 import { IPermissionCategoryState, ISerializedBrowserPermissionsSnapshot, IBrowserDeviceCandidate, BrowserDeviceType, PermissionCategory } from './browserPermissions.js';
@@ -210,11 +208,11 @@ export interface IBrowserViewRemoteNetwork extends IBrowserViewNetworkFileSystem
 	readonly trustAllFiles: boolean;
 }
 
-/** Resource schemes that address files on a remote's own file system: the window's remote, or a remote agent host. */
-export const BROWSER_REMOTE_FILE_SCHEMES: readonly string[] = [Schemas.vscodeRemote, AGENT_HOST_SCHEME];
+/** Resource schemes that address files on a remote's own file system. */
+export const BROWSER_REMOTE_FILE_SCHEMES: readonly string[] = [Schemas.vscodeRemote];
 
 /**
- * The remote a `vscode-remote:` or `vscode-agent-host:` URI points into, and the `file:` URI of the same
+ * The remote a `vscode-remote:` URI points into, and the `file:` URI of the same
  * location on that remote's own file system, or `undefined` for anything else. The inverse of {@link fileUrlToRemoteUri}.
  */
 export function getBrowserViewRemoteFile(uri: URI): { readonly scheme: string; readonly authority: string; readonly fileUri: URI } | undefined {
@@ -223,13 +221,6 @@ export function getBrowserViewRemoteFile(uri: URI): { readonly scheme: string; r
 	const path = uri.path.replace(/^\/{2,}/, '/');
 	if (uri.scheme === Schemas.vscodeRemote) {
 		return { scheme: uri.scheme, authority: uri.authority, fileUri: uri.with({ scheme: Schemas.file, authority: '', path }) };
-	}
-	if (uri.scheme === AGENT_HOST_SCHEME) {
-		const fileUri = fromAgentHostUri(uri.with({ path }));
-		// A file with an authority (`file://server/share`) is not on the host's own file system.
-		if (fileUri.scheme === Schemas.file && !fileUri.authority) {
-			return { scheme: uri.scheme, authority: uri.authority, fileUri };
-		}
 	}
 	return undefined;
 }
@@ -338,7 +329,7 @@ export function getBrowserViewPopupAction(presentation: BrowserViewPresentation,
 	if (remoteNetwork) {
 		return { action: 'deny', consumeUserGesture: hasRecentUserGesture };
 	}
-	if (hasRecentUserGesture && (matchesSomeScheme(url, Schemas.http, Schemas.https) || (allowAgentSessionLinks && matchesSomeScheme(url, AGENT_HOST_SESSION_LINK_SCHEME)))) {
+	if (hasRecentUserGesture && matchesSomeScheme(url, Schemas.http, Schemas.https)) {
 		return { action: 'external', consumeUserGesture: true };
 	}
 	return { action: 'deny', consumeUserGesture: false };
@@ -434,10 +425,7 @@ export function remoteUrlToFileUrl(network: IBrowserViewNetwork | undefined, url
  * remote {@link network} onto the `vscode-remote:` or `vscode-agent-host:` URI that reads it, as given by {@link scheme}.
  */
 export function fileUrlToRemoteUri(network: IBrowserViewNetwork, scheme: string, fileUri: URI): URI {
-	if (scheme === Schemas.vscodeRemote) {
-		return fileUri.with({ scheme, authority: network.authority });
-	}
-	return toAgentHostUri(fileUri, network.authority);
+	return fileUri.with({ scheme, authority: network.authority });
 }
 
 /**

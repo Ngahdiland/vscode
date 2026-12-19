@@ -25,9 +25,6 @@ import { EditorInput } from '../../../../common/editor/editorInput.js';
 import { IVisibleEditorPane } from '../../../../common/editor.js';
 import { IUntitledDocumentTelemetryService } from '../../../../services/untitled/common/untitledDocumentTelemetry.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
-import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
-import { IChatAgentService } from '../../../chat/common/participants/chatAgents.js';
-import { IInlineChatSessionService } from '../../../inlineChat/browser/inlineChatSessionService.js';
 import { EmptyEditorHintActionsWidget } from '../../browser/emptyTextEditorHint/emptyEditorHintActions.js';
 import { emptyEditorHintOpenInMarkdownEditorSetting, EmptyTextEditorHintContentWidget, EmptyTextEditorHintContribution } from '../../browser/emptyTextEditorHint/emptyTextEditorHintController.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -47,7 +44,6 @@ suite('EmptyEditorHintActionsWidget', () => {
 			publicLog2: (eventName: string, data?: unknown) => { events.push({ eventName, data }); },
 		}));
 		instantiationService.stub(IUntitledDocumentTelemetryService, upcastPartial<IUntitledDocumentTelemetryService>({ getUntitledDocumentId: () => 'doc-1' }));
-		instantiationService.stub(IChatAgentService, upcastPartial<IChatAgentService>({ getActivatedAgents: () => [], onDidChangeAgents: Event.None }));
 		instantiationService.stub(IEditorResolverService, upcastPartial<IEditorResolverService>({
 			getEditors: () => [upcastPartial<RegisteredEditorInfo>({ id: 'default', label: 'Text Editor' }), upcastPartial<RegisteredEditorInfo>({ id: 'vscode.markdown.editor', label: 'Markdown Editor' }), upcastPartial<RegisteredEditorInfo>({ id: 'hexEditor.hexedit', label: 'Hex Editor' })],
 			onDidChangeEditorRegistrations: Event.None,
@@ -58,7 +54,6 @@ suite('EmptyEditorHintActionsWidget', () => {
 			onDidExecuteCommand: Event.None,
 		}));
 		const contextKeyService = store.add(new ContextKeyService(instantiationService.get(IConfigurationService)));
-		contextKeyService.createKey(ChatContextKeys.enabled.key, true);
 		instantiationService.stub(IContextKeyService, contextKeyService);
 		// The editor last chosen from the hint is offered first
 		instantiationService.get(IStorageService).store('emptyEditorHint.lastUntitledEditor', 'hexEditor.hexedit', StorageScope.PROFILE, StorageTarget.USER);
@@ -113,7 +108,7 @@ suite('EmptyEditorHintActionsWidget', () => {
 			callbacks,
 			events,
 		}, {
-			rowLabels: ['Select a Language', '---', 'Open in Hex Editor', 'New Chat Editor'],
+			rowLabels: ['Select a Language', '---', 'Open in Hex Editor'],
 			hasCloseButton: false,
 			footerText: 'Start typing to dismiss\u00b7Don\'t Show Again',
 			footerLinks: ['dismiss', 'Don\'t Show Again'],
@@ -147,8 +142,6 @@ suite('EmptyTextEditorHint', () => {
 			publicLog2: (eventName: string, data?: unknown) => { events.push({ eventName, data }); },
 		}));
 		instantiationService.stub(IUntitledDocumentTelemetryService, upcastPartial<IUntitledDocumentTelemetryService>({ getUntitledDocumentId: () => 'doc-1' }));
-		instantiationService.stub(IChatAgentService, upcastPartial<IChatAgentService>({ getActivatedAgents: () => [], getDefaultAgent: () => undefined, onDidChangeAgents: Event.None }));
-		instantiationService.stub(IInlineChatSessionService, upcastPartial<IInlineChatSessionService>({ getSessionByTextModel: () => undefined, onWillStartSession: Event.None, onDidChangeSessions: Event.None }));
 		instantiationService.stub(IEditorResolverService, upcastPartial<IEditorResolverService>({
 			getEditors: () => [upcastPartial<RegisteredEditorInfo>({ id: 'default', label: 'Text Editor' }), ...editors],
 			onDidChangeEditorRegistrations: Event.None,

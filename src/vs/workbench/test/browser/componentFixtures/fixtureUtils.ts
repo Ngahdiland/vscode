@@ -64,12 +64,6 @@ import { TestTreeSitterLibraryService } from '../../../../editor/test/common/ser
 import { IAccessibilityService } from '../../../../platform/accessibility/common/accessibility.js';
 import { TestAccessibilityService } from '../../../../platform/accessibility/test/common/testAccessibilityService.js';
 import { IActionViewItemService, NullActionViewItemService } from '../../../../platform/actions/browser/actionViewItemService.js';
-import { IChatPhoneInputPresenter } from '../../../contrib/chat/browser/widget/input/chatPhoneInputPresenter.js';
-import { AgentHostModelRouterStatusService, IAgentHostModelRouterStatusService } from '../../../contrib/chat/browser/agentSessions/agentHost/agentHostModelRouterStatusService.js';
-import { AgentHostModelSourceStatusService, IAgentHostModelSourceStatusService } from '../../../contrib/chat/browser/agentSessions/agentHost/agentHostModelSourceStatusService.js';
-import { IChatPasteTargetService } from '../../../contrib/chat/browser/chat.js';
-import { IChatWindowService } from '../../../contrib/chatWindow/browser/chatWindow.js';
-import { ChatPasteTargetService } from '../../../contrib/chat/browser/attachments/chatPasteTargetService.js';
 import { IMenuService } from '../../../../platform/actions/common/actions.js';
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
 import { TestClipboardService } from '../../../../platform/clipboard/test/common/testClipboardService.js';
@@ -111,16 +105,6 @@ import { TestMenuService } from '../workbenchTestServices.js';
 import { IAccessibilitySignalService } from '../../../../platform/accessibilitySignal/browser/accessibilitySignalService.js';
 import { IResolvedTextEditorModel, ITextModelService } from '../../../../editor/common/services/resolverService.js';
 import { InMemoryTextModelService } from '../../../../editor/common/services/inMemoryTextModelService.js';
-import { AGENT_FEEDBACK_NEW_SESSION_RESOURCE, IAgentFeedbackService } from '../../../contrib/sessions/browser/agentFeedback.js';
-import { IChatEditingService } from '../../../contrib/chat/common/editing/chatEditingService.js';
-import { ISessionsManagementService } from '../../../contrib/sessions/common/sessionsManagement.js';
-import { ISessionsService } from '../../../contrib/sessions/browser/sessionsService.js';
-import { ISessionsHostLayoutService } from '../../../services/sessions/browser/sessionsHostLayoutService.js';
-import { IWorkbenchLayoutService } from '../../../services/layout/browser/layoutService.js';
-import { SessionHost, SessionHostKind } from '../../../services/sessions/browser/sessionHost.js';
-import { ISessionChangesStatsCache, SessionChangesStatsCache } from '../../../services/sessions/common/sessionChangesStatsCache.js';
-import { ICodeReviewService, PRReviewStateKind } from '../../../contrib/sessions/browser/codeReviewService.js';
-import { constObservable } from '../../../../base/common/observable.js';
 import { IPreferencesService } from '../../../services/preferences/common/preferences.js';
 
 // Editor
@@ -308,7 +292,6 @@ import monokai from '../../../../../../extensions/theme-monokai/themes/monokai-c
 import quietlight from '../../../../../../extensions/theme-quietlight/themes/quietlight-color-theme.json' with { type: 'json' };
 import solarized_dark from '../../../../../../extensions/theme-solarized-dark/themes/solarized-dark-color-theme.json' with { type: 'json' };
 import solarized_light from '../../../../../../extensions/theme-solarized-light/themes/solarized-light-color-theme.json' with { type: 'json' };
-import { mainWindow } from '../../../../base/browser/window.js';
 /* eslint-enable local/code-import-patterns */
 
 function toThemeJsonText(theme: string | object): string {
@@ -788,84 +771,6 @@ export function createEditorServices(disposables: DisposableStore, options?: Cre
 
 	define(ITextModelService, FixtureTextModelService);
 
-	defineInstance(IAgentFeedbackService, {
-		_serviceBrand: undefined,
-		onDidChangeFeedback: Event.None,
-		onDidChangeFeedbackVisibility: Event.None,
-		onDidChangeNavigation: Event.None,
-		onDidChangeFeedbackScope: Event.None,
-		activeFeedbackSessionResource: constObservable(AGENT_FEEDBACK_NEW_SESSION_RESOURCE),
-		onDidAddFeedback: Event.None,
-		onDidConvertFeedback: Event.None,
-		onDidAddReply: Event.None,
-		onDidSubmitFeedback: Event.None,
-		onDidRevealSessionComment: Event.None,
-		addFeedback: () => undefined!,
-		removeFeedback: () => { },
-		updateFeedback: () => { },
-		updateFeedbackSourcePullRequest: () => { },
-		acceptFeedback: () => { },
-		addReply: () => { },
-		getFeedback: () => [],
-		isAgentHostSession: () => false,
-		showFeedbackInEditor: () => { },
-		hideFeedbackInEditor: () => { },
-		getVisibleResolvedFeedbackIds: () => new Set(),
-		hasLoadedFeedback: () => true,
-		getSessionForFile: () => undefined,
-		getChatChanges: () => [],
-		getFeedbackSessionResource: () => undefined,
-		registerFeedbackResourceScope: () => toDisposable(() => { }),
-		getMostRecentSessionForResource: () => undefined,
-		revealFeedback: async () => { },
-		revealSessionComment: async () => { },
-		getNextFeedback: () => undefined,
-		getNextNavigableItem: () => undefined,
-		setNavigationAnchor: () => { },
-		getNavigationBearing: () => ({ activeIdx: -1, totalCount: 0 }),
-		clearFeedback: () => { },
-		markFeedbackSubmitted: () => { },
-		submitFeedback: async () => false,
-		addFeedbackAndSubmit: async () => { },
-		setFeedbackResolved: async () => { },
-	});
-
-	definePartialInstance(IChatEditingService, {
-		_serviceBrand: undefined,
-		editingSessionsObs: constObservable([]),
-		startOrContinueGlobalEditingSession: () => undefined!,
-		getEditingSession: () => undefined,
-	});
-
-	definePartialInstance(ISessionsManagementService, {
-		_serviceBrand: undefined,
-		getSession: () => undefined,
-		getSessions: () => [],
-	});
-
-	definePartialInstance(ISessionsService, {
-		_serviceBrand: undefined,
-		// The main window's host, which shows no session.
-		gridHost: new SessionHost({
-			kind: SessionHostKind.MainWindow,
-			parent: undefined,
-			session: constObservable(undefined), chat: constObservable(undefined),
-			contextKeyService: () => { throw new Error('The fixture grid host binds no context keys'); },
-			windowId: constObservable(mainWindow.vscodeWindowId),
-		}),
-	});
-
-	// The real cache: it only reads and writes the (null) storage service, and
-	// the changes pill it feeds reads it directly.
-	define(ISessionChangesStatsCache, SessionChangesStatsCache);
-
-	definePartialInstance(ICodeReviewService, {
-		_serviceBrand: undefined,
-		getPRReviewState: () => constObservable({ kind: PRReviewStateKind.None }),
-		resolvePRReviewThread: async () => { },
-		markPRReviewCommentConverted: () => { },
-	});
-
 	definePartialInstance(IPreferencesService, {
 		_serviceBrand: undefined,
 		openSettings: async () => undefined,
@@ -887,17 +792,6 @@ export function createEditorServices(disposables: DisposableStore, options?: Cre
 			serviceIdentifiers.push(id);
 		},
 	});
-
-	// The Agents workbench is its own session host layout, with itself as the docked side pane. Unless a fixture defines
-	// one, resolve the host layout to the fixture's workbench layout service the same way, when it is first used.
-	if (!services.has(ISessionsHostLayoutService)) {
-		services.set(ISessionsHostLayoutService, new Proxy({}, {
-			get: (_target, property) => {
-				const layout = instantiationService.get(IWorkbenchLayoutService);
-				return property === 'sidePane' ? layout : Reflect.get(layout, property);
-			}
-		}) as ISessionsHostLayoutService);
-	}
 
 	// Pass `_properDispose: true` so the underlying `InstantiationService`'s
 	// dispose runs, which disposes services it instantiated lazily from
@@ -928,8 +822,6 @@ export function createEditorServices(disposables: DisposableStore, options?: Cre
  */
 export function registerWorkbenchServices(registration: ServiceRegistration): void {
 	registration.defineInstance(IManagedSettingsService, new NullManagedSettingsService());
-	registration.define(IAgentHostModelSourceStatusService, AgentHostModelSourceStatusService);
-	registration.define(IAgentHostModelRouterStatusService, AgentHostModelRouterStatusService);
 	const accountPolicyGateService = {
 		_serviceBrand: undefined,
 		gateInfo: { state: AccountPolicyGateState.Inactive },
@@ -937,8 +829,6 @@ export function registerWorkbenchServices(registration: ServiceRegistration): vo
 		async whenInitialized(): Promise<void> { },
 	};
 	registration.defineInstance(IAccountPolicyGateService, accountPolicyGateService);
-	// No chat windows: the command center's session widget asks for one only as the user picks a session
-	registration.definePartialInstance(IChatWindowService, { getWindow: () => undefined });
 	registration.definePartialInstance(IUserDataProfileService, { currentProfile: toUserDataProfile('default', 'Default', URI.file('/fixture/profile'), URI.file('/fixture/cache')), onDidChangeCurrentProfile: Event.None });
 	registration.defineInstance(IContextMenuService, {
 		showContextMenu: () => { },
@@ -980,20 +870,6 @@ export function registerWorkbenchServices(registration: ServiceRegistration): vo
 	// View panes render their title badge from the activity service; fixtures show none
 	registration.defineInstance(IActivityService, new TestActivityService());
 
-	// No-op phone presenter so chat-input fixtures don't crash on
-	// `chatPhoneInputPresenter.enabled.get()`. The real impl is in
-	// `vs/sessions` and only attaches in the agents window — desktop
-	// fixtures see the no-op (`enabled === false`, sheet calls resolve
-	// immediately) which matches desktop runtime behavior.
-	registration.defineInstance(IChatPhoneInputPresenter, {
-		_serviceBrand: undefined,
-		enabled: constObservable(false),
-		registerSessionModelPicker: () => ({ dispose: () => { } }),
-		getSessionModelPicker: () => undefined,
-		showCombinedModeAndModelSheet: () => Promise.resolve(),
-		setImpl: () => ({ dispose: () => { } }),
-	});
-
 	// Chat-input fixtures use trusted workspace and folder state.
 	registration.defineInstance(IWorkspaceTrustManagementService, new class extends mock<IWorkspaceTrustManagementService>() {
 		override onDidChangeTrust = Event.None;
@@ -1005,10 +881,6 @@ export function registerWorkbenchServices(registration: ServiceRegistration): vo
 	registration.defineInstance(IWorkspaceTrustRequestService, new class extends mock<IWorkspaceTrustRequestService>() {
 		override async requestWorkspaceTrust() { return true; }
 	}());
-
-	// Chat inputs register themselves as paste targets while rendering; the real
-	// service is a plain registry with no dependencies, so use it directly.
-	registration.defineInstance(IChatPasteTargetService, new ChatPasteTargetService());
 }
 
 

@@ -3,7 +3,6 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { normalizeMcpServerConfiguration } from '../../agentPlugins/common/pluginParsers.js';
 import { IMcpServerConfiguration, McpServerType } from './mcpPlatformTypes.js';
 
 export interface ICopilotLocalMcpServerConfiguration {
@@ -48,11 +47,8 @@ export function toCopilotMcpServerConfiguration(config: IMcpServerConfiguration,
 }
 
 /** Reads supported servers without requiring CLI-owned fields to be known to VS Code. */
-export function fromCopilotMcpServerConfiguration(value: unknown): IMcpServerConfiguration | undefined {
-	if (value && typeof value === 'object' && (value as { type?: unknown }).type === 'local') {
-		return normalizeMcpServerConfiguration({ ...value, type: McpServerType.LOCAL });
-	}
-	return normalizeMcpServerConfiguration(value);
+export function fromCopilotMcpServerConfiguration(_value: unknown): IMcpServerConfiguration | undefined {
+	return undefined;
 }
 
 function toStringEnv(env: Record<string, string | number | null>): Record<string, string> {

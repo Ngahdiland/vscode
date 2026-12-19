@@ -143,3 +143,31 @@ export interface IDefaultAccountService {
 }
 
 export { MANAGED_SETTINGS_FRESHNESS_NOT_REQUIRED };
+
+export class NullDefaultAccountService implements IDefaultAccountService {
+	declare readonly _serviceBrand: undefined;
+	readonly onDidChangeDefaultAccount = Event.None;
+	readonly onDidChangePolicyData = Event.None;
+	readonly policyData = null;
+	readonly currentDefaultAccount = null;
+	readonly copilotTokenInfo = null;
+	readonly onDidChangeCopilotTokenInfo = Event.None;
+	readonly managedSettingsFetchStatus: ManagedSettingsFetchStatus = null;
+	readonly managedSettingsFetchedAt = null;
+	readonly managedSettingsRawResponse = undefined;
+	readonly managedSettingsCompatibilityError = null;
+	readonly onDidChangeManagedSettingsCompatibilityError = Event.None;
+	readonly managedSettingsFreshness = MANAGED_SETTINGS_FRESHNESS_NOT_REQUIRED;
+	readonly onDidChangeManagedSettingsFreshness = Event.None;
+	async getDefaultAccount() { return null; }
+	getDefaultAccountAuthenticationProvider(): IDefaultAccountAuthenticationProvider {
+		return { id: '', name: '', enterprise: false };
+	}
+	setDefaultAccountProvider(): void { }
+	async refresh() { return null; }
+	async signIn() { return null; }
+	async signOut(): Promise<void> { }
+	async rememberMicrosoftAccount(): Promise<void> { }
+	async forgetMicrosoftAccount(): Promise<void> { }
+	resolveGitHubUrl(): string | undefined { return undefined; }
+}

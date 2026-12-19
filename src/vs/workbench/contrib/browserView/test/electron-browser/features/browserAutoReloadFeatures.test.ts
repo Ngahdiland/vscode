@@ -7,7 +7,6 @@ import assert from 'assert';
 import { timeout } from '../../../../../../base/common/async.js';
 import { Emitter } from '../../../../../../base/common/event.js';
 import { Disposable } from '../../../../../../base/common/lifecycle.js';
-import { toAgentHostUri } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
@@ -48,16 +47,13 @@ suite('Browser Auto Reload Features', () => {
 		});
 	});
 
-	test('watches remote files by the window remote authority or agent host', () => {
+	test('watches remote files by the window remote authority', () => {
 		const fileService = new TestFileService();
 		const remoteModel = disposables.add(new TestBrowserViewModel('file:///workspace/a.html', { authority: 'ssh-remote+host' }));
-		const agentHostModel = disposables.add(new TestBrowserViewModel('file:///workspace/b.html', { authority: 'other' }));
 		disposables.add(new BrowserAutoReloadWatcher(new TestBrowserEditorInput(remoteModel).input, true, fileService.service, networkFiles('ssh-remote+host')));
-		disposables.add(new BrowserAutoReloadWatcher(new TestBrowserEditorInput(agentHostModel).input, true, fileService.service, networkFiles('ssh-remote+host')));
 
 		assert.deepStrictEqual(fileService.snapshot().resources, [
 			URI.from({ scheme: 'vscode-remote', authority: 'ssh-remote+host', path: '/workspace/a.html' }).toString(),
-			toAgentHostUri(URI.file('/workspace/b.html'), 'other').toString(),
 		]);
 	});
 

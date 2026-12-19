@@ -720,6 +720,40 @@ export function hookTemplateStoreActivityBarIcon(commandService: ICommandService
 		return;
 	}
 	activityBarHooked = true;
+
+	// Ensure a native Template Store button is always present in the left Activity Bar
+	const ensureNativeStoreActivityItem = () => {
+		const doc = globalThis.document;
+		if (!doc || doc.getElementById('nodal-native-store-activity-item')) {
+			return;
+		}
+		const bar = doc.querySelector<HTMLElement>('.part.activitybar .composite-bar ul.actions-container');
+		if (!bar) {
+			return;
+		}
+		// If extension already rendered Template Store item, don't duplicate
+		const existing = Array.from(bar.querySelectorAll('.action-item .action-label')).some(
+			el => (el.getAttribute('aria-label') || el.textContent || '').toLowerCase().includes('template store')
+		);
+		if (existing) {
+			return;
+		}
+		const li = doc.createElement('li');
+		li.id = 'nodal-native-store-activity-item';
+		li.className = 'action-item icon';
+		li.setAttribute('role', 'tab');
+		li.style.cssText = 'display:flex;align-items:center;justify-content:center;width:48px;height:48px;cursor:pointer;position:relative;';
+		const a = doc.createElement('a');
+		a.className = 'action-label codicon codicon-extensions';
+		a.setAttribute('aria-label', 'Template Store (Nodal UI Store)');
+		a.title = 'Template Store (Nodal UI Store)';
+		a.style.cssText = 'color:#4ADE80;font-size:22px;display:flex;align-items:center;justify-content:center;width:48px;height:48px;';
+		li.appendChild(a);
+		bar.appendChild(li);
+	};
+	ensureNativeStoreActivityItem();
+	globalThis.setInterval(ensureNativeStoreActivityItem, 1800);
+
 	globalThis.document.addEventListener('click', (e) => {
 		const target = e.target as HTMLElement | null;
 		if (!target) {

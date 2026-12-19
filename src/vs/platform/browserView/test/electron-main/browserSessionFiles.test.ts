@@ -6,7 +6,7 @@
 import assert from 'assert';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { AGENT_HOST_SCHEME } from '../../../agentHost/common/agentHostUri.js';
+import { Schemas } from '../../../../base/common/network.js';
 import { IBrowserViewRemoteNetwork } from '../../common/browserView.js';
 import { authorizeRemoteFilePath, computeRemoteFileAccess, normalizeRemoteFilePath } from '../../electron-main/browserSessionFiles.js';
 
@@ -16,7 +16,7 @@ suite('computeRemoteFileAccess', () => {
 	const proxy = { port: 1, username: 'u', password: 'p' } as unknown as IBrowserViewRemoteNetwork['proxy'];
 
 	function network(trustedRoots: string[], options: Partial<IBrowserViewRemoteNetwork> = {}): IBrowserViewRemoteNetwork {
-		return { proxy, scheme: AGENT_HOST_SCHEME, trustedRoots, trustAllFiles: false, caseSensitive: true, ...options };
+		return { proxy, scheme: Schemas.vscodeRemote, trustedRoots, trustAllFiles: false, caseSensitive: true, ...options };
 	}
 
 	test('merges what windows contribute per authority', () => {
@@ -30,8 +30,8 @@ suite('computeRemoteFileAccess', () => {
 			trustAllFiles: remote.trustAllFiles, scheme: remote.scheme, caseSensitive: remote.caseSensitive,
 			trusted: paths.filter(path => remote.roots.findSubstr(path)),
 		}])), {
-			'Host-A': { trustAllFiles: true, scheme: AGENT_HOST_SCHEME, caseSensitive: false, trusted: ['/repo/a', '/REPO/a', '/more/a'] },
-			'host-b': { trustAllFiles: false, scheme: AGENT_HOST_SCHEME, caseSensitive: false, trusted: ['/other/a', '/OTHER/a'] },
+			'Host-A': { trustAllFiles: true, scheme: Schemas.vscodeRemote, caseSensitive: false, trusted: ['/repo/a', '/REPO/a', '/more/a'] },
+			'host-b': { trustAllFiles: false, scheme: Schemas.vscodeRemote, caseSensitive: false, trusted: ['/other/a', '/OTHER/a'] },
 		});
 	});
 
@@ -71,7 +71,7 @@ suite('authorizeRemoteFilePath', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('only authorizes paths of the remote under its trusted roots', () => {
-		const access = computeRemoteFileAccess([{ host: { proxy: undefined as unknown as IBrowserViewRemoteNetwork['proxy'], scheme: AGENT_HOST_SCHEME, trustedRoots: ['/share'], trustAllFiles: false, caseSensitive: true } }]).get('host');
+		const access = computeRemoteFileAccess([{ host: { proxy: undefined as unknown as IBrowserViewRemoteNetwork['proxy'], scheme: Schemas.vscodeRemote, trustedRoots: ['/share'], trustAllFiles: false, caseSensitive: true } }]).get('host');
 		const authorize = (uri: string) => authorizeRemoteFilePath(access!, URI.parse(uri));
 		assert.deepStrictEqual({
 			inside: authorize('file:///share/a/../index.html'),

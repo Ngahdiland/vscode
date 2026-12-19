@@ -59,3 +59,12 @@ dist
 .v[0-9]*/
 # Local agent validation evidence
 .agent-validation/
+
+# Nodal local secrets and certificates (never commit)
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+*.p12
+*.pfx
