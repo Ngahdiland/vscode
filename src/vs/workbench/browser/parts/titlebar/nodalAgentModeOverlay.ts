@@ -301,6 +301,17 @@ let activePromptDotIdx = 0;
 let amInputDraft = '';
 let ideInputDraft = '';
 let dictateBaseDraft = '';
+let pendingScrollToLatestUserPrompt = false;
+interface LiveCallTurn {
+	role: 'user' | 'assistant';
+	text: string;
+	time: string;
+}
+let liveCallTranscript: LiveCallTurn[] = [];
+let liveCallStartedAt = 0;
+let liveCallMicMuted = false;
+let liveCallSpeakerMuted = false;
+let liveCallCollapsed = false;
 let ideSessionsManualToggle: boolean | null = null;
 let idePanelResizeBound = false;
 let chatContextMenu: { x: number; y: number; projectId: string; chatId: string } | null = null;
@@ -745,15 +756,77 @@ function getModelLogo(provider: string): string {
 }
 
 function formatInlineMarkdown(escaped: string): string {
-	return escaped
-		.replace(/`([^`]+)`/g, '<code class="nodal-md-code">$1</code>')
+	// 1. Markdown links [label](https://...)
+	let out = escaped.replace(
+		/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
+		(_m, label, url) => `<a href="#" class="nodal-md-link" data-exturl="${url}" title="Open ${url}">${label} ↗</a>`
+	);
+	// 2. Inline code (protect from bold/italic/bare-URL transforms)
+	const codeTokens: string[] = [];
+	out = out.replace(/`([^`]+)`/g, (_m, code) => {
+		const idx = codeTokens.length;
+		codeTokens.push(`<code class="nodal-md-code">${code}</code>`);
+		return `@@INLINECODE_${idx}@@`;
+	});
+	// 3. Bare URLs not already inside an anchor tag
+	out = out.replace(
+		/(^|[\s(])(https?:\/\/[^\s<)]+)/g,
+		(_m, prefix, url) => `${prefix}<a href="#" class="nodal-md-link" data-exturl="${url}" title="Open ${url}">${url} ↗</a>`
+	);
+	// 4. Bold and italic
+	out = out
 		.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
 		.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>');
+	// 5. Restore inline code tokens
+	out = out.replace(/@@INLINECODE_(\d+)@@/g, (_m, idx) => codeTokens[Number(idx)] || '');
+	return out;
+}
+
+function renderChartBlock(rawBody: string): string {
+	const items: Array<{ label: string; value: number }> = [];
+	const trimmed = rawBody.trim();
+	if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
+		try {
+			const parsed = JSON.parse(trimmed);
+			const arr = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.data) ? parsed.data : []);
+			for (const row of arr) {
+				if (row && typeof row === 'object') {
+					const label = String((row as Record<string, unknown>).label ?? (row as Record<string, unknown>).name ?? '');
+					const val = Number((row as Record<string, unknown>).value ?? (row as Record<string, unknown>).count ?? 0);
+					if (label && Number.isFinite(val)) {
+						items.push({ label, value: val });
+					}
+				}
+			}
+		} catch {
+			// Fall back to line parser
+		}
+	}
+	if (items.length === 0) {
+		for (const line of trimmed.split('\n')) {
+			const m = line.trim().match(/^([^:|=]+)[:|=]\s*(-?\d+(?:\.\d+)?)/);
+			if (m) {
+				items.push({ label: m[1].trim(), value: Number(m[2]) });
+			}
+		}
+	}
+	if (items.length === 0) {
+		return `<pre class="nodal-md-pre"><code>${escapeHtml(rawBody)}</code></pre>`;
+	}
+	const maxVal = Math.max(1, ...items.map(i => Math.abs(i.value)));
+	return `<div class="nodal-md-chart">${items.map(item => {
+		const pct = Math.max(4, Math.round((Math.abs(item.value) / maxVal) * 100));
+		return `<div class="nodal-md-chart-row">
+			<span class="nodal-md-chart-label">${escapeHtml(item.label)}</span>
+			<div class="nodal-md-chart-track"><div class="nodal-md-chart-bar" style="width:${pct}%;"></div></div>
+			<span class="nodal-md-chart-val">${escapeHtml(String(item.value))}</span>
+		</div>`;
+	}).join('')}</div>`;
 }
 
 /**
  * Renders assistant Markdown cleanly and safely (XSS-escaped) with compact
- * file-change chips, structured section headings, lists, and code blocks.
+ * file-change chips, tables, charts, clickable links, headings, lists, and code blocks.
  */
 function renderAssistantMarkdown(raw: string): string {
 	const text = (raw || '').replace(/\r\n/g, '\n');
@@ -761,11 +834,16 @@ function renderAssistantMarkdown(raw: string): string {
 		return '';
 	}
 
-	// Extract fenced code blocks first so their contents stay verbatim
+	// Extract fenced code & chart blocks first so their contents stay verbatim
 	const codeBlocks: string[] = [];
-	const withPlaceholders = text.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_m, _lang, code) => {
+	const withPlaceholders = text.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_m, lang, code) => {
 		const idx = codeBlocks.length;
-		codeBlocks.push(`<pre class="nodal-md-pre"><code>${escapeHtml(code.replace(/\n$/, ''))}</code></pre>`);
+		const cleanCode = code.replace(/\n$/, '');
+		if (/^(chart|bar|barchart)$/i.test(lang || '')) {
+			codeBlocks.push(renderChartBlock(cleanCode));
+		} else {
+			codeBlocks.push(`<pre class="nodal-md-pre"><code>${escapeHtml(cleanCode)}</code></pre>`);
+		}
 		return `\n@@CODEBLOCK_${idx}@@\n`;
 	});
 
@@ -801,10 +879,36 @@ function renderAssistantMarkdown(raw: string): string {
 		}
 	};
 
-	for (const rawLine of bodyLines) {
-		const trimmed = rawLine.trim();
+	const parseTableCells = (line: string): string[] => {
+		const stripped = line.trim().replace(/^\|/, '').replace(/\|$/, '');
+		return stripped.split('|').map(c => c.trim());
+	};
+
+	for (let i = 0; i < bodyLines.length; i++) {
+		const trimmed = bodyLines[i].trim();
 		if (!trimmed) {
 			closeList();
+			continue;
+		}
+
+		// Markdown Table detection: header line with | followed by separator | --- | --- |
+		if (
+			trimmed.includes('|') &&
+			i + 1 < bodyLines.length &&
+			/^\|?[\s:-]+\|[\s|:-]*$/.test(bodyLines[i + 1].trim()) &&
+			bodyLines[i + 1].includes('-')
+		) {
+			closeList();
+			const headers = parseTableCells(trimmed);
+			i += 1; // skip separator row
+			const rows: string[][] = [];
+			while (i + 1 < bodyLines.length && bodyLines[i + 1].trim().includes('|')) {
+				i += 1;
+				rows.push(parseTableCells(bodyLines[i]));
+			}
+			const thead = `<thead><tr>${headers.map(h => `<th>${formatInlineMarkdown(escapeHtml(h))}</th>`).join('')}</tr></thead>`;
+			const tbody = `<tbody>${rows.map(r => `<tr>${headers.map((_h, ci) => `<td>${formatInlineMarkdown(escapeHtml(r[ci] ?? ''))}</td>`).join('')}</tr>`).join('')}</tbody>`;
+			htmlParts.push(`<div class="nodal-md-table-wrap"><table class="nodal-md-table">${thead}${tbody}</table></div>`);
 			continue;
 		}
 
@@ -1979,6 +2083,144 @@ function ensureStyles(): void {
 .nodal-call-orb.speaking {
 	background: radial-gradient(circle at 35% 35%, #86EFAC, #22C55E 55%, #166534);
 	box-shadow: 0 0 24px rgba(34,197,94,0.55);
+}
+.nodal-md-link {
+	color: #60A5FA;
+	text-decoration: none;
+	border-bottom: 1px solid rgba(96,165,250,0.35);
+	cursor: pointer;
+}
+.nodal-md-link:hover {
+	color: #93C5FD;
+	border-bottom-color: #93C5FD;
+}
+.nodal-md-table-wrap {
+	width: 100%;
+	overflow-x: auto;
+	margin: 6px 0;
+	border-radius: 8px;
+	border: 1px solid rgba(255,255,255,0.1);
+	background: rgba(8,12,18,0.65);
+}
+.nodal-md-table {
+	width: 100%;
+	border-collapse: collapse;
+	font-size: 12px;
+	text-align: left;
+}
+.nodal-md-table th {
+	padding: 7px 10px;
+	font-weight: 600;
+	color: #F8FAFC;
+	background: rgba(255,255,255,0.05);
+	border-bottom: 1px solid rgba(255,255,255,0.1);
+	white-space: nowrap;
+}
+.nodal-md-table td {
+	padding: 6px 10px;
+	color: #CBD5E1;
+	border-bottom: 1px solid rgba(255,255,255,0.05);
+	vertical-align: top;
+}
+.nodal-md-table tr:last-child td {
+	border-bottom: none;
+}
+.nodal-md-chart {
+	display: flex;
+	flex-direction: column;
+	gap: 7px;
+	padding: 10px 12px;
+	border-radius: 8px;
+	border: 1px solid rgba(255,255,255,0.09);
+	background: rgba(8,12,18,0.7);
+	margin: 4px 0;
+}
+.nodal-md-chart-row {
+	display: grid;
+	grid-template-columns: minmax(70px, 110px) 1fr auto;
+	align-items: center;
+	gap: 10px;
+	font-size: 11.5px;
+}
+.nodal-md-chart-label {
+	color: #CBD5E1;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.nodal-md-chart-track {
+	height: 8px;
+	border-radius: 999px;
+	background: rgba(255,255,255,0.07);
+	overflow: hidden;
+}
+.nodal-md-chart-bar {
+	height: 100%;
+	border-radius: 999px;
+	background: linear-gradient(90deg, #22C55E, #38BDF8);
+}
+.nodal-md-chart-val {
+	color: #F8FAFC;
+	font-family: Consolas, monospace;
+	font-size: 11px;
+}
+.nodal-call-dock {
+	width: 100%;
+	border-radius: 14px;
+	border: 1px solid rgba(255,255,255,0.11);
+	background: #111318;
+	box-shadow: 0 12px 36px rgba(0,0,0,0.45);
+	overflow: hidden;
+	margin-bottom: 8px;
+}
+.nodal-call-dock-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	padding: 10px 14px;
+	border-bottom: 1px solid rgba(255,255,255,0.07);
+}
+.nodal-call-dock-body {
+	min-height: 116px;
+	max-height: 220px;
+	overflow-y: auto;
+	padding: 14px 16px;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	font-size: 12.5px;
+	color: #94A3B8;
+}
+.nodal-call-end-btn {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	padding: 5px 13px;
+	border-radius: 999px;
+	border: none;
+	background: #DC3545;
+	color: #fff;
+	font-size: 12px;
+	font-weight: 600;
+	cursor: pointer;
+}
+.nodal-call-end-btn:hover { background: #EF4444; }
+.nodal-call-ctrl-btn {
+	width: 30px;
+	height: 30px;
+	border-radius: 50%;
+	border: 1px solid rgba(255,255,255,0.1);
+	background: rgba(255,255,255,0.06);
+	color: #E2E8F0;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	cursor: pointer;
+}
+.nodal-call-ctrl-btn.muted {
+	background: rgba(239,68,68,0.2);
+	border-color: rgba(239,68,68,0.5);
+	color: #FCA5A5;
 }
 
 .nodal-starter-grid {
@@ -3374,32 +3616,6 @@ function renderOverlay(): void {
 					</div>
 					`}
 
-					${(() => {
-						const curRun = getChatRunState(activeChat?.id);
-						if (curRun.status === 'idle') {
-							return '';
-						}
-						const iconHtml = curRun.status === 'running_cmd'
-							? '<span class="nodal-term-running"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg></span>'
-							: curRun.status === 'awaiting_approval'
-								? '<span class="nodal-term-approval"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="4" width="18" height="16" rx="2"/><polyline points="7 14 10 11 7 8"/><line x1="13" y1="14" x2="17" y2="14"/></svg></span>'
-								: '<span class="nodal-spinner"></span>';
-						const editBadge = curRun.editedFiles.length > 0
-							? `<span style="font-size:10.5px;padding:2px 7px;border-radius:99px;background:rgba(34,197,94,0.16);color:#4ADE80;flex-shrink:0;">${curRun.editedFiles.length} file${curRun.editedFiles.length === 1 ? '' : 's'} edited</span>`
-							: '';
-						return `
-							<div class="nodal-work-banner" style="width:100%;max-width:720px;">
-								<span style="display:inline-flex;align-items:center;gap:8px;min-width:0;">
-									${iconHtml}
-									<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(curRun.statusText || 'Nodal Agent is working...')}</span>
-								</span>
-								<div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
-									${editBadge}
-									<button class="nodal-pill" style="padding:2px 8px;font-size:10.5px;border-color:rgba(239,68,68,0.45);color:#FCA5A5;" data-action="cancelTurn">Stop</button>
-								</div>
-							</div>
-						`;
-					})()}
 					<div class="nodal-composer">
 						${modelMenuOpen ? (() => {
 							const planInfo = getPlanUpgradeInfo(authState.plan);
@@ -3612,10 +3828,20 @@ function renderOverlay(): void {
 	}
 	const nextAmThread = root.querySelector<HTMLElement>('#nodalChatThread');
 	if (nextAmThread) {
-		if (amWasNearBottom) {
-			nextAmThread.scrollTop = nextAmThread.scrollHeight;
+		if (pendingScrollToLatestUserPrompt) {
+			const anchors = nextAmThread.querySelectorAll<HTMLElement>('[data-promptanchor]');
+			const lastAnchor = anchors[anchors.length - 1];
+			if (lastAnchor) {
+				lastAnchor.scrollIntoView({ block: 'start' });
+			} else {
+				nextAmThread.scrollTop = nextAmThread.scrollHeight;
+			}
+			pendingScrollToLatestUserPrompt = false;
 		} else if (prevAmScrollTop !== null) {
+			// Keep the reader's current scroll position anchored so streaming text grows downward
 			nextAmThread.scrollTop = prevAmScrollTop;
+		} else if (amWasNearBottom) {
+			nextAmThread.scrollTop = nextAmThread.scrollHeight;
 		}
 		attachPromptRailScrollSync(root, nextAmThread, 'data-promptanchor', 'data-jumpprompt');
 	}
@@ -3868,48 +4094,81 @@ function renderVoiceBannerHtml(actionAttr: 'data-action' | 'data-ideact'): strin
 		return '';
 	}
 
-	// Live Voice Call UI popup
+	// Docked Live Voice Call Panel (matches sleek call UI docked above the composer)
 	const canInterrupt = voicePhase === 'speaking' || voicePhase === 'thinking' || isChatRunning(activeChatId);
-	const statusTitle = voicePhase === 'speaking'
-		? 'Nodal is speaking'
+	const statusLine = voicePhase === 'speaking'
+		? 'Nodal is speaking...'
 		: voicePhase === 'thinking'
 			? 'Nodal is thinking...'
 			: voicePhase === 'transcribing'
-				? 'Processing voice...'
+				? 'Processing your voice...'
 				: voicePhase === 'recording'
-					? `Listening (${formatVoiceDuration(voiceRecordSeconds)})`
-					: 'Nodal Live Call';
-	const captionText = voiceInterim || (
-		voicePhase === 'speaking'
-			? 'Speak anytime to interrupt'
-			: voicePhase === 'recording'
-				? 'Pause when finished to send'
-				: 'Connected — start speaking'
-	);
+					? (voiceInterim || `Listening (${formatVoiceDuration(voiceRecordSeconds)})...`)
+					: (liveCallMicMuted ? 'Microphone muted' : 'Listening — speak anytime...');
+
+	const transcriptHtml = liveCallTranscript.length > 0
+		? liveCallTranscript.slice(-6).map(t => `
+			<div style="display:flex;flex-direction:column;gap:2px;">
+				<span style="font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:0.04em;color:${t.role === 'user' ? '#60A5FA' : '#4ADE80'};">${t.role === 'user' ? 'You' : 'Nodal'}</span>
+				<div style="color:${t.role === 'user' ? '#E2E8F0' : '#CBD5E1'};line-height:1.45;">${escapeHtml(t.text.slice(0, 320))}${t.text.length > 320 ? '...' : ''}</div>
+			</div>
+		`).join('')
+		: '';
 
 	return `
-		<div class="nodal-call-popup">
-			<div style="width:100%;display:flex;align-items:center;justify-content:space-between;">
-				<span style="display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:600;color:#FCA5A5;">
-					<span style="width:7px;height:7px;border-radius:50%;background:#EF4444;box-shadow:0 0 8px #EF4444;"></span>
-					LIVE CALL
-				</span>
-				<span style="font-size:10.5px;color:#94A3B8;">Nodal Voice</span>
+		<div class="nodal-call-dock">
+			<div class="nodal-call-dock-head">
+				<div style="display:flex;align-items:center;gap:9px;min-width:0;">
+					<span style="display:inline-flex;align-items:center;gap:2px;height:14px;">
+						<span style="width:2.5px;height:${voicePhase === 'recording' || voicePhase === 'speaking' ? '12px' : '6px'};border-radius:2px;background:#60A5FA;transition:height 120ms;"></span>
+						<span style="width:2.5px;height:${voicePhase === 'recording' || voicePhase === 'speaking' ? '14px' : '10px'};border-radius:2px;background:#3B82F6;transition:height 120ms;"></span>
+						<span style="width:2.5px;height:${voicePhase === 'recording' || voicePhase === 'speaking' ? '9px' : '5px'};border-radius:2px;background:#60A5FA;transition:height 120ms;"></span>
+					</span>
+					<span style="font-weight:600;font-size:13px;color:#F8FAFC;">Nodal</span>
+					${voicePhase === 'thinking' || voicePhase === 'transcribing' ? '<span class="nodal-spinner" style="width:12px;height:12px;"></span>' : '<span style="width:6px;height:6px;border-radius:50%;background:#EF4444;box-shadow:0 0 6px #EF4444;"></span>'}
+				</div>
+				<div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+					<button class="nodal-call-ctrl-btn ${liveCallMicMuted ? 'muted' : ''}" title="${liveCallMicMuted ? 'Unmute Mic' : 'Mute Mic'}" ${actionAttr}="toggleCallMicMute">${ICONS.mic}</button>
+					<button class="nodal-call-ctrl-btn ${liveCallSpeakerMuted ? 'muted' : ''}" title="${liveCallSpeakerMuted ? 'Unmute Voice' : 'Mute Voice'}" ${actionAttr}="toggleCallSpeakerMute">${ICONS.live}</button>
+					${canInterrupt ? `<button class="nodal-pill" style="padding:3px 9px;font-size:11px;border-color:rgba(245,158,11,0.5);color:#FCD34D;" ${actionAttr}="interruptVoice">Interrupt</button>` : ''}
+					<button class="nodal-icon-btn" style="width:26px;height:26px;transform:${liveCallCollapsed ? 'rotate(180deg)' : 'rotate(0deg)'};" title="${liveCallCollapsed ? 'Expand Call' : 'Minimize Call'}" ${actionAttr}="toggleCallCollapse">${ICONS.chevron}</button>
+					<span style="width:1px;height:18px;background:rgba(255,255,255,0.12);margin:0 2px;"></span>
+					<button class="nodal-call-end-btn" ${actionAttr}="endLiveCall"><span>&times;</span><span>End</span></button>
+				</div>
 			</div>
-			<div class="nodal-call-orb-wrap">
-				<div id="nodalCallOrb" class="nodal-call-orb ${voicePhase === 'speaking' ? 'speaking' : ''}"></div>
-			</div>
-			<div style="text-align:center;display:flex;flex-direction:column;gap:4px;width:100%;">
-				<div id="nodalCallStatus" style="font-size:13.5px;font-weight:600;color:#F8FAFC;">${escapeHtml(statusTitle)}</div>
-				<div id="nodalCallCaption" style="font-size:11.5px;color:#94A3B8;line-height:1.4;min-height:16px;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;">${escapeHtml(captionText)}</div>
-			</div>
-			<div style="display:flex;align-items:center;gap:8px;margin-top:2px;">
-				${voicePhase === 'recording' ? `<button class="nodal-btn-accept" style="padding:6px 12px;" ${actionAttr}="sendLiveNow">Send Now</button>` : ''}
-				${canInterrupt ? `<button class="nodal-pill" style="padding:6px 12px;font-size:11.5px;border-color:rgba(245,158,11,0.5);color:#FCD34D;" ${actionAttr}="interruptVoice">Interrupt</button>` : ''}
-				<button class="nodal-btn-reject" style="padding:6px 14px;font-size:11.5px;background:#EF4444;color:#fff;border-color:#EF4444;" ${actionAttr}="stopVoice">End Call</button>
-			</div>
+			${!liveCallCollapsed ? `
+				<div id="nodalCallTranscriptBody" class="nodal-call-dock-body">
+					${transcriptHtml}
+					<div id="nodalCallCaption" style="color:#94A3B8;font-style:${liveCallTranscript.length > 0 ? 'italic' : 'normal'};">${escapeHtml(statusLine)}</div>
+				</div>
+			` : ''}
 		</div>
 	`;
+}
+
+function endLiveCallAndSummarize(): void {
+	const transcript = [...liveCallTranscript];
+	const durationSec = liveCallStartedAt > 0 ? Math.max(1, Math.round((Date.now() - liveCallStartedAt) / 1000)) : 0;
+	liveCallTranscript = [];
+	liveCallStartedAt = 0;
+	liveCallMicMuted = false;
+	liveCallSpeakerMuted = false;
+	liveCallCollapsed = false;
+	stopVoiceSession();
+
+	if (transcript.length > 0) {
+		const lines = transcript.map(t => `${t.role === 'user' ? 'User' : 'Nodal'}: ${t.text}`).join('\n');
+		const summaryPrompt = [
+			`Our Live Voice Call just ended (${formatVoiceDuration(durationSec)}, ${transcript.length} turn${transcript.length === 1 ? '' : 's'}).`,
+			'Please analyze the call transcript below:',
+			'1. Present a concise **Live Call Summary** with the main goal, key decisions, and conclusions.',
+			'2. Immediately execute any requested coding, research, or file work discussed during the call.',
+			'',
+			'Call Transcript:',
+			lines
+		].join('\n');
+		submitAgentPrompt(summaryPrompt);
+	}
 }
 
 function cancelSpeechSynthesis(): void {
@@ -3923,10 +4182,10 @@ function cancelSpeechSynthesis(): void {
 
 function speakAgentReply(rawMarkdown: string): void {
 	const synth = globalThis.speechSynthesis;
-	if (!synth || voiceMode !== 'live') {
+	if (!synth || voiceMode !== 'live' || liveCallSpeakerMuted) {
 		if (voiceMode === 'live') {
 			voicePhase = 'listening';
-			voiceInterim = 'Live Voice ready — speak anytime';
+			voiceInterim = 'Listening — speak anytime...';
 			renderVoiceUiPreservingDraft();
 		}
 		return;
@@ -4565,8 +4824,12 @@ async function toggleVoiceSession(mode: 'dictate' | 'live'): Promise<void> {
 	}
 
 	// LIVE VOICE CHAT MODE (Hands-free VAD + Model STT + Agent + TTS + Barge-in Interrupt)
+	liveCallTranscript = [];
+	liveCallStartedAt = Date.now();
+	liveCallMicMuted = false;
+	liveCallCollapsed = false;
 	voicePhase = 'listening';
-	voiceInterim = 'Live Voice ready — speak anytime';
+	voiceInterim = 'Listening — speak anytime...';
 	renderVoiceUiPreservingDraft();
 
 	activeVoiceElapsedTimer = globalThis.setInterval(() => {
@@ -4595,6 +4858,9 @@ async function toggleVoiceSession(mode: 'dictate' | 'live'): Promise<void> {
 		updateVoiceStatusDom();
 
 		const now = Date.now();
+		if (liveCallMicMuted) {
+			return;
+		}
 		if (voicePhase === 'listening') {
 			if (rms > 0.025) {
 				startLiveTurnRecorder(token);
@@ -4774,6 +5040,9 @@ function submitAgentPrompt(text: string): void {
 		return;
 	}
 
+	if (voiceMode === 'live') {
+		liveCallTranscript.push({ role: 'user', text: fullPrompt, time: nowTime });
+	}
 	pushChatNav(proj.id, chat.id);
 	if (chat.title === 'Start first conversation' || chat.title.startsWith('Conversation ')) {
 		chat.title = trimmed.slice(0, 48);
@@ -4803,17 +5072,9 @@ function submitAgentPrompt(text: string): void {
 		editedFiles: []
 	};
 	saveProjects();
+	pendingScrollToLatestUserPrompt = true;
 	renderOverlay();
 	renderIdeAgentPanel();
-
-	const thread = globalThis.document?.getElementById('nodalChatThread');
-	if (thread) {
-		thread.scrollTop = thread.scrollHeight;
-	}
-	const ideThread = globalThis.document?.getElementById('nodalIdeChatThread');
-	if (ideThread) {
-		ideThread.scrollTop = ideThread.scrollHeight;
-	}
 
 	if (DEV_DEMO_AGENT_MODE) {
 		const modelLabel = MODELS.find(m => m.id === activeModel)?.label || activeModel;
@@ -4890,6 +5151,11 @@ export function handleNodalAgentEvent(ev: NodalAgentOverlayEvent): void {
 		delete chatRunStates[ev.chatId];
 		saveProjects();
 		if (voiceMode === 'live' && ev.chatId === activeChatId && msg.text.trim()) {
+			liveCallTranscript.push({
+				role: 'assistant',
+				text: cleanTextForSpeech(msg.text),
+				time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+			});
 			speakAgentReply(msg.text);
 		}
 	} else if (ev.type === 'error') {
@@ -5051,6 +5317,17 @@ function bindOverlayEvents(root: HTMLElement): void {
 			const activePath = getActiveProject()?.path || workspaceInfo.path || '';
 			if (relPath && commandServiceRef) {
 				void commandServiceRef.executeCommand('nodal.internal.openFile', relPath, activePath);
+			}
+		};
+	});
+
+	root.querySelectorAll<HTMLElement>('[data-exturl]').forEach(el => {
+		el.onclick = (e) => {
+			e.preventDefault();
+			e.stopPropagation();
+			const url = el.getAttribute('data-exturl') || '';
+			if (url && commandServiceRef) {
+				void commandServiceRef.executeCommand('nodal.internal.openExternalUrl', url);
 			}
 		};
 	});
@@ -5556,6 +5833,18 @@ function bindOverlayEvents(root: HTMLElement): void {
 				renderVoiceUiPreservingDraft();
 			} else if (act === 'stopVoice') {
 				stopVoiceSession();
+			} else if (act === 'endLiveCall') {
+				endLiveCallAndSummarize();
+			} else if (act === 'toggleCallMicMute') {
+				liveCallMicMuted = !liveCallMicMuted;
+				renderVoiceUiPreservingDraft();
+			} else if (act === 'toggleCallSpeakerMute') {
+				liveCallSpeakerMuted = !liveCallSpeakerMuted;
+				if (liveCallSpeakerMuted) { cancelSpeechSynthesis(); }
+				renderVoiceUiPreservingDraft();
+			} else if (act === 'toggleCallCollapse') {
+				liveCallCollapsed = !liveCallCollapsed;
+				renderVoiceUiPreservingDraft();
 			} else if (act === 'toggleCanvasInspect') {
 				canvasInspectMode = !canvasInspectMode;
 				renderOverlay();
@@ -6234,15 +6523,6 @@ function renderIdeAgentPanel(): void {
 			</div>
 
 			<div style="padding:8px 10px 10px;border-top:1px solid var(--vscode-sideBar-border, var(--vscode-panel-border, rgba(255,255,255,0.08)));background:var(--vscode-sideBar-background, transparent);display:flex;flex-direction:column;gap:6px;">
-				${curRun.status !== 'idle' ? `
-					<div class="nodal-work-banner" style="padding:5px 9px;font-size:11px;">
-						<span style="display:inline-flex;align-items:center;gap:6px;min-width:0;">
-							${curRun.status === 'running_cmd' ? '<span class="nodal-term-running">&gt;_</span>' : curRun.status === 'awaiting_approval' ? '<span class="nodal-term-approval">&gt;_!</span>' : '<span class="nodal-spinner" style="width:12px;height:12px;"></span>'}
-							<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(curRun.statusText || 'Working...')}</span>
-						</span>
-						<button class="nodal-pill" style="padding:1px 7px;font-size:10px;color:#FCA5A5;border-color:rgba(239,68,68,0.4);" data-ideact="cancelTurn">Stop</button>
-					</div>
-				` : ''}
 				<div class="nodal-ide-composer">
 					${ideModelMenuOpen ? (() => {
 						const planInfo = getPlanUpgradeInfo(authState.plan);
@@ -6334,10 +6614,20 @@ function renderIdeAgentPanel(): void {
 
 	const ideThread = panel.querySelector<HTMLElement>('#nodalIdeChatThread');
 	if (ideThread) {
-		if (ideWasNearBottom) {
-			ideThread.scrollTop = ideThread.scrollHeight;
+		if (pendingScrollToLatestUserPrompt) {
+			const anchors = ideThread.querySelectorAll<HTMLElement>('[data-ideanchor]');
+			const lastAnchor = anchors[anchors.length - 1];
+			if (lastAnchor) {
+				lastAnchor.scrollIntoView({ block: 'start' });
+			} else {
+				ideThread.scrollTop = ideThread.scrollHeight;
+			}
+			pendingScrollToLatestUserPrompt = false;
 		} else if (prevIdeScrollTop !== null) {
+			// Keep the reader's current scroll position anchored so streaming text grows downward
 			ideThread.scrollTop = prevIdeScrollTop;
+		} else if (ideWasNearBottom) {
+			ideThread.scrollTop = ideThread.scrollHeight;
 		}
 		attachPromptRailScrollSync(panel, ideThread, 'data-ideanchor', 'data-idejump');
 	}
@@ -6409,6 +6699,17 @@ function renderIdeAgentPanel(): void {
 			}
 		};
 	});
+
+	panel.querySelectorAll<HTMLElement>('[data-exturl]').forEach(el => {
+		el.onclick = (e) => {
+			e.preventDefault();
+			e.stopPropagation();
+			const url = el.getAttribute('data-exturl') || '';
+			if (url && commandServiceRef) {
+				void commandServiceRef.executeCommand('nodal.internal.openExternalUrl', url);
+			}
+		};
+	});
 	panel.onclick = (e) => {
 		const target = e.target as HTMLElement | null;
 		if (ideModelMenuOpen && target && !target.closest('.nodal-model-menu') && !target.closest('[data-ideact="toggleIdeModelMenu"]')) {
@@ -6473,6 +6774,18 @@ function renderIdeAgentPanel(): void {
 				renderVoiceUiPreservingDraft();
 			} else if (act === 'stopVoice') {
 				stopVoiceSession();
+			} else if (act === 'endLiveCall') {
+				endLiveCallAndSummarize();
+			} else if (act === 'toggleCallMicMute') {
+				liveCallMicMuted = !liveCallMicMuted;
+				renderVoiceUiPreservingDraft();
+			} else if (act === 'toggleCallSpeakerMute') {
+				liveCallSpeakerMuted = !liveCallSpeakerMuted;
+				if (liveCallSpeakerMuted) { cancelSpeechSynthesis(); }
+				renderVoiceUiPreservingDraft();
+			} else if (act === 'toggleCallCollapse') {
+				liveCallCollapsed = !liveCallCollapsed;
+				renderVoiceUiPreservingDraft();
 			} else if (act === 'cancelTurn') {
 				interruptAgentAndVoice(false);
 			} else if (act === 'sendIdePrompt') {

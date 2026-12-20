@@ -765,6 +765,19 @@ export function activate(context: vscode.ExtensionContext): void {
 			activeFollowUpQueues.set(chatId, q);
 			return true;
 		}),
+		vscode.commands.registerCommand('nodal.internal.openExternalUrl', async (rawUrl: string) => {
+			if (typeof rawUrl !== 'string') {
+				return;
+			}
+			try {
+				const parsed = new URL(rawUrl.trim());
+				if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+					await vscode.env.openExternal(vscode.Uri.parse(parsed.toString()));
+				}
+			} catch {
+				// Ignore invalid URL
+			}
+		}),
 		vscode.commands.registerCommand('nodal.internal.cancelAgentTurn', (chatId?: string) => {
 			if (chatId) {
 				const cts = activeOverlayRuns.get(chatId);
