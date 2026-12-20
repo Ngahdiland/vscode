@@ -1322,6 +1322,65 @@ function ensureStyles(): void {
 }
 .nodal-send-circle:hover { background: #16A34A; transform: scale(1.05); }
 
+/* IDE Right-Side Agent Chatbot Styling */
+.nodal-ide-composer {
+	position: relative;
+	background: var(--vscode-input-background, #0E141D);
+	border: 1px solid var(--vscode-input-border, rgba(255,255,255,0.1));
+	border-radius: 13px;
+	padding: 10px 11px 8px;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	box-shadow: 0 6px 20px rgba(0,0,0,0.22);
+	transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+.nodal-ide-composer:focus-within {
+	border-color: rgba(34,197,94,0.55);
+	box-shadow: 0 0 0 2px rgba(34,197,94,0.12), 0 8px 24px rgba(0,0,0,0.28);
+}
+.nodal-ide-textarea {
+	width: 100%;
+	background: transparent;
+	border: none;
+	outline: none;
+	color: var(--vscode-input-foreground, var(--vscode-foreground, #F8FAFC));
+	font-size: 12.5px;
+	line-height: 20px;
+	min-height: 20px;
+	max-height: 120px;
+	padding: 0;
+	margin: 0;
+	resize: none;
+	font-family: inherit;
+	overflow-y: hidden;
+	transition: height 100ms ease;
+}
+.nodal-ide-textarea::placeholder {
+	color: var(--vscode-input-placeholderForeground, #64748B);
+}
+.nodal-ide-user-bubble {
+	background: var(--vscode-input-background, #131D19);
+	border: 1px solid rgba(34,197,94,0.22);
+	border-radius: 13px 13px 4px 13px;
+	padding: 8px 12px;
+	font-size: 12.5px;
+	line-height: 1.5;
+	color: var(--vscode-input-foreground, var(--vscode-foreground, #F8FAFC));
+	white-space: pre-wrap;
+	word-break: break-word;
+	box-shadow: 0 2px 8px rgba(0,0,0,0.16);
+}
+.nodal-ide-ai-body {
+	font-size: 12.5px;
+	line-height: 1.58;
+	color: var(--vscode-foreground, #E2E8F0);
+	white-space: pre-wrap;
+	word-break: break-word;
+	padding: 2px 2px 2px 10px;
+	border-left: 2px solid rgba(34,197,94,0.32);
+}
+
 .nodal-starter-grid {
 	display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; width: 100%; max-width: 680px;
 }
@@ -4669,16 +4728,17 @@ function renderIdeAgentPanel(): void {
 					</div>
 				` : ''}
 				${msgs.length === 0 ? `
-					<div style="margin:auto;text-align:center;display:flex;flex-direction:column;align-items:center;gap:10px;padding:16px;">
-						<div style="display:inline-flex;">${renderNodalLogo(38)}</div>
-						<div style="font-weight:600;font-size:14px;color:var(--vscode-foreground, #F8FAFC);">Build with Nodal Agent</div>
-						<div style="font-size:11.5px;color:var(--vscode-descriptionForeground, #64748B);max-width:240px;">Ask Nodal to plan, edit UI, or build features in ${escapeHtml(activeProj?.name || 'your project')}.</div>
+					<div style="margin:auto;text-align:center;display:flex;flex-direction:column;align-items:center;gap:10px;padding:18px 14px;">
+						<div style="display:inline-flex;padding:12px;border-radius:16px;background:radial-gradient(circle, rgba(34,197,94,0.14) 0%, transparent 72%);">${renderNodalLogo(40)}</div>
+						<div style="font-weight:600;font-size:14.5px;color:var(--vscode-foreground, #F8FAFC);letter-spacing:-0.01em;">Build with Nodal Agent</div>
+						<div style="font-size:11.5px;color:var(--vscode-descriptionForeground, #64748B);max-width:240px;line-height:1.5;">Ask Nodal to plan, edit UI, or build features in <strong style="color:var(--vscode-foreground, #CBD5E1);font-weight:500;">${escapeHtml(activeProj?.name || 'your project')}</strong>.</div>
+						<div style="font-size:10.5px;color:var(--vscode-descriptionForeground, #64748B);opacity:0.8;">Enter to send · Shift+Enter for new line</div>
 					</div>
 				` : msgs.map((m, idx) => m.role === 'user' ? `
-					<div class="nodal-msg-group" data-ideanchor="${idx}" style="align-self:flex-end;max-width:90%;display:flex;flex-direction:column;align-items:flex-end;gap:3px;">
-						<div style="background:var(--vscode-input-background, #131B26);border:1px solid var(--vscode-input-border, rgba(255,255,255,0.09));border-radius:11px;padding:8px 11px;font-size:12px;line-height:1.45;color:var(--vscode-input-foreground, #F8FAFC);white-space:pre-wrap;">${escapeHtml(m.text)}</div>
+					<div class="nodal-msg-group" data-ideanchor="${idx}" style="align-self:flex-end;max-width:90%;display:flex;flex-direction:column;align-items:flex-end;gap:4px;">
+						<div class="nodal-ide-user-bubble">${escapeHtml(m.text)}</div>
 						<div class="nodal-msg-meta" style="display:flex;align-items:center;gap:5px;">
-							<span style="font-size:9.5px;color:#64748B;">${escapeHtml(m.time || '')}</span>
+							<span style="font-size:9.5px;color:var(--vscode-descriptionForeground, #64748B);">${escapeHtml(m.time || '')}</span>
 							<button class="nodal-icon-btn" style="width:22px;height:22px;color:${copiedMsgId === m.id ? '#4ADE80' : '#94A3B8'};border:1px solid rgba(255,255,255,0.08);background:rgba(255,255,255,0.03);" data-idecopy="${escapeHtml(m.id)}" title="${copiedMsgId === m.id ? 'Copied!' : 'Copy'}">${copiedMsgId === m.id ? '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="20 6 9 17 4 12"/></svg>' : '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>'}</button>
 							<button class="nodal-icon-btn" style="width:22px;height:22px;color:#FCD34D;border:1px solid rgba(245,158,11,0.28);background:rgba(245,158,11,0.08);" data-iderewind="${idx}" title="Reverse back to this prompt">
 								<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>
@@ -4688,11 +4748,11 @@ function renderIdeAgentPanel(): void {
 				` : `
 					<div class="nodal-msg-group" style="align-self:flex-start;width:100%;display:flex;flex-direction:column;gap:7px;">
 						${renderWorkingDetails(m, true)}
-						<div style="font-size:12px;line-height:1.55;color:${m.error ? '#FCA5A5' : 'var(--vscode-foreground, #E2E8F0)'};white-space:pre-wrap;">${m.text
+						<div class="nodal-ide-ai-body" style="${m.error ? 'color:#FCA5A5;border-left-color:#EF4444;background:rgba(239,68,68,0.08);border-radius:8px;padding:8px 10px;' : ''}">${m.text
 							? escapeHtml(m.text)
 							: (m.streaming ? '<div style="display:inline-flex;align-items:center;gap:8px;"><span class="nodal-spinner" style="width:14px;height:14px;"></span><span class="nodal-loader-dots"><span></span><span></span><span></span></span></div>' : '')
 						}</div>
-						${!m.streaming && m.text ? `<div class="nodal-msg-meta" style="display:flex;align-items:center;gap:5px;"><button class="nodal-icon-btn" style="width:22px;height:22px;color:${copiedMsgId === m.id ? '#4ADE80' : '#94A3B8'};border:1px solid rgba(255,255,255,0.08);background:rgba(255,255,255,0.03);" data-idecopy="${escapeHtml(m.id)}" title="${copiedMsgId === m.id ? 'Copied!' : 'Copy AI reply'}">${copiedMsgId === m.id ? '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="20 6 9 17 4 12"/></svg>' : '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>'}</button><span style="font-size:9.5px;color:#64748B;">${escapeHtml(m.time || '')}</span></div>` : ''}
+						${!m.streaming && m.text ? `<div class="nodal-msg-meta" style="display:flex;align-items:center;gap:5px;padding-left:10px;"><button class="nodal-icon-btn" style="width:22px;height:22px;color:${copiedMsgId === m.id ? '#4ADE80' : '#94A3B8'};border:1px solid rgba(255,255,255,0.08);background:rgba(255,255,255,0.03);" data-idecopy="${escapeHtml(m.id)}" title="${copiedMsgId === m.id ? 'Copied!' : 'Copy AI reply'}">${copiedMsgId === m.id ? '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="20 6 9 17 4 12"/></svg>' : '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>'}</button><span style="font-size:9.5px;color:var(--vscode-descriptionForeground, #64748B);">${escapeHtml(m.time || '')}</span></div>` : ''}
 					</div>
 				`).join('')}
 			</div>
@@ -4707,7 +4767,7 @@ function renderIdeAgentPanel(): void {
 						<button class="nodal-pill" style="padding:1px 7px;font-size:10px;color:#FCA5A5;border-color:rgba(239,68,68,0.4);" data-ideact="cancelTurn">Stop</button>
 					</div>
 				` : ''}
-				<div style="position:relative;background:var(--vscode-input-background, #0E141D);border:1px solid var(--vscode-input-border, rgba(255,255,255,0.1));border-radius:10px;padding:8px 10px;display:flex;flex-direction:column;gap:8px;">
+				<div class="nodal-ide-composer">
 					${ideModelMenuOpen ? (() => {
 						const planInfo = getPlanUpgradeInfo(authState.plan);
 						const creditsLeft = authState.credits ?? 100;
@@ -4756,19 +4816,19 @@ function renderIdeAgentPanel(): void {
 						</div>
 						`;
 					})() : ''}
-					<textarea id="nodalIdeInput" rows="1" placeholder="Ask Nodal..." style="width:100%;background:transparent;border:none;outline:none;color:var(--vscode-input-foreground, #F8FAFC);font-size:12.5px;line-height:1.4;resize:none;font-family:inherit;max-height:76px;"></textarea>
-					<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
-						<button class="nodal-pill" style="padding:4px 9px;font-size:11px;gap:6px;" data-ideact="toggleIdeModelMenu">
-							<span style="display:inline-flex;">${NODAL_LOGO_SVG}</span>
-							<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:128px;font-weight:600;">Nodal</span>
-							<span style="display:inline-flex;transform:rotate(90deg);opacity:0.65;">${ICONS.chevron}</span>
+					<textarea id="nodalIdeInput" class="nodal-ide-textarea" rows="1" placeholder="Ask Nodal..."></textarea>
+					<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0;width:100%;">
+						<button class="nodal-pill" style="padding:4px 9px;font-size:11px;gap:6px;min-width:0;white-space:nowrap;" data-ideact="toggleIdeModelMenu">
+							<span style="display:inline-flex;flex-shrink:0;">${NODAL_LOGO_SVG}</span>
+							<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:120px;font-weight:600;">Nodal</span>
+							<span style="display:inline-flex;flex-shrink:0;transform:rotate(90deg);opacity:0.65;">${ICONS.chevron}</span>
 						</button>
-						<div style="display:flex;align-items:center;gap:5px;">
-							<button class="nodal-icon-btn ${voiceMode === 'dictate' ? 'active' : ''}" style="width:31px;height:31px;" title="Voice Record to Text" data-ideact="voiceDictate">${ICONS.mic}</button>
-							<button class="nodal-icon-btn ${voiceMode === 'live' ? 'active' : ''}" style="width:31px;height:31px;" title="Live Voice Chat" data-ideact="liveVoice">${ICONS.live}</button>
+						<div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
+							<button class="nodal-icon-btn ${voiceMode === 'dictate' ? 'active' : ''}" style="width:30px;height:30px;flex-shrink:0;" title="Voice Record to Text" data-ideact="voiceDictate">${ICONS.mic}</button>
+							<button class="nodal-icon-btn ${voiceMode === 'live' ? 'active' : ''}" style="width:30px;height:30px;flex-shrink:0;" title="Live Voice Chat" data-ideact="liveVoice">${ICONS.live}</button>
 							${curRun.status !== 'idle'
-								? `<button class="nodal-send-circle" style="width:33px;height:33px;background:#EF4444;color:#fff;" title="Stop" data-ideact="cancelTurn"><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2"/></svg></button>`
-								: `<button class="nodal-send-circle" style="width:33px;height:33px;" title="Send" data-ideact="sendIdePrompt">${ICONS.send}</button>`
+								? `<button class="nodal-send-circle" style="width:32px;height:32px;flex-shrink:0;background:#EF4444;color:#fff;" title="Stop" data-ideact="cancelTurn"><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2"/></svg></button>`
+								: `<button class="nodal-send-circle" style="width:32px;height:32px;flex-shrink:0;" title="Send" data-ideact="sendIdePrompt">${ICONS.send}</button>`
 							}
 						</div>
 					</div>
@@ -4795,18 +4855,42 @@ function renderIdeAgentPanel(): void {
 		</aside>
 	`);
 
+	const ideThread = panel.querySelector<HTMLElement>('#nodalIdeChatThread');
+	if (ideThread) {
+		ideThread.scrollTop = ideThread.scrollHeight;
+	}
+
 	const ideInput = panel.querySelector<HTMLTextAreaElement>('#nodalIdeInput');
+	const autoGrowIdeInput = () => {
+		if (!ideInput) {
+			return;
+		}
+		const maxSixRowsPx = 120; // 6 rows * 20px line-height
+		ideInput.style.height = 'auto';
+		const natural = ideInput.scrollHeight;
+		const clamped = Math.max(20, Math.min(natural, maxSixRowsPx));
+		ideInput.style.height = `${clamped}px`;
+		if (natural > maxSixRowsPx) {
+			ideInput.style.overflowY = 'auto';
+			ideInput.scrollTop = ideInput.scrollHeight;
+		} else {
+			ideInput.style.overflowY = 'hidden';
+		}
+	};
 	if (ideInput) {
+		ideInput.oninput = autoGrowIdeInput;
 		ideInput.onkeydown = (e) => {
 			if (e.key === 'Enter' && !e.shiftKey) {
 				e.preventDefault();
 				const txt = ideInput.value.trim();
 				if (txt) {
 					ideInput.value = '';
+					autoGrowIdeInput();
 					submitAgentPrompt(txt);
 				}
 			}
 		};
+		autoGrowIdeInput();
 	}
 	panel.onclick = (e) => {
 		const target = e.target as HTMLElement | null;
@@ -4872,7 +4956,10 @@ function renderIdeAgentPanel(): void {
 			} else if (act === 'sendIdePrompt') {
 				const txt = ideInput?.value.trim() || '';
 				if (txt) {
-					if (ideInput) { ideInput.value = ''; }
+					if (ideInput) {
+						ideInput.value = '';
+						autoGrowIdeInput();
+					}
 					submitAgentPrompt(txt);
 				}
 			}
