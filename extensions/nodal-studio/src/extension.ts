@@ -762,8 +762,8 @@ export function activate(context: vscode.ExtensionContext): void {
 			const folder = vscode.workspace.workspaceFolders?.[0];
 			const workspaceRoot = (payload.workspacePath && fs.existsSync(payload.workspacePath))
 				? payload.workspacePath
-				: (folder?.uri.fsPath || '');
-			const workspaceName = workspaceRoot ? path.basename(workspaceRoot) : 'Nodal Workspace';
+				: (folder?.uri.fsPath || defaultWorkspaceRoot);
+			const workspaceName = folder?.name || (workspaceRoot ? path.basename(workspaceRoot) : 'Nodal Workspace');
 			const session = authService.getSession();
 			const endpoints = getDacdraftCloudEndpoints();
 			const model = payload.model || 'nodal';
@@ -775,13 +775,6 @@ export function activate(context: vscode.ExtensionContext): void {
 					...ev
 				});
 			};
-
-			if (!workspaceRoot) {
-				emit({ type: 'error', message: 'Open a project folder first so Nodal Agent knows which codebase to inspect and edit.' });
-				activeOverlayRuns.delete(payload.chatId);
-				cts.dispose();
-				return;
-			}
 
 			emit({ type: 'status', status: 'thinking', text: model === 'nodal' ? 'Connecting to Nodal...' : `Connecting to ${model}...` });
 

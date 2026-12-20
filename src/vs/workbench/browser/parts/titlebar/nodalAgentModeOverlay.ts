@@ -165,8 +165,8 @@ const LEFT_WIDTH_KEY = 'nodal.agentMode.leftWidth';
 const RIGHT_WIDTH_KEY = 'nodal.agentMode.rightWidth';
 const PROJECTS_STORAGE_KEY = 'nodal.agentMode.projects.v1';
 // Temporary UI animation preview mode (10s 5-step live communication -> "Hello, thanks for reaching out.").
-// Set to false to route directly to the live Vercel Claude/Gemini AI Gateway.
-const DEV_DEMO_AGENT_MODE = true;
+// Set to false to route directly to the live Nodal AI providers (Gemini, Groq, Mistral, OpenRouter / DACdraft Gateway).
+const DEV_DEMO_AGENT_MODE = false;
 const demoTimersByChat: Record<string, Array<ReturnType<typeof setTimeout>>> = {};
 
 let authState: NodalAuthOverlayState = {
