@@ -231,7 +231,7 @@ function reduceEvent(state: SubagentStoreState, event: AgentEvent): SubagentStor
 				...base,
 				runs: {
 					...base.runs,
-					[run.id]: { ...run, plan: event.plan, tasks }
+					[run.id]: { ...run, mode: event.mode ?? run.mode, plan: event.plan, tasks }
 				}
 			};
 		}
@@ -262,7 +262,7 @@ function reduceEvent(state: SubagentStoreState, event: AgentEvent): SubagentStor
 				...base,
 				runs: {
 					...base.runs,
-					[run.id]: { ...run, plan: event.plan, tasks }
+					[run.id]: { ...run, mode: event.mode ?? run.mode, plan: event.plan, tasks }
 				}
 			};
 		}
@@ -292,6 +292,7 @@ function reduceEvent(state: SubagentStoreState, event: AgentEvent): SubagentStor
 				status: event.status,
 				waitingOn: event.waitingOn,
 				blockedReason: event.blockedReason,
+				attempts: event.status === 'running' ? task.attempts + 1 : task.attempts,
 				startedAt: event.status === 'running' && !task.startedAt ? event.at : task.startedAt,
 				finishedAt:
 					event.status === 'done' || event.status === 'failed' || event.status === 'skipped' || event.status === 'cancelled'

@@ -12,6 +12,9 @@ import {
 import { EventBus } from '../store/eventBus';
 import { FakeEventGenerator } from '../store/fakeEventGenerator';
 import { RunStore } from '../store/runStore';
+import { ModelGateway, ModelProviderAdapter } from '../gateway/modelGateway';
+import { ToolExecutor } from '../tools/toolExecutor';
+import { SubagentOrchestrator } from '../runtime/orchestrator';
 import { SubagentCommandRouter } from './commandRouter';
 import { SubagentStore } from './subagentStore';
 
@@ -19,6 +22,8 @@ export interface SubagentsRuntimeOptions {
 	readonly storageDir: string;
 	readonly defaultWorkspaceRoot: string;
 	readonly batchIntervalMs?: number;
+	readonly modelProvider?: ModelProviderAdapter;
+	readonly getKnownSecrets?: () => readonly string[];
 }
 
 /**
@@ -30,6 +35,9 @@ export class SubagentsFoundationRuntime {
 	public readonly eventBus: EventBus;
 	public readonly store: SubagentStore;
 	public readonly fakeGenerator: FakeEventGenerator;
+	public readonly gateway?: ModelGateway;
+	public readonly toolExecutor?: ToolExecutor;
+	public readonly orchestrator?: SubagentOrchestrator;
 	public readonly router: SubagentCommandRouter;
 	private readonly busSub: { dispose(): void };
 
@@ -37,7 +45,8 @@ export class SubagentsFoundationRuntime {
 		this.runStore = new RunStore({ storageDir: options.storageDir });
 		this.eventBus = new EventBus({
 			runStore: this.runStore,
-			batchIntervalMs: options.batchIntervalMs ?? 50
+			batchIntervalMs: options.batchIntervalMs ?? 50,
+			getKnownSecrets: options.getKnownSecrets
 		});
 		this.store = new SubagentStore();
 
@@ -52,12 +61,32 @@ export class SubagentsFoundationRuntime {
 			store: this.store
 		});
 
+		if (options.modelProvider) {
+			this.gateway = new ModelGateway({
+				provider: options.modelProvider,
+				eventBus: this.eventBus,
+				getKnownSecrets: options.getKnownSecrets
+			});
+			this.toolExecutor = new ToolExecutor({
+				eventBus: this.eventBus,
+				getKnownSecrets: options.getKnownSecrets
+			});
+			this.orchestrator = new SubagentOrchestrator({
+				gateway: this.gateway,
+				toolExecutor: this.toolExecutor,
+				eventBus: this.eventBus,
+				runStore: this.runStore,
+				store: this.store
+			});
+		}
+
 		this.router = new SubagentCommandRouter({
 			runStore: this.runStore,
 			eventBus: this.eventBus,
 			store: this.store,
 			defaultWorkspaceRoot: options.defaultWorkspaceRoot,
-			mockRunLauncher: this.fakeGenerator
+			mockRunLauncher: this.fakeGenerator,
+			orchestrator: this.orchestrator
 		});
 
 		this.initializeFromDisk(options.defaultWorkspaceRoot);
@@ -105,6 +134,7 @@ export class SubagentsFoundationRuntime {
 	}
 
 	public dispose(): void {
+		this.orchestrator?.dispose();
 		this.router.dispose();
 		this.busSub.dispose();
 		this.eventBus.dispose();

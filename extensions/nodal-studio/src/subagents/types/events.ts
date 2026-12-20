@@ -56,6 +56,7 @@ export const AgentEventSchema = z.discriminatedUnion('type', [
 		runId: RunIdSchema,
 		plan: PlanSchema,
 		tasks: z.array(TaskSchema),
+		mode: RunModeSchema.optional(),
 		at: TimestampSchema
 	}),
 	z.object({
@@ -68,6 +69,7 @@ export const AgentEventSchema = z.discriminatedUnion('type', [
 		runId: RunIdSchema,
 		plan: PlanSchema,
 		tasks: z.array(TaskSchema).optional(),
+		mode: RunModeSchema.optional(),
 		reason: z.string().min(1),
 		at: TimestampSchema
 	}),

@@ -29,6 +29,7 @@ import { fetchNodalTemplates, NodalStoreEditorPanel, NodalStoreTabState, NodalTe
 import { NodalVoiceController } from './voice/nodalVoice';
 import { SubagentsFoundationRuntime } from './subagents/ui/subagentsRuntime';
 import { NodalSubagentsPanel } from './subagents/ui/subagentsPanel';
+import { DacdraftGatewayAdapter } from './subagents/gateway/dacdraftAdapter';
 
 export function activate(context: vscode.ExtensionContext): void {
 	const authService = new DacdraftAuthService(context);
@@ -48,7 +49,8 @@ export function activate(context: vscode.ExtensionContext): void {
 	const defaultWorkspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? context.globalStorageUri.fsPath;
 	const subagentsRuntime = new SubagentsFoundationRuntime({
 		storageDir: subagentsStorageDir,
-		defaultWorkspaceRoot
+		defaultWorkspaceRoot,
+		modelProvider: new DacdraftGatewayAdapter(authService)
 	});
 
 	context.subscriptions.push(

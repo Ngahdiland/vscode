@@ -245,10 +245,19 @@ export class NodalSubagentsPanel {
         <h2 id="sessionTitle">Nodal Subagents</h2>
         <div id="runMeta" class="muted">No active run yet.</div>
       </div>
-      <div style="display:flex; gap:8px;">
-        <button id="btnMockRun" class="primary">Run Mock Pipeline</button>
+      <div style="display:flex; gap:8px; align-items:center;">
+        <button id="btnApprovePlan" class="primary" style="display:none;">Approve Plan</button>
+        <button id="btnRejectPlan" style="display:none;">Reject Plan</button>
+        <button id="btnPauseRun" style="display:none;">Pause</button>
+        <button id="btnResumeRun" style="display:none;">Resume</button>
+        <button id="btnCancelRun" style="display:none;">Cancel</button>
+        <button id="btnMockRun">Run Mock Pipeline</button>
       </div>
     </div>
+    <form id="runForm" style="display:flex; gap:8px;">
+      <input id="runPromptInput" type="text" placeholder="Describe a multi-step task for the Orchestrator..." style="flex:1; background:var(--surface); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:7px 10px; font-size:12.5px; outline:none;" />
+      <button type="submit" class="primary">Start Orchestrated Run</button>
+    </form>
     <div class="card">
       <div class="header-row" style="margin-bottom:8px;">
         <h3>Tasks</h3>
@@ -331,6 +340,16 @@ export class NodalSubagentsPanel {
       ? 'Tokens: ' + (activeRun.usage.tokensIn + activeRun.usage.tokensOut) + ' | Credits: ' + activeRun.usage.credits
       : '';
 
+    const showEl = (id, visible) => {
+      const el = document.getElementById(id);
+      if (el) el.style.display = visible ? 'inline-flex' : 'none';
+    };
+    showEl('btnApprovePlan', Boolean(activeRun && activeRun.status === 'awaiting_approval'));
+    showEl('btnRejectPlan', Boolean(activeRun && activeRun.status === 'awaiting_approval'));
+    showEl('btnPauseRun', Boolean(activeRun && activeRun.status === 'running'));
+    showEl('btnResumeRun', Boolean(activeRun && activeRun.status === 'paused'));
+    showEl('btnCancelRun', Boolean(activeRun && (activeRun.status === 'running' || activeRun.status === 'paused' || activeRun.status === 'planning' || activeRun.status === 'awaiting_approval')));
+
     const tasksGrid = document.getElementById('tasksGrid');
     if (activeRun) {
       const order = activeRun.plan.taskOrder.length ? activeRun.plan.taskOrder : Object.keys(activeRun.tasks);
@@ -374,6 +393,42 @@ export class NodalSubagentsPanel {
   document.getElementById('btnMockRun').addEventListener('click', () => {
     if (!currentState || !currentState.activeSessionId) return;
     sendCommand({ command: 'debug.startMockRun', sessionId: currentState.activeSessionId, stepDelayMs: 120 });
+  });
+
+  document.getElementById('runForm').addEventListener('submit', e => {
+    e.preventDefault();
+    const input = document.getElementById('runPromptInput');
+    const req = (input.value || '').trim();
+    if (!req || !currentState || !currentState.activeSessionId) return;
+    input.value = '';
+    sendCommand({ command: 'run.start', sessionId: currentState.activeSessionId, request: req });
+  });
+
+  function getActiveRunId() {
+    if (!currentState || !currentState.activeSessionId) return null;
+    const s = currentState.sessions[currentState.activeSessionId];
+    return s && s.activeRunId ? s.activeRunId : null;
+  }
+
+  document.getElementById('btnApprovePlan').addEventListener('click', () => {
+    const runId = getActiveRunId();
+    if (runId) sendCommand({ command: 'run.approvePlan', runId });
+  });
+  document.getElementById('btnRejectPlan').addEventListener('click', () => {
+    const runId = getActiveRunId();
+    if (runId) sendCommand({ command: 'run.rejectPlan', runId, feedback: 'Rejected from panel' });
+  });
+  document.getElementById('btnPauseRun').addEventListener('click', () => {
+    const runId = getActiveRunId();
+    if (runId) sendCommand({ command: 'run.pause', runId });
+  });
+  document.getElementById('btnResumeRun').addEventListener('click', () => {
+    const runId = getActiveRunId();
+    if (runId) sendCommand({ command: 'run.resume', runId });
+  });
+  document.getElementById('btnCancelRun').addEventListener('click', () => {
+    const runId = getActiveRunId();
+    if (runId) sendCommand({ command: 'run.cancel', runId });
   });
 
   window.addEventListener('message', event => {

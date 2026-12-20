@@ -17,6 +17,7 @@ import {
 import { EventBus } from '../store/eventBus';
 import { RunStore } from '../store/runStore';
 import { SubagentStore } from './subagentStore';
+import { SubagentOrchestrator } from '../runtime/orchestrator';
 
 export interface MockRunLauncher {
 	startMockRun(params: {
@@ -33,6 +34,7 @@ export interface CommandRouterOptions {
 	readonly store: SubagentStore;
 	readonly defaultWorkspaceRoot: string;
 	readonly mockRunLauncher?: MockRunLauncher;
+	readonly orchestrator?: SubagentOrchestrator;
 }
 
 /**
@@ -45,6 +47,7 @@ export class SubagentCommandRouter {
 	private readonly store: SubagentStore;
 	private readonly defaultWorkspaceRoot: string;
 	private readonly mockRunLauncher?: MockRunLauncher;
+	private readonly orchestrator?: SubagentOrchestrator;
 	private readonly activeCtsByRun = new Map<RunId, SimpleCancellationTokenSource>();
 
 	constructor(options: CommandRouterOptions) {
@@ -53,6 +56,7 @@ export class SubagentCommandRouter {
 		this.store = options.store;
 		this.defaultWorkspaceRoot = options.defaultWorkspaceRoot;
 		this.mockRunLauncher = options.mockRunLauncher;
+		this.orchestrator = options.orchestrator;
 	}
 
 	public async dispatch(rawCommand: unknown): Promise<CommandResult> {
@@ -141,6 +145,9 @@ export class SubagentCommandRouter {
 				if (!run) {
 					return { ok: false, error: `Run not found: ${cmd.runId}` };
 				}
+				if (this.orchestrator?.cancelRun(cmd.runId)) {
+					return { ok: true, data: { runId: cmd.runId, status: 'cancelled' } };
+				}
 				this.activeCtsByRun.get(cmd.runId)?.cancel();
 				this.eventBus.emit({
 					type: 'run.status',
@@ -162,6 +169,9 @@ export class SubagentCommandRouter {
 				if (!run) {
 					return { ok: false, error: `Run not found: ${cmd.runId}` };
 				}
+				if (this.orchestrator?.pauseRun(cmd.runId)) {
+					return { ok: true, data: { runId: cmd.runId, status: 'paused' } };
+				}
 				this.eventBus.emit({
 					type: 'run.status',
 					runId: cmd.runId,
@@ -182,6 +192,9 @@ export class SubagentCommandRouter {
 				if (!run) {
 					return { ok: false, error: `Run not found: ${cmd.runId}` };
 				}
+				if (this.orchestrator?.resumeRun(cmd.runId)) {
+					return { ok: true, data: { runId: cmd.runId, status: 'running' } };
+				}
 				this.eventBus.emit({
 					type: 'run.status',
 					runId: cmd.runId,
@@ -194,6 +207,63 @@ export class SubagentCommandRouter {
 					this.runStore.saveRun(updated);
 				}
 				return { ok: true, data: { runId: cmd.runId, status: 'running' } };
+			}
+
+			case 'run.start': {
+				const session = this.store.getState().sessions[cmd.sessionId];
+				if (!session) {
+					return { ok: false, error: `Session not found: ${cmd.sessionId}` };
+				}
+				if (!this.orchestrator) {
+					return { ok: false, error: 'Orchestrator is not configured.' };
+				}
+				const { runId } = await this.orchestrator.startRun({
+					session,
+					request: cmd.request,
+					autoRun: cmd.options?.autoRun,
+					maxConcurrentAgents: cmd.options?.maxConcurrentAgents
+				});
+				return { ok: true, data: { runId } };
+			}
+
+			case 'run.approvePlan': {
+				if (!this.orchestrator?.approvePlan(cmd.runId, cmd.edits)) {
+					return { ok: false, error: `No pending plan approval found for run ${cmd.runId}` };
+				}
+				return { ok: true, data: { runId: cmd.runId, approved: true } };
+			}
+
+			case 'run.rejectPlan': {
+				if (!this.orchestrator?.rejectPlan(cmd.runId, cmd.feedback)) {
+					return { ok: false, error: `No pending plan approval found for run ${cmd.runId}` };
+				}
+				return { ok: true, data: { runId: cmd.runId, approved: false } };
+			}
+
+			case 'task.skip': {
+				if (!this.orchestrator?.skipTask(cmd.runId, cmd.taskId)) {
+					return { ok: false, error: `Active task ${cmd.taskId} not found in run ${cmd.runId}` };
+				}
+				return { ok: true, data: { runId: cmd.runId, taskId: cmd.taskId, status: 'skipped' } };
+			}
+
+			case 'task.reassignModel': {
+				if (!this.orchestrator?.reassignTaskModel(cmd.runId, cmd.taskId, cmd.model)) {
+					return { ok: false, error: `Active task ${cmd.taskId} not found in run ${cmd.runId}` };
+				}
+				return { ok: true, data: { runId: cmd.runId, taskId: cmd.taskId, model: cmd.model } };
+			}
+
+			case 'approval.resolve': {
+				if (cmd.approvalId.startsWith('plan_') && this.orchestrator) {
+					const ok = cmd.approved
+						? this.orchestrator.approvePlan(cmd.runId)
+						: this.orchestrator.rejectPlan(cmd.runId, 'Rejected by user');
+					if (ok) {
+						return { ok: true, data: { runId: cmd.runId, approvalId: cmd.approvalId, approved: cmd.approved } };
+					}
+				}
+				return { ok: false, error: `No pending approval "${cmd.approvalId}" for run ${cmd.runId}` };
 			}
 
 			case 'debug.startMockRun': {
@@ -215,18 +285,12 @@ export class SubagentCommandRouter {
 				return { ok: true, data: { runId } };
 			}
 
-			case 'run.start':
-			case 'run.approvePlan':
-			case 'run.rejectPlan':
 			case 'task.retry':
-			case 'task.skip':
-			case 'task.reassignModel':
 			case 'agent.pause':
-			case 'agent.kill':
-			case 'approval.resolve': {
+			case 'agent.kill': {
 				return {
 					ok: false,
-					error: `Command "${cmd.command}" is validated and registered, and will be wired to the Orchestrator/Scheduler in Milestone S1.`
+					error: `Command "${cmd.command}" is validated and registered, and will be wired in Milestone S2/S4.`
 				};
 			}
 		}

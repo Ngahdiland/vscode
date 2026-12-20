@@ -198,7 +198,7 @@ export class NodalAgentUiController {
 				this.postState(webview);
 				break;
 			case 'signIn':
-				await this.authService.signIn();
+				await vscode.commands.executeCommand('nodal.openSetupWizard');
 				break;
 			case 'signInDirect': {
 				const provider = String(msg.provider ?? 'github');
@@ -416,7 +416,7 @@ export class NodalAgentUiController {
 	private async runPrompt(rawPrompt: string): Promise<void> {
 		const session = this.authService.getSession();
 		if (!session) {
-			await this.authService.signIn();
+			await vscode.commands.executeCommand('nodal.openSetupWizard');
 			return;
 		}
 
