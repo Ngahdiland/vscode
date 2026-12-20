@@ -5,6 +5,7 @@
 
 import {
 	AgentId,
+	PrivacyMode,
 	RunBudget,
 	RunId,
 	RunUsage,
@@ -67,6 +68,7 @@ export interface ModelCallRequest {
 	readonly messages: GatewayMessage[];
 	readonly tools: GatewayToolDef[];
 	readonly workspaceName: string;
+	readonly privacyMode?: PrivacyMode;
 	readonly cancellationToken: SubagentCancellationToken;
 	readonly onDelta?: (text: string) => void;
 }
@@ -82,6 +84,7 @@ export interface ModelCallResponse {
 
 export interface ModelProviderAdapter {
 	readonly id: string;
+	readonly isLocal?: boolean;
 	call(request: ModelCallRequest): Promise<ModelCallResponse>;
 }
 
@@ -90,6 +93,7 @@ export interface ModelGatewayOptions {
 	readonly eventBus: EventBus;
 	readonly redactor?: SecretRedactor;
 	readonly getKnownSecrets?: () => readonly string[];
+	readonly getPrivacyMode?: () => PrivacyMode;
 }
 
 function estimateTokens(text: string): number {
@@ -105,6 +109,7 @@ export class ModelGateway {
 	private readonly eventBus: EventBus;
 	private readonly redactor: SecretRedactor;
 	private readonly getKnownSecrets: () => readonly string[];
+	private readonly getPrivacyMode: () => PrivacyMode;
 	private readonly usageByRun = new Map<RunId, RunUsage>();
 	private readonly inspectorEntries: ContextInspectorEntry[] = [];
 	private inspectorSeq = 0;
@@ -114,6 +119,7 @@ export class ModelGateway {
 		this.eventBus = options.eventBus;
 		this.redactor = options.redactor ?? new SecretRedactor();
 		this.getKnownSecrets = options.getKnownSecrets ?? (() => []);
+		this.getPrivacyMode = options.getPrivacyMode ?? (() => 'standard');
 	}
 
 	public getInspectorEntries(runId?: RunId): readonly ContextInspectorEntry[] {
@@ -144,6 +150,20 @@ export class ModelGateway {
 	public async call(request: ModelCallRequest, budget: RunBudget): Promise<ModelCallResponse> {
 		if (request.cancellationToken.isCancellationRequested) {
 			throw new Error('Model call cancelled.');
+		}
+
+		// Privacy mode enforcement (Section 12.9): local_only refuses any remote provider
+		const effectivePrivacy = request.privacyMode ?? this.getPrivacyMode();
+		if (effectivePrivacy === 'local_only' && !this.provider.isLocal) {
+			this.eventBus.emit({
+				type: 'security.blocked',
+				runId: request.runId,
+				agentId: request.agentId,
+				rule: 'local_only_mode',
+				target: this.provider.id,
+				at: Date.now()
+			});
+			throw new Error(`Privacy mode "local_only" refuses remote provider "${this.provider.id}". Configure a local model (e.g. Ollama).`);
 		}
 
 		const current = this.getUsage(request.runId);
@@ -237,10 +257,13 @@ export type FakeModelHandler = (request: ModelCallRequest, callIndex: number) =>
  */
 export class FakeModelAdapter implements ModelProviderAdapter {
 	public readonly id = 'fake-model';
+	public readonly isLocal: boolean;
 	public readonly recordedRequests: ModelCallRequest[] = [];
 	private callIndex = 0;
 
-	constructor(private readonly handler: FakeModelHandler) { }
+	constructor(private readonly handler: FakeModelHandler, options?: { isLocal?: boolean }) {
+		this.isLocal = options?.isLocal ?? false;
+	}
 
 	public async call(request: ModelCallRequest): Promise<ModelCallResponse> {
 		if (request.cancellationToken.isCancellationRequested) {

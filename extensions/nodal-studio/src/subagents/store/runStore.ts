@@ -57,11 +57,39 @@ function writeFileAtomicSync(targetPath: string, content: string): void {
 export interface RunStoreOptions {
 	readonly storageDir: string;
 	readonly maxFullRunsPerSession?: number;
+	readonly encryptionKey?: Buffer;
+}
+
+const ENC_PREFIX = 'enc:v1:';
+
+function encryptText(plaintext: string, key: Buffer): string {
+	const iv = crypto.randomBytes(12);
+	const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+	const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+	const tag = cipher.getAuthTag();
+	return `${ENC_PREFIX}${iv.toString('hex')}:${tag.toString('hex')}:${encrypted.toString('hex')}`;
+}
+
+function decryptText(payload: string, key: Buffer): string {
+	if (!payload.startsWith(ENC_PREFIX)) {
+		return payload;
+	}
+	const parts = payload.slice(ENC_PREFIX.length).split(':');
+	if (parts.length !== 3) {
+		throw new Error('Malformed encrypted RunStore payload.');
+	}
+	const iv = Buffer.from(parts[0], 'hex');
+	const tag = Buffer.from(parts[1], 'hex');
+	const data = Buffer.from(parts[2], 'hex');
+	const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+	decipher.setAuthTag(tag);
+	return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
 }
 
 /**
- * Persistent JSON-per-session RunStore (Milestone S0).
+ * Persistent JSON-per-session RunStore (Milestone S0-S6).
  * Stores sessions, run snapshots, settings, and append-only event logs per run.
+ * Supports optional AES-256-GCM at-rest encryption (Section 12.8).
  */
 export class RunStore {
 	private readonly storageDir: string;
@@ -69,6 +97,7 @@ export class RunStore {
 	private readonly sessionsFile: string;
 	private readonly settingsFile: string;
 	private readonly maxFullRunsPerSession: number;
+	private readonly encryptionKey?: Buffer;
 
 	constructor(options: RunStoreOptions) {
 		this.storageDir = path.resolve(options.storageDir);
@@ -76,7 +105,21 @@ export class RunStore {
 		this.sessionsFile = path.join(this.storageDir, 'sessions.json');
 		this.settingsFile = path.join(this.storageDir, 'settings.json');
 		this.maxFullRunsPerSession = options.maxFullRunsPerSession ?? MAX_FULL_RUNS_PER_SESSION;
+		if (options.encryptionKey) {
+			if (options.encryptionKey.length !== 32) {
+				throw new Error('RunStore encryptionKey must be a 32-byte Buffer for AES-256-GCM.');
+			}
+			this.encryptionKey = options.encryptionKey;
+		}
 		fs.mkdirSync(this.runsDir, { recursive: true });
+	}
+
+	private encodeForDisk(plaintext: string): string {
+		return this.encryptionKey ? encryptText(plaintext, this.encryptionKey) : plaintext;
+	}
+
+	private decodeFromDisk(raw: string): string {
+		return this.encryptionKey ? decryptText(raw.trim(), this.encryptionKey) : raw;
 	}
 
 	private getRunDir(runId: RunId): string {
@@ -166,7 +209,7 @@ export class RunStore {
 
 	public saveRun(run: Run): void {
 		const validated = RunSchema.parse(run);
-		writeFileAtomicSync(this.getRunSnapshotPath(validated.id), JSON.stringify(validated, null, 2));
+		writeFileAtomicSync(this.getRunSnapshotPath(validated.id), this.encodeForDisk(JSON.stringify(validated, null, 2)));
 	}
 
 	public loadRun(runId: RunId): Run | undefined {
@@ -175,7 +218,8 @@ export class RunStore {
 			return undefined;
 		}
 		try {
-			const raw = JSON.parse(fs.readFileSync(snapshotPath, 'utf8')) as unknown;
+			const decoded = this.decodeFromDisk(fs.readFileSync(snapshotPath, 'utf8'));
+			const raw = JSON.parse(decoded) as unknown;
 			const parsed = RunSchema.safeParse(raw);
 			return parsed.success ? parsed.data : undefined;
 		} catch {
@@ -197,7 +241,8 @@ export class RunStore {
 				continue;
 			}
 			try {
-				const raw = JSON.parse(fs.readFileSync(snapshotPath, 'utf8')) as unknown;
+				const decoded = this.decodeFromDisk(fs.readFileSync(snapshotPath, 'utf8'));
+				const raw = JSON.parse(decoded) as unknown;
 				const parsed = RunSchema.safeParse(raw);
 				if (parsed.success) {
 					runs.push(parsed.data);
@@ -214,7 +259,7 @@ export class RunStore {
 		const runDir = this.getRunDir(validated.runId);
 		fs.mkdirSync(runDir, { recursive: true });
 		const eventsPath = this.getRunEventsPath(validated.runId);
-		fs.appendFileSync(eventsPath, `${JSON.stringify(validated)}\n`, 'utf8');
+		fs.appendFileSync(eventsPath, `${this.encodeForDisk(JSON.stringify(validated))}\n`, 'utf8');
 	}
 
 	public loadRunEvents(runId: RunId): AgentEvent[] {
@@ -230,7 +275,8 @@ export class RunStore {
 				continue;
 			}
 			try {
-				const parsed = AgentEventSchema.safeParse(JSON.parse(line));
+				const decoded = this.decodeFromDisk(line);
+				const parsed = AgentEventSchema.safeParse(JSON.parse(decoded));
 				if (parsed.success) {
 					events.push(parsed.data);
 				}

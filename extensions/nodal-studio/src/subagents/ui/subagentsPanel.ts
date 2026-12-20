@@ -266,7 +266,11 @@ export class NodalSubagentsPanel {
       <div style="min-width:0;flex:1;">
         <div style="display:flex;align-items:center;gap:8px;">
           <h2 id="sessionTitle">Nodal Subagents</h2>
-          <span id="privacyBadge" class="badge">standard</span>
+          <select id="privacySelect" title="Privacy Mode">
+            <option value="standard">standard</option>
+            <option value="strict">strict</option>
+            <option value="local_only">local_only</option>
+          </select>
         </div>
         <div id="runMeta" class="muted" style="margin-top:2px;">No active run yet.</div>
         <div class="progress-bar"><div id="progressFill" class="progress-fill" style="width:0%;"></div></div>
@@ -306,14 +310,18 @@ export class NodalSubagentsPanel {
 
     <div class="card" style="flex:1; display:flex; flex-direction:column; overflow:hidden; min-height:140px;">
       <div class="header-row" style="margin-bottom:8px;">
-        <div style="display:flex; gap:6px; align-items:center;">
+        <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
           <button id="tabEvents" class="primary">Event Stream</button>
-          <button id="tabDiffs">Per-Agent Files &amp; Handoffs</button>
+          <button id="tabTimeline">Timeline</button>
+          <button id="tabFindings">Findings</button>
+          <button id="tabDiffs">Per-Agent Files</button>
           <button id="tabInspector">Context Inspector</button>
         </div>
         <span id="eventCount" class="badge">0 events</span>
       </div>
       <div id="eventsList" class="events-list"></div>
+      <div id="timelineList" class="events-list" style="display:none;"></div>
+      <div id="findingsList" class="events-list" style="display:none;"></div>
       <div id="diffsList" class="events-list" style="display:none;"></div>
       <div id="inspectorList" class="events-list" style="display:none;"></div>
     </div>
@@ -425,7 +433,7 @@ export class NodalSubagentsPanel {
     });
 
     document.getElementById('sessionTitle').textContent = activeSession ? activeSession.title : 'Nodal Subagents';
-    document.getElementById('privacyBadge').textContent = activeSession ? activeSession.privacyMode : 'standard';
+    document.getElementById('privacySelect').value = (currentState.settings && currentState.settings.defaultPrivacyMode) || (activeSession ? activeSession.privacyMode : 'standard');
     document.getElementById('concurrencySelect').value = String((currentState.settings && currentState.settings.maxConcurrentAgentsPerRun) || 3);
 
     const tasksArr = activeRun ? Object.values(activeRun.tasks || {}) : [];
@@ -498,25 +506,86 @@ export class NodalSubagentsPanel {
         el.addEventListener('click', () => sendCommand({ command: 'agent.kill', runId: activeRun.id, agentId: el.getAttribute('data-kill') }));
       });
     } else {
-      boardWrap.innerHTML = '<div class="muted" style="padding:18px 4px;">Start a run or click Mock Pipeline to inspect the live multi-agent DAG board.</div>';
+      boardWrap.innerHTML = '<div style="padding:14px 8px;display:flex;flex-direction:column;gap:8px;">'
+        + '<div style="font-weight:600;color:var(--text);">Welcome to Nodal Subagents</div>'
+        + '<div class="muted" style="line-height:1.5;">1. Enter a request above — the Orchestrator proposes a validated DAG plan with disjoint file ownership.<br/>2. Approve the plan to launch UI, Backend, Tester, Reviewer, Docs, and Explorer agents in parallel.<br/>3. Inspect live actions, Timeline, Findings, Per-Agent Files, and post-redaction payloads in Context Inspector.<br/>Shortcuts: Alt+P pauses/resumes the active run; Alt+1..9 switches sessions.</div>'
+        + '</div>';
     }
 
     // Bottom tabs
     const events = activeRun ? (currentState.eventsByRun[activeRun.id] || []) : [];
     const runInspector = activeRun ? currentInspector.filter(e => e.runId === activeRun.id) : currentInspector;
     const runFiles = activeRun && currentState.filesByRun ? Object.values(currentState.filesByRun[activeRun.id] || {}) : [];
+    const findings = [];
+    if (activeRun) {
+      for (const t of tasksArr) {
+        if (t.handoff && t.handoff.openIssues) {
+          for (const issue of t.handoff.openIssues) {
+            findings.push({ severity: t.role === 'reviewer' ? 'High' : 'Medium', role: t.role, task: t.title, text: issue });
+          }
+        }
+        if (t.handoff && t.handoff.verification) {
+          for (const v of t.handoff.verification) {
+            if (!v.passed) {
+              findings.push({ severity: 'High', role: t.role, task: t.title, text: v.command + ' failed: ' + v.outputExcerpt });
+            }
+          }
+        }
+      }
+    }
 
     document.getElementById('eventCount').textContent =
       activeBottomTab === 'events' ? (events.length + ' events')
+      : activeBottomTab === 'timeline' ? (tasksArr.length + ' tasks')
+      : activeBottomTab === 'findings' ? (findings.length + ' findings')
       : activeBottomTab === 'diffs' ? (runFiles.length + ' files touched')
       : (runInspector.length + ' model requests');
 
     document.getElementById('eventsList').style.display = activeBottomTab === 'events' ? 'flex' : 'none';
+    document.getElementById('timelineList').style.display = activeBottomTab === 'timeline' ? 'flex' : 'none';
+    document.getElementById('findingsList').style.display = activeBottomTab === 'findings' ? 'flex' : 'none';
     document.getElementById('diffsList').style.display = activeBottomTab === 'diffs' ? 'flex' : 'none';
     document.getElementById('inspectorList').style.display = activeBottomTab === 'inspector' ? 'flex' : 'none';
     document.getElementById('tabEvents').className = activeBottomTab === 'events' ? 'primary' : '';
+    document.getElementById('tabTimeline').className = activeBottomTab === 'timeline' ? 'primary' : '';
+    document.getElementById('tabFindings').className = activeBottomTab === 'findings' ? 'primary' : '';
     document.getElementById('tabDiffs').className = activeBottomTab === 'diffs' ? 'primary' : '';
     document.getElementById('tabInspector').className = activeBottomTab === 'inspector' ? 'primary' : '';
+
+    const timelineList = document.getElementById('timelineList');
+    if (!activeRun || tasksArr.length === 0) {
+      timelineList.innerHTML = '<div class="muted">No timeline data yet.</div>';
+    } else {
+      const runStart = activeRun.createdAt || Date.now();
+      const runEnd = Math.max(activeRun.finishedAt || Date.now(), runStart + 1000);
+      const totalSpan = Math.max(1, runEnd - runStart);
+      timelineList.innerHTML = tasksArr.map(t => {
+        const meta = ROLE_META[t.role] || { label: t.role, colorHex: '#94A3B8' };
+        const s = t.startedAt ? Math.max(0, t.startedAt - runStart) : 0;
+        const e = t.finishedAt ? Math.max(s + 50, t.finishedAt - runStart) : (t.startedAt ? (runEnd - runStart) : 0);
+        const leftPct = Math.min(95, Math.round((s / totalSpan) * 100));
+        const widthPct = t.startedAt ? Math.max(4, Math.min(100 - leftPct, Math.round(((e - s) / totalSpan) * 100))) : 0;
+        return '<div class="event-row" style="flex-direction:column;gap:4px;">'
+          + '<div style="display:flex;justify-content:space-between;"><span>' + escapeHtml(meta.label + ' — ' + t.title) + '</span><span class="muted">' + escapeHtml(t.status) + '</span></div>'
+          + '<div style="height:8px;background:rgba(255,255,255,0.06);border-radius:4px;position:relative;overflow:hidden;">'
+          + '<div style="position:absolute;top:0;bottom:0;left:' + leftPct + '%;width:' + widthPct + '%;background:' + meta.colorHex + ';border-radius:4px;"></div>'
+          + '</div>'
+          + '</div>';
+      }).join('');
+    }
+
+    const findingsList = document.getElementById('findingsList');
+    if (findings.length === 0) {
+      findingsList.innerHTML = '<div class="muted">No reviewer or tester findings reported yet.</div>';
+    } else {
+      findingsList.innerHTML = findings.map(f =>
+        '<div class="event-row">'
+        + '<span class="badge ' + (f.severity === 'High' ? 'failed' : 'awaiting') + '">' + escapeHtml(f.severity) + '</span>'
+        + '<span class="event-type">' + escapeHtml(f.role + ': ' + f.task) + '</span>'
+        + '<span>' + escapeHtml(f.text) + '</span>'
+        + '</div>'
+      ).join('');
+    }
 
     const eventsList = document.getElementById('eventsList');
     eventsList.innerHTML = events.map(ev => {
@@ -561,8 +630,29 @@ export class NodalSubagentsPanel {
   }
 
   document.getElementById('tabEvents').addEventListener('click', () => { activeBottomTab = 'events'; render(); });
+  document.getElementById('tabTimeline').addEventListener('click', () => { activeBottomTab = 'timeline'; render(); });
+  document.getElementById('tabFindings').addEventListener('click', () => { activeBottomTab = 'findings'; render(); });
   document.getElementById('tabDiffs').addEventListener('click', () => { activeBottomTab = 'diffs'; render(); });
   document.getElementById('tabInspector').addEventListener('click', () => { activeBottomTab = 'inspector'; render(); });
+
+  document.getElementById('privacySelect').addEventListener('change', e => {
+    sendCommand({ command: 'settings.update', patch: { defaultPrivacyMode: e.target.value } });
+  });
+
+  window.addEventListener('keydown', e => {
+    if (!e.altKey || !currentState) return;
+    if (e.key.toLowerCase() === 'p') {
+      const id = getActiveRunId();
+      if (!id) return;
+      const run = currentState.runs[id];
+      if (run && run.status === 'running') sendCommand({ command: 'run.pause', runId: id });
+      else if (run && run.status === 'paused') sendCommand({ command: 'run.resume', runId: id });
+    } else if (/^[1-9]$/.test(e.key)) {
+      const sessions = Object.values(currentState.sessions || {});
+      const target = sessions[Number(e.key) - 1];
+      if (target) sendCommand({ command: 'session.switch', sessionId: target.id });
+    }
+  });
 
   document.getElementById('btnNewSession').addEventListener('click', () => {
     const count = currentState ? Object.keys(currentState.sessions || {}).length + 1 : 1;

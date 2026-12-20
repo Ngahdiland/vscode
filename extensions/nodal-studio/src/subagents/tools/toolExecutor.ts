@@ -14,6 +14,7 @@ import {
 	ApprovalKind,
 	Handoff,
 	HandoffSchema,
+	PrivacyMode,
 	RunId,
 	SubagentCancellationToken,
 	sanitizeValueForEvent
@@ -254,6 +255,7 @@ export interface ToolExecutionContext {
 	readonly allowedTools: readonly string[];
 	readonly ownedPaths?: readonly string[];
 	readonly extraDenyPatterns?: readonly string[];
+	readonly privacyMode?: PrivacyMode;
 	readonly cancellationToken: SubagentCancellationToken;
 	readonly requestApproval?: (kind: ApprovalKind, detail: string) => Promise<boolean>;
 	readonly onHandoff?: (handoff: Handoff) => void;
@@ -389,7 +391,21 @@ export class ToolExecutor {
 						this.emitResult(ctx, call.name, false, err);
 						return { toolCallId: call.id, name: call.name, ok: false, output: null, error: err };
 					}
-					const rawContent = fs.readFileSync(absPath, 'utf8');
+					let rawContent = fs.readFileSync(absPath, 'utf8');
+					// Section 12.9 strict mode: .env.example returns variable names only (no values)
+					if (ctx.privacyMode === 'strict' && /(^|\/)\.env\.(example|sample)$/i.test(relPath)) {
+						rawContent = rawContent
+							.split(/\r?\n/)
+							.map(line => {
+								const trimmed = line.trim();
+								if (!trimmed || trimmed.startsWith('#')) {
+									return line;
+								}
+								const eqIdx = line.indexOf('=');
+								return eqIdx > 0 ? `${line.slice(0, eqIdx)}=` : line;
+							})
+							.join('\n');
+					}
 					const injectionHits = detectPromptInjection(rawContent);
 					if (injectionHits.length > 0) {
 						this.emitBlocked(ctx, 'prompt_injection_detected', `${relPath} (${injectionHits.join(', ')})`);

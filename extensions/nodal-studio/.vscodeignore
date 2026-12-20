@@ -1,0 +1,11 @@
+.env
+.env.local
+.env.*.local
+.env.example
+.vscode/**
+.vscode-test/**
+src/**
+out/**/__tests__/**
+tsconfig.json
+*.map
+*.ts
