@@ -26,6 +26,8 @@ import { NodalAgentModePanel, NodalAgentSidebarProvider } from './views/agentWor
 import { NodalCanvasPanel } from './views/canvasPanel';
 import { fetchNodalTemplates, NodalTemplateStoreViewProvider } from './views/sidebarViews';
 import { NodalVoiceController } from './voice/nodalVoice';
+import { SubagentsFoundationRuntime } from './subagents/ui/subagentsRuntime';
+import { NodalSubagentsPanel } from './subagents/ui/subagentsPanel';
 
 export function activate(context: vscode.ExtensionContext): void {
 	const authService = new DacdraftAuthService(context);
@@ -41,11 +43,25 @@ export function activate(context: vscode.ExtensionContext): void {
 		safetyWall,
 		tierCoordinator
 	);
+	const subagentsStorageDir = path.join(context.globalStorageUri.fsPath, 'subagents');
+	const defaultWorkspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? context.globalStorageUri.fsPath;
+	const subagentsRuntime = new SubagentsFoundationRuntime({
+		storageDir: subagentsStorageDir,
+		defaultWorkspaceRoot
+	});
 
 	context.subscriptions.push(
 		authService,
 		updaterService,
 		voiceController,
+		{ dispose: () => subagentsRuntime.dispose() },
+		vscode.commands.registerCommand('nodal.openSubagents', () => NodalSubagentsPanel.show(subagentsRuntime)),
+		vscode.commands.registerCommand('nodal.internal.subagentCommand', (rawCommand: unknown) =>
+			subagentsRuntime.router.dispatch(rawCommand)
+		),
+		vscode.commands.registerCommand('nodal.internal.getSubagentState', () =>
+			subagentsRuntime.store.getState()
+		),
 		vscode.window.registerWebviewViewProvider(NodalTemplateStoreViewProvider.viewId, new NodalTemplateStoreViewProvider()),
 		vscode.window.registerWebviewViewProvider(
 			NodalAgentSidebarProvider.viewId,

@@ -28,6 +28,7 @@
 		"onStartupFinished",
 		"onCommand:nodal.signOut",
 		"onCommand:nodal.openSettings",
+		"onCommand:nodal.openSubagents",
 		"onCommand:nodal.openCanvas",
 		"onCommand:nodal.openTemplateStore",
 		"onCommand:nodal.switchMode",
@@ -157,6 +158,12 @@
 				"title": "Choose Diagnosis Option",
 				"category": "Nodal",
 				"icon": "$(list-selection)"
+			},
+			{
+				"command": "nodal.openSubagents",
+				"title": "Open Subagents Pipeline",
+				"category": "Nodal",
+				"icon": "$(organization)"
 			}
 		],
 		"configuration": [

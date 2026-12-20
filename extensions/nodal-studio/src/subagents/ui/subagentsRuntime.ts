@@ -1,0 +1,112 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) DACdraft Inc. All rights reserved.
+ *  Licensed under the MIT License.
+ *--------------------------------------------------------------------------------------------*/
+
+import * as crypto from 'crypto';
+import {
+	AgentEvent,
+	RunId,
+	Session
+} from '../types';
+import { EventBus } from '../store/eventBus';
+import { FakeEventGenerator } from '../store/fakeEventGenerator';
+import { RunStore } from '../store/runStore';
+import { SubagentCommandRouter } from './commandRouter';
+import { SubagentStore } from './subagentStore';
+
+export interface SubagentsRuntimeOptions {
+	readonly storageDir: string;
+	readonly defaultWorkspaceRoot: string;
+	readonly batchIntervalMs?: number;
+}
+
+/**
+ * Top-level S0 foundation runtime that coordinates persistence, event streaming,
+ * state hydration, crash recovery, and validated command dispatch.
+ */
+export class SubagentsFoundationRuntime {
+	public readonly runStore: RunStore;
+	public readonly eventBus: EventBus;
+	public readonly store: SubagentStore;
+	public readonly fakeGenerator: FakeEventGenerator;
+	public readonly router: SubagentCommandRouter;
+	private readonly busSub: { dispose(): void };
+
+	constructor(options: SubagentsRuntimeOptions) {
+		this.runStore = new RunStore({ storageDir: options.storageDir });
+		this.eventBus = new EventBus({
+			runStore: this.runStore,
+			batchIntervalMs: options.batchIntervalMs ?? 50
+		});
+		this.store = new SubagentStore();
+
+		// Wire EventBus batches directly into the shared reactive store
+		this.busSub = this.eventBus.onBatch(batch => {
+			this.store.applyEvents(batch);
+		});
+
+		this.fakeGenerator = new FakeEventGenerator({
+			eventBus: this.eventBus,
+			runStore: this.runStore,
+			store: this.store
+		});
+
+		this.router = new SubagentCommandRouter({
+			runStore: this.runStore,
+			eventBus: this.eventBus,
+			store: this.store,
+			defaultWorkspaceRoot: options.defaultWorkspaceRoot,
+			mockRunLauncher: this.fakeGenerator
+		});
+
+		this.initializeFromDisk(options.defaultWorkspaceRoot);
+	}
+
+	private initializeFromDisk(defaultWorkspaceRoot: string): void {
+		// Crash recovery: mark any previously running runs as paused
+		this.runStore.recoverInterruptedRuns();
+
+		let sessions = this.runStore.loadSessions();
+		if (sessions.length === 0) {
+			const now = Date.now();
+			const defaultSession: Session = {
+				id: `sess_${crypto.randomBytes(6).toString('hex')}`,
+				title: 'Main Session',
+				createdAt: now,
+				updatedAt: now,
+				runIds: [],
+				messages: [],
+				workspace: {
+					kind: 'shared',
+					rootPath: defaultWorkspaceRoot
+				},
+				privacyMode: 'standard',
+				autoRun: false
+			};
+			this.runStore.saveSession(defaultSession);
+			sessions = [defaultSession];
+		}
+
+		const runs = this.runStore.loadAllRuns();
+		const eventsByRun: Record<RunId, readonly AgentEvent[]> = {};
+		for (const run of runs) {
+			eventsByRun[run.id] = this.runStore.loadRunEvents(run.id);
+		}
+		const settings = this.runStore.loadSettings();
+
+		this.store.hydrate({
+			sessions,
+			runs,
+			eventsByRun,
+			settings,
+			activeSessionId: sessions[0]?.id ?? null
+		});
+	}
+
+	public dispose(): void {
+		this.router.dispose();
+		this.busSub.dispose();
+		this.eventBus.dispose();
+	}
+}
