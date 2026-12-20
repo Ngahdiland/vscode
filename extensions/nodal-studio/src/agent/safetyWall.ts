@@ -27,15 +27,71 @@ export interface CommandRiskAssessment {
 	readonly reason: string;
 }
 
+export type PermissionDecision = 'once' | 'project' | 'app' | 'deny';
+
+export interface PermissionRequestInfo {
+	readonly id: string;
+	readonly kind: 'command' | 'delete' | 'external_access';
+	readonly title: string;
+	readonly detail: string;
+	readonly commandOrPath: string;
+	readonly riskLevel: 'medium' | 'high';
+}
+
+export type PermissionPromptHandler = (req: PermissionRequestInfo) => Promise<PermissionDecision>;
+
 /**
  * Milestone A4: Code-enforced safety walls.
  * Prompts are suggestions; this class is the hard wall inside Nodal.
  */
 export class NodalSafetyWall {
 	public readonly limits: RunSafetyLimits;
+	private readonly projectAllowedCommands = new Map<string, Set<string>>();
+	private readonly appAllowedCommands = new Set<string>();
+	private readonly projectAllowedDeletes = new Set<string>();
+	private appAllowedDeletes = false;
 
 	constructor(limits: RunSafetyLimits = DEFAULT_RUN_SAFETY_LIMITS) {
 		this.limits = limits;
+	}
+
+	private getCommandKey(command: string): string {
+		const parts = command.trim().split(/\s+/);
+		return parts.slice(0, 2).join(' ').toLowerCase();
+	}
+
+	public isCommandPreApproved(command: string, workspaceRoot?: string): boolean {
+		const key = this.getCommandKey(command);
+		if (this.appAllowedCommands.has(key)) {
+			return true;
+		}
+		if (workspaceRoot && this.projectAllowedCommands.get(workspaceRoot)?.has(key)) {
+			return true;
+		}
+		return false;
+	}
+
+	public rememberCommandApproval(command: string, scope: 'project' | 'app', workspaceRoot?: string): void {
+		const key = this.getCommandKey(command);
+		if (scope === 'app') {
+			this.appAllowedCommands.add(key);
+		} else if (workspaceRoot) {
+			const set = this.projectAllowedCommands.get(workspaceRoot) ?? new Set<string>();
+			set.add(key);
+			this.projectAllowedCommands.set(workspaceRoot, set);
+		}
+	}
+
+	public isDeletePreApproved(workspaceRoot?: string): boolean {
+		return this.appAllowedDeletes || Boolean(workspaceRoot && this.projectAllowedDeletes.has(workspaceRoot));
+	}
+
+	public rememberDeleteApproval(scope: 'project' | 'app', workspaceRoot?: string): void {
+		if (scope === 'app') {
+			this.appAllowedDeletes = true;
+		} else if (workspaceRoot) {
+			this.projectAllowedDeletes.add(workspaceRoot);
+		}
 	}
 
 	/**
@@ -78,6 +134,10 @@ export class NodalSafetyWall {
 
 	public isSecretFile(relPath: string): boolean {
 		const normalized = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
+		// Allow safe, non-secret env template files
+		if (/(^|\/)\.env\.(example|sample|template)(\.txt)?$/i.test(normalized)) {
+			return false;
+		}
 		return SECRET_FILE_PATTERNS.some(re => re.test(normalized));
 	}
 

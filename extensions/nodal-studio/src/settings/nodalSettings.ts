@@ -5,6 +5,7 @@
 
 import * as vscode from 'vscode';
 import { DirectProviderId, NodalProviderKeyManager } from '../agent/providerKeys';
+import { MemoryScope, UserMemoryItem, UserMemoryStore } from '../agent/userMemory';
 import { DacdraftAuthService } from '../auth/dacdraftAuth';
 import { getDacdraftCloudEndpoints } from '../cloudConfig';
 import { DEFAULT_NODAL_MODEL_ID, NODAL_MODELS } from '../models/nodalModels';
@@ -16,7 +17,8 @@ import { DEFAULT_NODAL_MODEL_ID, NODAL_MODELS } from '../models/nodalModels';
 export async function openNodalSettingsPicker(
 	context: vscode.ExtensionContext,
 	authService: DacdraftAuthService,
-	providerKeyManager?: NodalProviderKeyManager
+	providerKeyManager?: NodalProviderKeyManager,
+	userMemoryStore?: UserMemoryStore
 ): Promise<void> {
 	const choice = await vscode.window.showQuickPick(
 		[
@@ -46,13 +48,14 @@ export async function openNodalSettingsPicker(
 		return;
 	}
 
-	openNodalSettingsPanel(context, authService, providerKeyManager);
+	openNodalSettingsPanel(context, authService, providerKeyManager, userMemoryStore);
 }
 
 function openNodalSettingsPanel(
 	context: vscode.ExtensionContext,
 	authService: DacdraftAuthService,
-	providerKeyManager?: NodalProviderKeyManager
+	providerKeyManager?: NodalProviderKeyManager,
+	userMemoryStore?: UserMemoryStore
 ): void {
 	const panel = vscode.window.createWebviewPanel(
 		'nodal.settings',
@@ -91,6 +94,20 @@ function openNodalSettingsPanel(
 		const modelRosterHtml = NODAL_MODELS.map(
 			m => `<li style="margin-bottom:6px;"><strong>${escapeHtml(m.label)}</strong> <span class="meta">(${escapeHtml(m.badge)})</span> — <span class="meta">${escapeHtml(m.bestFor)}</span></li>`
 		).join('');
+		const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+		const memData = userMemoryStore ? userMemoryStore.loadAll(workspaceRoot) : { global: [] as UserMemoryItem[], project: [] as UserMemoryItem[] };
+		const renderMemList = (items: UserMemoryItem[], scope: MemoryScope) => items.length === 0
+			? '<div class="meta" style="padding:6px 0;">No items saved yet.</div>'
+			: items.map(item => `<div class="row" style="justify-content:space-between; padding:6px 0; border-bottom:1px solid #1F2A22;">
+				<div style="flex:1; min-width:0;">
+					<div>${escapeHtml(item.text)}</div>
+					<div class="meta">${escapeHtml(item.status)} · seen ${item.seenCount}x</div>
+				</div>
+				<div class="row">
+					<button class="secondary" onclick="send('editMemory', { id: '${escapeHtml(item.id)}', scope: '${scope}', text: ${JSON.stringify(item.text)} })">Edit</button>
+					<button class="secondary" onclick="send('deleteMemory', { id: '${escapeHtml(item.id)}', scope: '${scope}' })">Delete</button>
+				</div>
+			</div>`).join('');
 
 		panel.webview.html = `<!DOCTYPE html>
 <html lang="en">
@@ -152,6 +169,24 @@ function openNodalSettingsPanel(
 	</div>
 
 	<div class="card">
+		<div class="row" style="justify-content:space-between;">
+			<strong>Memory (Local Preferences)</strong>
+			<button class="secondary" onclick="send('clearMemory', 'all')">Clear All</button>
+		</div>
+		<p class="desc">Stored locally only (never sent to any server). Global preferences apply across workspaces; Project memory lives in <code>.nodal/memory.json</code>.</p>
+		<div class="row" style="justify-content:space-between; margin-top:8px;">
+			<span class="meta"><strong>Global Preferences (${memData.global.length})</strong></span>
+			<button class="secondary" onclick="send('clearMemory', 'global')">Clear Global</button>
+		</div>
+		${renderMemList(memData.global, 'global')}
+		<div class="row" style="justify-content:space-between; margin-top:12px;">
+			<span class="meta"><strong>Project Memory (${memData.project.length})</strong></span>
+			<button class="secondary" onclick="send('clearMemory', 'project')">Clear Project</button>
+		</div>
+		${renderMemList(memData.project, 'project')}
+	</div>
+
+	<div class="card">
 		<strong>Canvas Default Layout</strong>
 		<p class="desc">Select how the Nodal Visual Canvas opens by default: Split view shows code and live preview together, Code focuses on files, and Preview maximizes the canvas.</p>
 		<div class="row">
@@ -193,6 +228,33 @@ function openNodalSettingsPanel(
 			case 'clearApiKey':
 				if (providerKeyManager && typeof message.value === 'string') {
 					await providerKeyManager.deleteKey(message.value as DirectProviderId);
+					void render();
+				}
+				break;
+			case 'editMemory':
+				if (userMemoryStore && message.value && typeof message.value === 'object') {
+					const v = message.value as { id: string; scope: MemoryScope; text: string };
+					const updated = await vscode.window.showInputBox({
+						title: 'Edit Memory Preference',
+						value: v.text,
+						ignoreFocusOut: true
+					});
+					if (updated !== undefined && updated.trim()) {
+						userMemoryStore.updateItem(v.id, v.scope, updated, vscode.workspace.workspaceFolders?.[0]?.uri.fsPath);
+						void render();
+					}
+				}
+				break;
+			case 'deleteMemory':
+				if (userMemoryStore && message.value && typeof message.value === 'object') {
+					const v = message.value as { id: string; scope: MemoryScope };
+					userMemoryStore.deleteItem(v.id, v.scope, vscode.workspace.workspaceFolders?.[0]?.uri.fsPath);
+					void render();
+				}
+				break;
+			case 'clearMemory':
+				if (userMemoryStore && (message.value === 'global' || message.value === 'project' || message.value === 'all')) {
+					userMemoryStore.clearScope(message.value, vscode.workspace.workspaceFolders?.[0]?.uri.fsPath);
 					void render();
 				}
 				break;

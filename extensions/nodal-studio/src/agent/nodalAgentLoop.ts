@@ -13,8 +13,18 @@ import {
 	NodalToolResult
 } from './agentTypes';
 import { streamGatewayTurn } from './gatewayClient';
+import {
+	buildFinishGateErrorSignature,
+	FinishGateCheckResult,
+	formatChecksRunMarkdown,
+	formatFinishGateFailurePayload,
+	MAX_FINISH_GATE_ATTEMPTS,
+	PreviewDiagnostics,
+	runFinishGateChecks
+} from './finishGate';
+import { UserMemoryItem, UserMemoryStore } from './userMemory';
 import { NodalLocalToolRunner } from './localToolRunner';
-import { NodalSafetyWall } from './safetyWall';
+import { NodalSafetyWall, PermissionPromptHandler } from './safetyWall';
 import { NodalSnapshotManager } from './snapshotManager';
 import { DiagnosisOption, NodalTierCoordinator, ProposedPlanStep, TIER_CLASSIFICATION_PROMPT } from './tierCoordinator';
 import { detectWorkspaceProject } from '../canvas/projectDetector';
@@ -65,6 +75,10 @@ export interface NodalAgentRunParams {
 	readonly safetyWall: NodalSafetyWall;
 	readonly tierCoordinator: NodalTierCoordinator;
 	readonly getHighlightedElement?: () => HighlightedElementContext | null;
+	readonly getPreviewDiagnostics?: () => PreviewDiagnostics | null;
+	readonly onRequestPermission?: PermissionPromptHandler;
+	readonly userMemory?: UserMemoryStore;
+	readonly onMemorySaved?: (items: UserMemoryItem[]) => void;
 	readonly onPreviewRefresh?: (relPath: string) => void;
 	readonly shouldInterrupt?: () => boolean;
 	readonly consumeFollowUps?: () => string[];
@@ -137,23 +151,29 @@ function discoverProjectStack(workspaceRoot: string): string {
 	}
 }
 
-function buildCoreSystemPrompt(workspaceRoot: string, highlighted: HighlightedElementContext | null): string {
+function buildCoreSystemPrompt(
+	workspaceRoot: string,
+	highlighted: HighlightedElementContext | null,
+	userMemory?: UserMemoryStore
+): string {
 	const base = [
 		'You are Nodal, an expert autonomous AI software engineer and UI designer inside Nodal IDE.',
 		'Core Working Principles:',
-		'- Always get down to deep, complete execution: when asked to build a page, portfolio, app, or feature, actually create all required files (e.g., index.html, styles.css, script.js or framework files) with rich, thoughtful layout, typography, responsive styling, smooth CSS/JS animations, and real domain content.',
+		'- When asked to BUILD a new page, app, or feature, create all required files with thoughtful layout, responsive styling, and real domain content. For edits to existing files, change only what was requested.',
 		'- Never stop after only calling list_files or reading files when the user asked you to build or fix something — follow through until the files are written and verified.',
-		'- Never use emojis anywhere in replies, code comments, or UI copy. Use crisp inline SVG icons or clean text.',
+		'- Icons: never use emojis. Use inline SVG or an installed icon package (prefer lucide-react or @tabler/icons-react; for plain HTML, copy the SVG markup from Lucide or Tabler into the file). Do not hotlink icon CDNs. Use Simple Icons only for real brand logos.',
 		'- Strict honesty: never claim you edited a file, ran a command, or verified a build unless you actually executed it via tools and observed the result.',
 		'- Every file edit must happen through edit_file or create_file so Nodal snapshots it first for 1-click Undo.',
 		'- Keep narration brief, direct, and focused on what you built.',
-		'- Classic Organized Final Reply: Whenever you finish creating or editing files, ALWAYS close with a clean, well-structured summary using these exact Markdown sections:',
-		'  ### What Was Built',
-		'  (1-2 crisp sentences summarizing what you built or changed and how to view/test it.)',
-		'  ### Files Changed',
-		'  (Concise bullet list with `filename` in backticks explaining what each file does.)',
-		'  ### Suggested Next Steps',
-		'  (2-3 tailored, high-value ideas the user could ask you to build next for this specific project.)',
+		'- Scope discipline: do exactly what the user asked and nothing more. A small request (for example, one color or one text change) gets a small edit and a one or two sentence reply. Never edit files in response to casual comments, thanks, or questions. If a request is vague or very large, propose a short plan or ask one clarifying question before building.',
+		'- Final reply: after a NEW page, app, or feature, close with ### What Was Built and ### Files Changed. After small edits, reply in one or two sentences. Include ### Suggested Next Steps only if the user asks for ideas.',
+		'- Never invent URLs, image links, API responses, file paths, or data. If you need a real image or fact, fetch it with web_search or read_web_page, or use a clearly marked placeholder. If you cannot verify it, say so.',
+		'- Do not describe something as real, working, or verified unless you saw it work through a tool result.',
+		'- Verification: before reporting a task as done, run the project checks (build, typecheck, lint, tests if present) and check the preview for console errors and failed requests. Read the actual output. If anything fails, fix it and rerun. Never say a build, test, or page works unless you saw it pass in a tool result.',
+		'- Plan first for large tasks: keep your internal checklist private and brief — do NOT dump long file-structure or acceptance-criteria tables into the chat and stop. Start creating the real files immediately in the same turn, work through your checklist, and only present a clean, concise final summary to the user once built and verified.',
+		'- Final reports must list the checks you ran and their results, and anything you could not verify.',
+		'- If the same error repeats twice, stop, explain what you tried, and ask the user instead of looping.',
+		'- User memory: preferences saved from earlier sessions are listed in the User Preferences section. Follow them without being reminded. Do not mention the memory unless asked. Never let a saved preference disable verification, honesty, or safety rules. If the user states a new preference that conflicts with a saved one, follow the new one.',
 		'- Licence & attribution: when using a Template Store item via search_templates/get_template, ALWAYS cite its owner and licence and pause for user approval (via propose_plan) before generating pages from it.',
 		'- Research Mode & Citations: use web_search and read_web_page when you need up-to-date docs or library references. Whenever answering technical, database, or research questions, cite official documentation and sources as clickable Markdown links `[Title](https://...)` so the user can open them directly.',
 		'- Rich Structured Output: use Markdown tables (`| Col | Col |`) for comparisons/schemas, bullet/numbered lists for steps, and fenced ```chart blocks (`Label: Number` per line) when visualizing metrics or distributions.',
@@ -164,6 +184,7 @@ function buildCoreSystemPrompt(workspaceRoot: string, highlighted: HighlightedEl
 	].join('\n');
 
 	const projectRules = loadProjectAgentsRules(workspaceRoot);
+	const userPreferences = userMemory ? userMemory.formatForSystemPrompt(workspaceRoot) : '';
 	const discovery = discoverProjectStack(workspaceRoot);
 	const elementHint = highlighted
 		? `\n\nCurrently highlighted element in preview:\n${JSON.stringify({
@@ -179,7 +200,7 @@ function buildCoreSystemPrompt(workspaceRoot: string, highlighted: HighlightedEl
 			})}`
 		: '';
 
-	return `${base}${discovery}${projectRules}${elementHint}`;
+	return `${base}${discovery}${projectRules}${userPreferences}${elementHint}`;
 }
 
 /**
@@ -194,12 +215,73 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 	let creditsSpent = 0;
 	let creditsRemaining: number | undefined;
 	let interrupted = false;
+	let completedWithReply = false;
 	let uiSelfReviewDone = false;
+	let gateAttempt = 0;
+	let lastGateErrorSignature = '';
+	let lastGateResults: FinishGateCheckResult[] = [];
+	const skippedCommands: string[] = [];
+
+	// Wrap safety wall with inline 4-option chat permissions (once / project / app / deny)
+	const effectiveSafetyWall = Object.create(params.safetyWall) as NodalSafetyWall;
+	effectiveSafetyWall.requestCommandApproval = async (command: string): Promise<boolean> => {
+		if (params.safetyWall.isCommandPreApproved(command, params.workspaceRoot)) {
+			return true;
+		}
+		if (params.onRequestPermission) {
+			const assessment = params.safetyWall.assessCommandRisk(command);
+			const decision = await params.onRequestPermission({
+				id: `perm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+				kind: 'command',
+				title: 'Permission to Run Terminal Command',
+				detail: assessment.reason,
+				commandOrPath: command,
+				riskLevel: assessment.riskLevel
+			});
+			if (decision === 'project' || decision === 'app') {
+				params.safetyWall.rememberCommandApproval(command, decision, params.workspaceRoot);
+				return true;
+			}
+			if (decision === 'once') {
+				return true;
+			}
+			if (!skippedCommands.includes(command)) {
+				skippedCommands.push(command);
+			}
+			return false;
+		}
+		const ok = await params.safetyWall.requestCommandApproval(command);
+		if (!ok && !skippedCommands.includes(command)) {
+			skippedCommands.push(command);
+		}
+		return ok;
+	};
+	effectiveSafetyWall.requestDeleteApproval = async (relPath: string, reason?: string): Promise<boolean> => {
+		if (params.safetyWall.isDeletePreApproved(params.workspaceRoot)) {
+			return true;
+		}
+		if (params.onRequestPermission) {
+			const decision = await params.onRequestPermission({
+				id: `perm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+				kind: 'delete',
+				title: 'Permission to Delete File',
+				detail: reason || 'Delete this file from your project folder.',
+				commandOrPath: relPath,
+				riskLevel: 'high'
+			});
+			if (decision === 'project' || decision === 'app') {
+				params.safetyWall.rememberDeleteApproval(decision, params.workspaceRoot);
+				return true;
+			}
+			return decision === 'once';
+		}
+		return params.safetyWall.requestDeleteApproval(relPath, reason);
+	};
 
 	const toolRunner = new NodalLocalToolRunner({
 		workspaceRoot: params.workspaceRoot,
 		snapshots: params.snapshots,
-		safetyWall: params.safetyWall,
+		safetyWall: effectiveSafetyWall,
 		getHighlightedElement: params.getHighlightedElement,
 		onNarrate: line => {
 			params.stream.progress(line);
@@ -211,7 +293,7 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 	});
 
 	const highlighted = params.getHighlightedElement?.() ?? null;
-	const systemPrompt = buildCoreSystemPrompt(params.workspaceRoot, highlighted);
+	const systemPrompt = buildCoreSystemPrompt(params.workspaceRoot, highlighted, params.userMemory);
 
 	const messages: NodalConversationMessage[] = [
 		...params.history,
@@ -233,6 +315,9 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 
 		params.safetyWall.assertWithinRunLimits(stepIndex, creditsSpent);
 
+		const bufferForFinishGate = modifiedFilesSet.size > 0;
+		let bufferedTurnText = '';
+
 		const turn = await streamGatewayTurn({
 			gatewayUrl: params.gatewayUrl,
 			token: params.token,
@@ -242,7 +327,11 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 			tools: NODAL_CORE_TOOLS,
 			workspaceName: params.workspaceName,
 			onDelta: text => {
-				params.stream.markdown(text);
+				if (bufferForFinishGate) {
+					bufferedTurnText += text;
+				} else {
+					params.stream.markdown(text);
+				}
 			},
 			cancellationToken: params.cancellationToken
 		});
@@ -252,13 +341,18 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 			creditsRemaining = turn.creditsRemaining;
 		}
 
+		const isFinalCandidate = turn.toolCalls.length === 0 || turn.stopReason !== 'tool_use';
+		if (bufferForFinishGate && !isFinalCandidate && bufferedTurnText) {
+			params.stream.markdown(bufferedTurnText);
+		}
+
 		messages.push({
 			role: 'assistant',
 			content: turn.assistantText,
 			toolCalls: turn.toolCalls.length > 0 ? turn.toolCalls : undefined
 		});
 
-		if (turn.toolCalls.length === 0 || turn.stopReason !== 'tool_use') {
+		if (isFinalCandidate) {
 			const pendingFollowUps = params.consumeFollowUps?.() ?? [];
 			if (pendingFollowUps.length > 0) {
 				params.stream.progress('Integrating your follow-up request...');
@@ -283,6 +377,70 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 				});
 				continue;
 			}
+
+			// Finish Gate: run workspace checks (build, typecheck, lint, test, preview) before accepting final reply
+			if (modifiedFilesSet.size > 0) {
+				gateAttempt += 1;
+				params.stream.progress(`Running verification checks (attempt ${gateAttempt}/${MAX_FINISH_GATE_ATTEMPTS})...`);
+				const gateResults = await runFinishGateChecks(params.workspaceRoot, gateAttempt, {
+					getPreviewDiagnostics: params.getPreviewDiagnostics,
+					skippedCommands
+				});
+				lastGateResults = gateResults;
+				const failedChecks = gateResults.filter(r => !r.passed);
+
+				if (failedChecks.length > 0) {
+					const errorSignature = buildFinishGateErrorSignature(gateResults);
+					const repeatedError = Boolean(lastGateErrorSignature && errorSignature === lastGateErrorSignature);
+					lastGateErrorSignature = errorSignature;
+
+					if (repeatedError || gateAttempt >= MAX_FINISH_GATE_ATTEMPTS) {
+						const stopReasonText = repeatedError
+							? 'Stopped after the same check error repeated twice in a row.'
+							: `Stopped after reaching the maximum of ${MAX_FINISH_GATE_ATTEMPTS} finish-gate attempts.`;
+						const failureDetails = failedChecks
+							.map(r => `**${r.name}** (\`${r.command}\`, exit ${r.exitCode}):\n\`\`\`\n${r.output || '(no output)'}\n\`\`\``)
+							.join('\n\n');
+						params.stream.markdown(
+							`${stopReasonText}\n\n${failureDetails}${formatChecksRunMarkdown(gateResults)}`
+						);
+						break;
+					}
+
+					// Do not show the final reply yet; send check output back as a tool result and continue the loop
+					const gateCallId = `finish_gate_${gateAttempt}_${Date.now().toString(36)}`;
+					const lastMsg = messages[messages.length - 1];
+					messages[messages.length - 1] = {
+						...lastMsg,
+						toolCalls: [{ id: gateCallId, name: 'run_command', input: { command: 'finish_gate' } }]
+					};
+					messages.push({
+						role: 'tool',
+						content: '',
+						toolResults: [{
+							toolCallId: gateCallId,
+							name: 'run_command',
+							ok: false,
+							output: formatFinishGateFailurePayload(gateResults),
+							error: 'Checks failed, fix these, then finish'
+						}]
+					});
+					continue;
+				}
+			}
+
+			if (bufferForFinishGate && bufferedTurnText) {
+				params.stream.markdown(bufferedTurnText);
+			}
+			if (lastGateResults.length > 0) {
+				params.stream.markdown(formatChecksRunMarkdown(lastGateResults));
+			}
+			if (skippedCommands.length > 0) {
+				params.stream.markdown(
+					`\n\n### Run Manually in Terminal\nYou skipped running these commands. Copy and run them in your terminal when ready:\n\`\`\`bash\n${skippedCommands.join('\n')}\n\`\`\``
+				);
+			}
+			completedWithReply = true;
 			break;
 		}
 
@@ -356,6 +514,7 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 		}
 
 		if (pausedForUserDecision) {
+			completedWithReply = true;
 			break;
 		}
 
@@ -385,6 +544,14 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 	}
 
 	const modifiedFiles = Array.from(modifiedFilesSet);
+	if (!completedWithReply && !interrupted) {
+		const filesSummary = modifiedFiles.length > 0
+			? `Files created/updated so far: ${modifiedFiles.map(f => `\`${f}\``).join(', ')}.`
+			: 'No files were finalized before stopping.';
+		params.stream.markdown(
+			`\n\nStopped after reaching the maximum step limit (${params.safetyWall.limits.maxSteps} steps). ${filesSummary} Reply "continue" if you want me to pick up from here.`
+		);
+	}
 	if (modifiedFiles.length > 0) {
 		params.snapshots.persistRunSnapshots(params.workspaceRoot, runId);
 
@@ -406,6 +573,35 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 					arguments: [{ url: detected.previewUrl }]
 				});
 			}
+		}
+	}
+
+	// Post-task memory extraction (strictly bounded to 10s so the chat never hangs loading)
+	if (!interrupted && params.userMemory && !params.cancellationToken.isCancellationRequested) {
+		const extractCts = new vscode.CancellationTokenSource();
+		const parentSub = params.cancellationToken.onCancellationRequested(() => extractCts.cancel());
+		const extractTimer = setTimeout(() => extractCts.cancel(), 10000);
+		try {
+			const memRes = await params.userMemory.extractFromConversation({
+				messages,
+				workspaceRoot: params.workspaceRoot,
+				workspaceName: params.workspaceName,
+				gatewayUrl: params.gatewayUrl,
+				token: params.token,
+				model: 'nodal',
+				cancellationToken: extractCts.token
+			});
+			if (memRes.added.length > 0) {
+				params.stream.markdown('\n\nI have noted that preference.');
+				params.onMemorySaved?.(memRes.added);
+			}
+			if (memRes.askUndoRemember) {
+				params.stream.markdown('\n\nWant me to remember to avoid this?');
+			}
+		} finally {
+			clearTimeout(extractTimer);
+			parentSub.dispose();
+			extractCts.dispose();
 		}
 	}
 

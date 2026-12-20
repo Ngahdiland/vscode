@@ -278,7 +278,7 @@ export class NodalLocalToolRunner {
 			nextContent = replacement;
 		}
 
-		fs.mkdirSync(path.dirname(absPath), { recursive: true });
+		this.ensureParentDirectory(absPath);
 		fs.writeFileSync(absPath, nextContent, 'utf8');
 		const diff = this.snapshots.recordAfterEdit(activeSnapshotId, relPath, nextContent);
 		this.onFileEdited?.(relPath);
@@ -291,6 +291,33 @@ export class NodalLocalToolRunner {
 			diff,
 			affectedPath: relPath
 		};
+	}
+
+	private ensureParentDirectory(absFilePath: string): void {
+		const parentDir = path.dirname(absFilePath);
+		const resolvedRoot = path.resolve(this.workspaceRoot);
+		const relParent = path.relative(resolvedRoot, parentDir);
+		if (!relParent || relParent.startsWith('..')) {
+			return;
+		}
+		const segments = relParent.split(path.sep).filter(Boolean);
+		let cur = resolvedRoot;
+		for (const seg of segments) {
+			cur = path.join(cur, seg);
+			if (fs.existsSync(cur)) {
+				const st = fs.statSync(cur);
+				if (st.isFile()) {
+					if (st.size === 0) {
+						// Recover from an accidental 0-byte file blocking a directory path
+						fs.unlinkSync(cur);
+						fs.mkdirSync(cur, { recursive: true });
+					} else {
+						throw new Error(`Cannot create folder "${path.relative(resolvedRoot, cur).replace(/\\/g, '/')}" because a non-empty file with that exact name already exists.`);
+					}
+				}
+			}
+		}
+		fs.mkdirSync(parentDir, { recursive: true });
 	}
 
 	private async runCreateFile(call: NodalToolCall, activeSnapshotId: string): Promise<NodalToolResult> {
@@ -306,15 +333,33 @@ export class NodalLocalToolRunner {
 			};
 		}
 
+		const content = typeof call.input.content === 'string' ? call.input.content : '';
+		const baseName = path.basename(relPath);
+		const knownExtensionless = new Set(['Dockerfile', 'Makefile', 'Procfile', 'LICENSE', 'README', 'Caddyfile', 'Gemfile', 'Rakefile']);
+		const looksLikeDirectory =
+			rawPath.trim().endsWith('/') ||
+			rawPath.trim().endsWith('\\') ||
+			(!content.trim() && !baseName.includes('.') && !knownExtensionless.has(baseName));
+
+		if (looksLikeDirectory) {
+			this.ensureParentDirectory(path.join(absPath, '.keep'));
+			fs.mkdirSync(absPath, { recursive: true });
+			return {
+				toolCallId: call.id,
+				name: 'create_file',
+				ok: true,
+				output: { path: relPath, directoryCreated: true, note: 'Directory created. Pass a full file path (e.g. src/lib/mongodb.ts) to create files; parent folders are created automatically.' }
+			};
+		}
+
 		const summary = typeof call.input.summary === 'string' && call.input.summary.trim()
 			? call.input.summary.trim()
-			: `Creating ${path.basename(relPath)}`;
+			: `Creating ${baseName}`;
 		this.onNarrate?.(summary);
 
 		await this.snapshots.captureBeforeEdit(activeSnapshotId, relPath, p => this.readWorkspaceFileRaw(p));
 
-		const content = typeof call.input.content === 'string' ? call.input.content : '';
-		fs.mkdirSync(path.dirname(absPath), { recursive: true });
+		this.ensureParentDirectory(absPath);
 		fs.writeFileSync(absPath, content, 'utf8');
 		const diff = this.snapshots.recordAfterEdit(activeSnapshotId, relPath, content);
 		this.onFileEdited?.(relPath);

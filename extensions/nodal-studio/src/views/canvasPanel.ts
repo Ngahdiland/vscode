@@ -6,6 +6,7 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { HighlightedElementContext } from '../agent/agentTypes';
+import { PreviewDiagnostics } from '../agent/finishGate';
 import { resolveElementSource } from '../agent/sourceMapper';
 import { CanvasPreviewProxy } from '../canvas/canvasProxyServer';
 import { DetectedProjectInfo, detectWorkspaceProject, probeLocalServer } from '../canvas/projectDetector';
@@ -44,6 +45,15 @@ export class NodalCanvasPanel {
 	private reloadNonce = 0;
 
 	private static sharedHighlightedElement: HighlightedElementContext | null = null;
+	private static latestPreviewDiagnostics: PreviewDiagnostics | null = null;
+
+	public static getPreviewDiagnostics(): PreviewDiagnostics | null {
+		return NodalCanvasPanel.latestPreviewDiagnostics;
+	}
+
+	public static setPreviewDiagnostics(diag: PreviewDiagnostics | null): void {
+		NodalCanvasPanel.latestPreviewDiagnostics = diag;
+	}
 
 	public static getHighlightedElement(): HighlightedElementContext | null {
 		return NodalCanvasPanel.instance?.highlightedElement ?? NodalCanvasPanel.sharedHighlightedElement;

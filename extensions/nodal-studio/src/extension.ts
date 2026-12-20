@@ -14,9 +14,11 @@ const execFileAsync = promisify(execFile);
 import { NodalLocalToolRunner } from './agent/localToolRunner';
 import { NodalConversationMessage, HighlightedElementContext } from './agent/agentTypes';
 import { runNodalAgentLoop } from './agent/nodalAgentLoop';
+import { ModelUnreachableError } from './agent/gatewayClient';
 import { DirectProviderId, NodalProviderKeyManager, registerProviderKeyManager } from './agent/providerKeys';
+import { MemoryScope, UserMemoryStore } from './agent/userMemory';
 import { resolveElementSource } from './agent/sourceMapper';
-import { NodalSafetyWall } from './agent/safetyWall';
+import { NodalSafetyWall, PermissionDecision } from './agent/safetyWall';
 import { NodalSnapshotManager } from './agent/snapshotManager';
 import { NodalTierCoordinator } from './agent/tierCoordinator';
 import { DacdraftAuthService } from './auth/dacdraftAuth';
@@ -39,6 +41,7 @@ export function activate(context: vscode.ExtensionContext): void {
 	const authService = new DacdraftAuthService(context);
 	const providerKeyManager = new NodalProviderKeyManager(context.secrets, context.extensionPath);
 	registerProviderKeyManager(providerKeyManager);
+	const userMemoryStore = new UserMemoryStore(context.globalStorageUri.fsPath);
 	const updaterService = new NodalUpdaterService(context);
 	const voiceController = new NodalVoiceController(context);
 	const snapshotManager = new NodalSnapshotManager();
@@ -186,8 +189,33 @@ export function activate(context: vscode.ExtensionContext): void {
 		vscode.commands.registerCommand('nodal.enterAgentMode', () => NodalAgentModePanel.enter(context, agentUiController)),
 		vscode.commands.registerCommand('nodal.enterIdeMode', () => NodalAgentModePanel.exitToIde()),
 
-		vscode.commands.registerCommand('nodal.openSettings', () => openNodalSettingsPicker(context, authService, providerKeyManager)),
+		vscode.commands.registerCommand('nodal.openSettings', () => openNodalSettingsPicker(context, authService, providerKeyManager, userMemoryStore)),
 		vscode.commands.registerCommand('nodal.setApiKeys', (provider?: DirectProviderId) => providerKeyManager.promptSetKey(provider)),
+		vscode.commands.registerCommand('nodal.internal.getMemory', (workspacePath?: string) => {
+			const root = (workspacePath && fs.existsSync(workspacePath))
+				? workspacePath
+				: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+			return userMemoryStore.loadAll(root);
+		}),
+		vscode.commands.registerCommand('nodal.internal.updateMemoryItem', (id: string, scope: MemoryScope, text: string, workspacePath?: string) => {
+			const root = (workspacePath && fs.existsSync(workspacePath))
+				? workspacePath
+				: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+			return userMemoryStore.updateItem(id, scope, text, root);
+		}),
+		vscode.commands.registerCommand('nodal.internal.deleteMemoryItem', (id: string, scope: MemoryScope, workspacePath?: string) => {
+			const root = (workspacePath && fs.existsSync(workspacePath))
+				? workspacePath
+				: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+			return userMemoryStore.deleteItem(id, scope, root);
+		}),
+		vscode.commands.registerCommand('nodal.internal.clearMemory', (scope: MemoryScope | 'all', workspacePath?: string) => {
+			const root = (workspacePath && fs.existsSync(workspacePath))
+				? workspacePath
+				: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+			userMemoryStore.clearScope(scope, root);
+			return true;
+		}),
 		vscode.commands.registerCommand('nodal.openCanvas', () => NodalCanvasPanel.show(context)),
 		vscode.commands.registerCommand('nodal.openCanvasPreview', (target?: { filePath?: string; url?: string }) =>
 			NodalCanvasPanel.show(context, 'split', target)
@@ -244,6 +272,9 @@ export function activate(context: vscode.ExtensionContext): void {
 			});
 			const result = await snapshotManager.restoreRun(targetRunId, runner.createRestoreHost());
 			const total = result.restoredFiles.length + result.deletedFiles.length;
+			if (total > 0) {
+				userMemoryStore.recordUndoSignal([...result.restoredFiles, ...result.deletedFiles].join(', '));
+			}
 			void vscode.window.showInformationMessage(
 				total > 0
 					? `Undid last Nodal Agent run (${result.restoredFiles.length} restored, ${result.deletedFiles.length} removed).`
@@ -728,6 +759,9 @@ export function activate(context: vscode.ExtensionContext): void {
 				restoredCount += res.restoredFiles.length;
 				deletedCount += res.deletedFiles.length;
 			}
+			if (restoredCount + deletedCount > 0) {
+				userMemoryStore.recordUndoSignal(`${restoredCount} restored, ${deletedCount} removed`);
+			}
 			return { restoredCount, deletedCount };
 		}),
 		vscode.commands.registerCommand('nodal.internal.getRunDiffs', (runId?: string) => {
@@ -752,7 +786,15 @@ export function activate(context: vscode.ExtensionContext): void {
 
 	const activeOverlayRuns = new Map<string, vscode.CancellationTokenSource>();
 	const activeFollowUpQueues = new Map<string, string[]>();
+	const pendingPermissions = new Map<string, (decision: PermissionDecision) => void>();
 	context.subscriptions.push(
+		vscode.commands.registerCommand('nodal.internal.resolvePermission', (permId: string, decision: PermissionDecision) => {
+			const resolver = pendingPermissions.get(permId);
+			if (resolver) {
+				pendingPermissions.delete(permId);
+				resolver(decision || 'deny');
+			}
+		}),
 		vscode.commands.registerCommand('nodal.internal.injectUserFollowUp', (chatId: string, prompt: string) => {
 			if (!chatId || !prompt?.trim()) {
 				return false;
@@ -855,6 +897,9 @@ export function activate(context: vscode.ExtensionContext): void {
 						command: cmd.command,
 						args: cmd.arguments ?? []
 					});
+					if (cmd.command === 'nodal.approvePlan' || cmd.command === 'nodal.chooseDiagnosisOption') {
+						void vscode.window.showInformationMessage(`Nodal needs your input: ${cmd.title}`);
+					}
 				}
 			} as unknown as vscode.ChatResponseStream;
 
@@ -878,6 +923,39 @@ export function activate(context: vscode.ExtensionContext): void {
 					safetyWall,
 					tierCoordinator,
 					getHighlightedElement: () => NodalCanvasPanel.getHighlightedElement(),
+					getPreviewDiagnostics: () => NodalCanvasPanel.getPreviewDiagnostics(),
+					onRequestPermission: req => new Promise<PermissionDecision>(resolve => {
+						if (cts.token.isCancellationRequested) {
+							resolve('deny');
+							return;
+						}
+						const cancelSub = cts.token.onCancellationRequested(() => {
+							pendingPermissions.delete(req.id);
+							cancelSub.dispose();
+							resolve('deny');
+						});
+						pendingPermissions.set(req.id, decision => {
+							cancelSub.dispose();
+							resolve(decision);
+						});
+						emit({ type: 'permission_request', permission: req });
+						void vscode.window.showInformationMessage(`Nodal needs permission: ${req.title}`);
+					}),
+					userMemory: userMemoryStore,
+					onMemorySaved: items => {
+						emit({ type: 'memory_saved', items });
+						const first = items[0];
+						if (first) {
+							void vscode.window.showInformationMessage(
+								`Nodal saved preference: "${first.text}"`,
+								'Undo'
+							).then(choice => {
+								if (choice === 'Undo') {
+									userMemoryStore.deleteItem(first.id, first.scope, workspaceRoot);
+								}
+							});
+						}
+					},
 					consumeFollowUps: () => {
 						const q = activeFollowUpQueues.get(payload.chatId);
 						if (!q || q.length === 0) {
@@ -900,9 +978,31 @@ export function activate(context: vscode.ExtensionContext): void {
 					creditsRemaining: result.creditsRemaining,
 					interrupted: result.interrupted
 				});
+
+				if (!result.interrupted) {
+					const count = result.modifiedFiles.length;
+					const note = count > 0
+						? `Nodal completed your task (${count} file${count === 1 ? '' : 's'} updated).`
+						: 'Nodal finished your request.';
+					void vscode.window.showInformationMessage(note);
+				}
 			} catch (err) {
 				const msg = err instanceof Error ? err.message : String(err);
-				emit({ type: 'error', message: msg });
+				if (cts.token.isCancellationRequested || msg.toLowerCase().includes('cancelled by user') || msg.toLowerCase().includes('model call cancelled')) {
+					emit({
+						type: 'done',
+						interrupted: true,
+						text: 'Cancelled by user.'
+					});
+				} else if (err instanceof ModelUnreachableError || msg.toLowerCase().includes('could not reach')) {
+					emit({
+						type: 'done',
+						interrupted: true,
+						text: msg
+					});
+				} else {
+					emit({ type: 'error', message: msg });
+				}
 			} finally {
 				if (activeOverlayRuns.get(payload.chatId) === cts) {
 					activeOverlayRuns.delete(payload.chatId);

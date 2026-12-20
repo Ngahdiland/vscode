@@ -52,7 +52,7 @@ interface GitStatusState {
 	commits: GitCommitEntry[];
 	error?: string;
 }
-type SettingsTabId = 'themes' | 'models' | 'permissions' | 'rulebook' | 'account';
+type SettingsTabId = 'themes' | 'models' | 'memory' | 'permissions' | 'rulebook' | 'account';
 type TopMenuId = 'workspace' | 'view' | 'window' | null;
 
 interface FileTreeNode {
@@ -85,12 +85,23 @@ export interface NodalAgentPlanStep {
 	status: 'pending' | 'in_progress' | 'done';
 }
 
+export interface OverlayPermissionRequest {
+	id: string;
+	kind: 'command' | 'delete' | 'external_access';
+	title: string;
+	detail: string;
+	commandOrPath: string;
+	riskLevel: 'medium' | 'high';
+}
+
 export interface NodalAgentOverlayEvent {
-	type: 'delta' | 'narration' | 'button' | 'status' | 'file_edited' | 'plan_steps' | 'done' | 'error';
+	type: 'delta' | 'narration' | 'button' | 'status' | 'file_edited' | 'plan_steps' | 'memory_saved' | 'permission_request' | 'done' | 'error';
 	chatId: string;
 	messageId: string;
 	status?: 'thinking' | 'running_cmd' | 'awaiting_approval';
 	steps?: NodalAgentPlanStep[];
+	items?: Array<{ id: string; text: string; scope: 'global' | 'project' }>;
+	permission?: OverlayPermissionRequest;
 	path?: string;
 	text?: string;
 	title?: string;
@@ -168,6 +179,51 @@ const MODE_STORAGE_KEY = 'nodal.workspace.mode';
 const LEFT_WIDTH_KEY = 'nodal.agentMode.leftWidth';
 const RIGHT_WIDTH_KEY = 'nodal.agentMode.rightWidth';
 const PROJECTS_STORAGE_KEY = 'nodal.agentMode.projects.v1';
+const UI_LAYOUT_STORAGE_KEY = 'nodal.agentMode.uiLayout.v1';
+
+interface PersistedUiLayout {
+	leftRailOpen?: boolean;
+	rightDrawerOpen?: boolean;
+	currentRightTab?: RightTabId;
+	mainScreenView?: MainScreenView;
+	activeProjectId?: string;
+	activeChatId?: string;
+	ideSessionsManualToggle?: boolean | null;
+}
+
+function loadPersistedUiLayout(): PersistedUiLayout {
+	try {
+		const raw = globalThis.localStorage?.getItem(UI_LAYOUT_STORAGE_KEY);
+		if (raw) {
+			const parsed = JSON.parse(raw);
+			if (parsed && typeof parsed === 'object') {
+				return parsed as PersistedUiLayout;
+			}
+		}
+	} catch {
+		// Ignore storage read errors
+	}
+	return {};
+}
+
+function savePersistedUiLayout(): void {
+	try {
+		const payload: PersistedUiLayout = {
+			leftRailOpen,
+			rightDrawerOpen,
+			currentRightTab,
+			mainScreenView,
+			activeProjectId,
+			activeChatId,
+			ideSessionsManualToggle
+		};
+		globalThis.localStorage?.setItem(UI_LAYOUT_STORAGE_KEY, JSON.stringify(payload));
+	} catch {
+		// Ignore storage write errors
+	}
+}
+
+const initialUiLayout = loadPersistedUiLayout();
 // Temporary UI animation preview mode (10s 5-step live communication -> "Hello, thanks for reaching out.").
 // Set to false to route directly to the live Nodal AI providers (Gemini, Groq, Mistral, OpenRouter / DACdraft Gateway).
 const DEV_DEMO_AGENT_MODE = false;
@@ -180,11 +236,11 @@ let authState: NodalAuthOverlayState = {
 	modelUsage: []
 };
 let overlayVisible = false;
-let leftRailOpen = true;
+let leftRailOpen = initialUiLayout.leftRailOpen ?? true;
 let overviewPopupOpen = false;
-let rightDrawerOpen = false;
-let currentRightTab: RightTabId = 'launcher';
-let mainScreenView: MainScreenView = 'chat';
+let rightDrawerOpen = initialUiLayout.rightDrawerOpen ?? false;
+let currentRightTab: RightTabId = initialUiLayout.currentRightTab ?? 'launcher';
+let mainScreenView: MainScreenView = initialUiLayout.mainScreenView ?? 'chat';
 let pluginTabMode: 'marketplace' | 'installed' = 'marketplace';
 let gitCommitMessageDraft = '';
 let gitCommitBusy = false;
@@ -224,8 +280,8 @@ let animateLeftClose = false;
 let animateRightClose = false;
 
 let workspaceInfo = { name: 'Nodal Workspace', path: '' };
-let activeProjectId = 'proj_active';
-let activeChatId = 'c_1';
+let activeProjectId = initialUiLayout.activeProjectId || 'proj_active';
+let activeChatId = initialUiLayout.activeChatId || 'c_1';
 let workspaceFileTree: FileTreeNode | null = null;
 let selectedPreviewFile: { path: string; content: string } | null = null;
 const expandedDirs = new Set<string>(['']);
@@ -302,6 +358,19 @@ let amInputDraft = '';
 let ideInputDraft = '';
 let dictateBaseDraft = '';
 let pendingScrollToLatestUserPrompt = false;
+let promptRailManualLockUntil = 0;
+let savedMemoryToast: { id: string; text: string; scope: 'global' | 'project' } | null = null;
+const pendingPermissionByChat: Record<string, OverlayPermissionRequest> = {};
+interface OverlayMemoryItem {
+	id: string;
+	text: string;
+	scope: 'global' | 'project';
+	status: 'tentative' | 'confirmed';
+	seenCount: number;
+}
+let overlayMemoryState: { global: OverlayMemoryItem[]; project: OverlayMemoryItem[] } = { global: [], project: [] };
+let editingMemoryId: string | null = null;
+let editingMemoryDraft = '';
 interface LiveCallTurn {
 	role: 'user' | 'assistant';
 	text: string;
@@ -312,10 +381,10 @@ let liveCallStartedAt = 0;
 let liveCallMicMuted = false;
 let liveCallSpeakerMuted = false;
 let liveCallCollapsed = false;
-let ideSessionsManualToggle: boolean | null = null;
+let ideSessionsManualToggle: boolean | null = initialUiLayout.ideSessionsManualToggle !== undefined ? initialUiLayout.ideSessionsManualToggle : null;
 let idePanelResizeBound = false;
 let chatContextMenu: { x: number; y: number; projectId: string; chatId: string } | null = null;
-let pendingRewind: { chatId: string; msgIndex: number; promptText: string; runIds: string[]; isPushed?: boolean } | null = null;
+let pendingRewind: { chatId: string; msgIndex: number; promptText: string; runIds: string[]; isPushed?: boolean; anchorRect?: { left: number; bottom: number; top: number; right: number } } | null = null;
 let pendingUndoRunId: string | null = null;
 let selectedPluginIdx: number | null = null;
 let newProjectShowNameStep = false;
@@ -988,56 +1057,154 @@ function renderDiffLinesHtml(diffText: string): string {
 	}).join('');
 }
 
-function renderChangesReviewCard(m: ChatMessage): string {
-	if (m.streaming || !m.modifiedFiles || m.modifiedFiles.length === 0) {
+function renderChangesReviewCard(_m: ChatMessage): string {
+	// Pending changes are now shown in the compact Cursor/Windsurf-style bar right above the composer
+	return '';
+}
+
+function renderPermissionRequestCard(chatId: string | undefined): string {
+	if (!chatId) {
 		return '';
 	}
-	const status = m.reviewStatus ?? 'pending';
-	const count = m.modifiedFiles.length;
-	const statusPill = status === 'accepted'
-		? '<span style="font-size:10.5px;padding:2px 8px;border-radius:999px;background:rgba(34,197,94,0.16);color:#4ADE80;border:1px solid rgba(34,197,94,0.35);">Accepted</span>'
-		: status === 'rejected'
-			? '<span style="font-size:10.5px;padding:2px 8px;border-radius:999px;background:rgba(239,68,68,0.14);color:#FCA5A5;border:1px solid rgba(239,68,68,0.35);">Rejected · Reverted</span>'
-			: `<span style="font-size:10.5px;color:#94A3B8;">${count} file${count === 1 ? '' : 's'} changed</span>`;
-
-	const fileBtns = m.modifiedFiles.map(fp =>
-		`<button class="nodal-review-file-btn" data-reviewopen="${escapeHtml(fp)}" title="Open ${escapeHtml(fp)}">${escapeHtml(fp)}</button>`
-	).join('');
-
-	const hasWebPreview = m.modifiedFiles.some(f => /\.(html?|css|jsx|tsx)$/i.test(f));
-
-	const diffPreviewHtml = m.previewOpen ? `
-		<div class="nodal-review-diff-box">
-			${(m.previewDiffs && m.previewDiffs.length > 0)
-				? m.previewDiffs.map(d => `
-					<div>
-						<div style="font-weight:600;color:#E2E8F0;margin-bottom:3px;">${escapeHtml(d.path)} <span style="font-weight:400;color:#64748B;">(${d.existedBefore ? 'modified' : 'created'})</span></div>
-						${renderDiffLinesHtml(d.diff)}
-					</div>
-				`).join('')
-				: '<div style="color:#94A3B8;">Changes saved to workspace. Click any file chip above to inspect in the editor.</div>'
-			}
-		</div>
-	` : '';
-
+	const perm = pendingPermissionByChat[chatId];
+	if (!perm) {
+		return '';
+	}
 	return `
-		<div class="nodal-review-card">
-			<div class="nodal-review-head">
-				<span>Changes Made</span>
-				${statusPill}
+		<div style="width:100%;max-width:720px;background:var(--vscode-editorWidget-background, var(--vscode-menu-background, #181C24));color:var(--vscode-editorWidget-foreground, var(--vscode-foreground, #E2E8F0));border:1px solid var(--vscode-editorWidget-border, rgba(148,163,184,0.32));padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+			<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+				<span style="font-weight:600;">${escapeHtml(perm.title)}</span>
+				<span style="font-size:10.5px;text-transform:uppercase;color:${perm.riskLevel === 'high' ? '#F87171' : '#FBBF24'};font-weight:600;">${escapeHtml(perm.riskLevel)} risk</span>
 			</div>
-			<div class="nodal-review-files">${fileBtns}</div>
-			<div class="nodal-review-actions">
-				${status === 'pending' ? `
-					<button class="nodal-btn-accept" data-reviewact="accept:${escapeHtml(m.id)}">Accept</button>
-					<button class="nodal-btn-reject" data-reviewact="reject:${escapeHtml(m.id)}">Reject</button>
-				` : ''}
-				<button class="nodal-btn-preview" data-reviewact="preview:${escapeHtml(m.id)}">${m.previewOpen ? 'Hide Preview' : 'Preview Changes'}</button>
-				${hasWebPreview ? `<button class="nodal-btn-preview" data-reviewact="canvas:${escapeHtml(m.id)}">Live Preview</button>` : ''}
+			<div style="font-size:11.5px;color:var(--vscode-descriptionForeground, #94A3B8);">${escapeHtml(perm.detail)}</div>
+			<div style="font-family:Consolas,'Courier New',monospace;font-size:12px;padding:6px 8px;background:rgba(0,0,0,0.28);border:1px solid rgba(148,163,184,0.18);word-break:break-all;">${escapeHtml(perm.commandOrPath)}</div>
+			<div style="display:flex;flex-wrap:wrap;gap:6px;">
+				<button style="border:none;border-radius:0;padding:5px 10px;font-size:11.5px;font-weight:600;cursor:pointer;background:var(--vscode-button-background, #22C55E);color:var(--vscode-button-foreground, #06130A);" data-permdecision="${escapeHtml(chatId)}:${escapeHtml(perm.id)}:once">Run Once</button>
+				<button style="border:1px solid var(--vscode-editorWidget-border, rgba(148,163,184,0.35));border-radius:0;padding:5px 10px;font-size:11.5px;cursor:pointer;background:var(--vscode-button-secondaryBackground, transparent);color:var(--vscode-button-secondaryForeground, var(--vscode-foreground, #E2E8F0));" data-permdecision="${escapeHtml(chatId)}:${escapeHtml(perm.id)}:project">Always in Project</button>
+				<button style="border:1px solid var(--vscode-editorWidget-border, rgba(148,163,184,0.35));border-radius:0;padding:5px 10px;font-size:11.5px;cursor:pointer;background:var(--vscode-button-secondaryBackground, transparent);color:var(--vscode-button-secondaryForeground, var(--vscode-foreground, #E2E8F0));" data-permdecision="${escapeHtml(chatId)}:${escapeHtml(perm.id)}:app">Always in App</button>
+				<button style="border:1px solid rgba(239,68,68,0.45);border-radius:0;padding:5px 10px;font-size:11.5px;cursor:pointer;background:rgba(239,68,68,0.1);color:#FCA5A5;" data-permdecision="${escapeHtml(chatId)}:${escapeHtml(perm.id)}:deny">No, Don't Run</button>
 			</div>
-			${diffPreviewHtml}
 		</div>
 	`;
+}
+
+function handlePermissionDecision(chatId: string, permId: string, decision: 'once' | 'project' | 'app' | 'deny'): void {
+	delete pendingPermissionByChat[chatId];
+	void commandServiceRef?.executeCommand('nodal.internal.resolvePermission', permId, decision);
+	if (overlayVisible) { renderOverlay(); }
+	renderIdeAgentPanel();
+}
+
+function renderSavedMemoryToast(actionAttr: 'data-action' | 'data-ideact'): string {
+	if (!savedMemoryToast) {
+		return '';
+	}
+	return `
+		<div style="width:100%;max-width:720px;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border:1px solid rgba(34,197,94,0.28);background:rgba(15,23,42,0.92);font-size:12px;color:#CBD5E1;">
+			<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Saved: <strong style="color:#F8FAFC;font-weight:500;">${escapeHtml(savedMemoryToast.text)}</strong></span>
+			<span style="display:inline-flex;align-items:center;gap:8px;flex-shrink:0;">
+				<button style="display:inline-flex;align-items:center;gap:4px;border:1px solid rgba(74,222,128,0.35);background:rgba(34,197,94,0.1);color:#4ADE80;font-size:11.5px;cursor:pointer;padding:2px 8px;" ${actionAttr}="undoSavedMemory" title="Undo saved preference"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg><span>Undo</span></button>
+				<button style="border:none;background:transparent;color:#94A3B8;font-size:14px;cursor:pointer;padding:0 2px;" ${actionAttr}="dismissSavedMemory" title="Dismiss">&times;</button>
+			</span>
+		</div>
+	`;
+}
+
+async function loadOverlayMemory(): Promise<void> {
+	if (!commandServiceRef) {
+		return;
+	}
+	try {
+		const activePath = getActiveProject()?.path || workspaceInfo.path || '';
+		const res = await commandServiceRef.executeCommand<{ global: OverlayMemoryItem[]; project: OverlayMemoryItem[] }>('nodal.internal.getMemory', activePath);
+		if (res) {
+			overlayMemoryState = {
+				global: Array.isArray(res.global) ? res.global : [],
+				project: Array.isArray(res.project) ? res.project : []
+			};
+			if (overlayVisible) {
+				renderOverlay();
+			}
+		}
+	} catch {
+		// Ignore
+	}
+}
+
+function renderPendingChangesDock(chat: ChatItem | undefined): string {
+	const pendingMsgs = (chat?.messages ?? []).filter(
+		m => m.role === 'assistant' && !m.streaming && m.reviewStatus === 'pending' && m.modifiedFiles && m.modifiedFiles.length > 0
+	);
+	if (pendingMsgs.length === 0) {
+		return '';
+	}
+	const files: string[] = [];
+	for (const m of pendingMsgs) {
+		for (const f of m.modifiedFiles ?? []) {
+			if (!files.includes(f)) {
+				files.push(f);
+			}
+		}
+	}
+	const fileLinks = files.map(fp =>
+		`<button class="nodal-pending-file" data-reviewopen="${escapeHtml(fp)}" title="Open ${escapeHtml(fp)}">${escapeHtml(fp)}</button>`
+	).join('');
+
+	return `
+		<div class="nodal-pending-bar">
+			<div class="nodal-pending-files-wrap">
+				<span class="nodal-pending-count">${files.length} file${files.length === 1 ? '' : 's'} changed</span>
+				<div class="nodal-pending-files">${fileLinks}</div>
+			</div>
+			<div class="nodal-pending-actions">
+				<button class="nodal-pending-btn undo" data-pendingact="undo">Undo</button>
+				<button class="nodal-pending-btn accept" data-pendingact="accept">Accept</button>
+			</div>
+		</div>
+	`;
+}
+
+async function handlePendingChangesAction(action: 'accept' | 'undo'): Promise<void> {
+	const chat = getActiveChat();
+	if (!chat?.messages) {
+		return;
+	}
+	const pendingMsgs = chat.messages.filter(
+		m => m.role === 'assistant' && !m.streaming && m.reviewStatus === 'pending' && m.modifiedFiles && m.modifiedFiles.length > 0
+	);
+	if (pendingMsgs.length === 0) {
+		return;
+	}
+
+	if (action === 'undo') {
+		const runIds = pendingMsgs.map(m => m.runId).filter((id): id is string => Boolean(id));
+		const activePath = getActiveProject()?.path || workspaceInfo.path || '';
+		if (commandServiceRef) {
+			if (runIds.length > 0) {
+				try {
+					await commandServiceRef.executeCommand('nodal.internal.rewindRuns', runIds, activePath);
+				} catch {
+					await commandServiceRef.executeCommand('nodal.undoLastRun');
+				}
+			} else {
+				await commandServiceRef.executeCommand('nodal.undoLastRun');
+			}
+		}
+		for (const m of pendingMsgs) {
+			m.reviewStatus = 'rejected';
+			m.previewOpen = false;
+		}
+		void loadWorkspaceData(false);
+	} else {
+		for (const m of pendingMsgs) {
+			m.reviewStatus = 'accepted';
+			m.previewOpen = false;
+		}
+	}
+
+	saveProjects();
+	if (overlayVisible) { renderOverlay(); }
+	renderIdeAgentPanel();
 }
 
 async function handleReviewCardAction(action: string, msgId: string): Promise<void> {
@@ -1098,14 +1265,44 @@ function attachPromptRailScrollSync(
 	container: HTMLElement,
 	threadEl: HTMLElement | null,
 	anchorAttr: string,
-	dotAttr: string
+	dotAttr: string,
+	scrollBtnId?: string
 ): void {
 	if (!threadEl) {
 		return;
 	}
+	const scrollBtn = scrollBtnId ? container.querySelector<HTMLElement>(`#${scrollBtnId}`) : null;
+	if (scrollBtn) {
+		scrollBtn.onclick = (e) => {
+			e.stopPropagation();
+			const spacer = threadEl.querySelector<HTMLElement>('.nodal-thread-spacer');
+			const spacerH = spacer ? spacer.offsetHeight : 0;
+			const targetTop = Math.max(0, threadEl.scrollHeight - spacerH - threadEl.clientHeight);
+			threadEl.scrollTo({ top: targetTop, behavior: 'smooth' });
+		};
+	}
+
 	let rafPending = false;
-	const syncActiveDot = () => {
+	const syncUi = () => {
 		rafPending = false;
+
+		// 1. Toggle round scroll-to-bottom button when scrolled up away from bottom
+		if (scrollBtn) {
+			const spacer = threadEl.querySelector<HTMLElement>('.nodal-thread-spacer');
+			const spacerH = spacer ? spacer.offsetHeight : 0;
+			const contentBottom = Math.max(0, threadEl.scrollHeight - spacerH);
+			const distanceFromContentBottom = contentBottom - (threadEl.scrollTop + threadEl.clientHeight);
+			if (distanceFromContentBottom > 80) {
+				scrollBtn.classList.add('visible');
+			} else {
+				scrollBtn.classList.remove('visible');
+			}
+		}
+
+		// 2. Auto-update active prompt note/dot while scrolling (unless locked briefly by a manual click)
+		if (Date.now() < promptRailManualLockUntil) {
+			return;
+		}
 		const anchors = Array.from(threadEl.querySelectorAll<HTMLElement>(`[${anchorAttr}]`));
 		if (anchors.length === 0) {
 			return;
@@ -1133,12 +1330,15 @@ function attachPromptRailScrollSync(
 			}
 		});
 	};
+
 	threadEl.onscroll = () => {
 		if (!rafPending) {
 			rafPending = true;
-			globalThis.requestAnimationFrame(syncActiveDot);
+			globalThis.requestAnimationFrame(syncUi);
 		}
 	};
+	// Initial sync right after render
+	globalThis.requestAnimationFrame(syncUi);
 }
 
 function getPlanUpgradeInfo(rawPlan?: string): { currentName: string; nextName: string | null; nextSlug: string | null; subtitle: string } {
@@ -1773,10 +1973,10 @@ function ensureStyles(): void {
 	outline: none !important;
 	box-shadow: none !important;
 	color: var(--vscode-input-foreground, var(--vscode-foreground, #F8FAFC));
-	font-size: 12.5px;
-	line-height: 20px;
-	min-height: 20px;
-	max-height: 120px;
+	font-size: 14.5px;
+	line-height: 23px;
+	min-height: 23px;
+	max-height: 138px;
 	padding: 0;
 	margin: 0;
 	resize: none;
@@ -1841,17 +2041,17 @@ function ensureStyles(): void {
 	background: var(--vscode-input-background, #131D19);
 	border: 1px solid rgba(34,197,94,0.22);
 	border-radius: 13px 13px 4px 13px;
-	padding: 8px 12px;
-	font-size: 12.5px;
-	line-height: 1.5;
+	padding: 10px 14px;
+	font-size: 14.5px;
+	line-height: 1.58;
 	color: var(--vscode-input-foreground, var(--vscode-foreground, #F8FAFC));
 	white-space: pre-wrap;
 	word-break: break-word;
 	box-shadow: 0 2px 8px rgba(0,0,0,0.16);
 }
 .nodal-ide-ai-body {
-	font-size: 12.5px;
-	line-height: 1.6;
+	font-size: 14.5px;
+	line-height: 1.68;
 	color: var(--vscode-foreground, #E2E8F0);
 	word-break: break-word;
 	padding: 2px 2px 2px 10px;
@@ -1882,52 +2082,52 @@ function ensureStyles(): void {
 	line-height: 1.4;
 }
 .nodal-md-h {
-	margin: 6px 0 1px 0;
-	font-size: 12.5px;
+	margin: 9px 0 2px 0;
+	font-size: 15.5px;
 	font-weight: 600;
 	color: #F8FAFC;
 	letter-spacing: 0.01em;
 }
 .nodal-md-p {
 	margin: 0;
-	line-height: 1.6;
+	line-height: 1.68;
 }
 .nodal-md-list {
-	margin: 2px 0 4px 0;
-	padding-left: 18px;
+	margin: 3px 0 5px 0;
+	padding-left: 20px;
 	display: flex;
 	flex-direction: column;
-	gap: 4px;
+	gap: 5px;
 }
 .nodal-md-list li {
-	line-height: 1.55;
+	line-height: 1.62;
 }
 .nodal-md-code {
 	font-family: Consolas, "Courier New", monospace;
-	font-size: 11.5px;
-	padding: 1px 5px;
+	font-size: 13.5px;
+	padding: 1px 6px;
 	border-radius: 5px;
 	background: rgba(148,163,184,0.14);
 	color: #A7F3D0;
 }
 .nodal-md-pre {
-	margin: 4px 0;
-	padding: 9px 11px;
+	margin: 5px 0;
+	padding: 11px 13px;
 	border-radius: 8px;
 	background: rgba(6,10,16,0.85);
 	border: 1px solid rgba(255,255,255,0.08);
 	overflow-x: auto;
 	font-family: Consolas, "Courier New", monospace;
-	font-size: 11.5px;
-	line-height: 1.5;
+	font-size: 13.5px;
+	line-height: 1.58;
 	color: #E2E8F0;
 }
 .nodal-md-quote {
-	padding: 5px 10px;
+	padding: 7px 12px;
 	border-left: 2px solid rgba(148,163,184,0.35);
 	background: rgba(255,255,255,0.03);
 	border-radius: 0 6px 6px 0;
-	font-size: 12px;
+	font-size: 14px;
 	color: #CBD5E1;
 }
 .nodal-md-hr {
@@ -2105,7 +2305,7 @@ function ensureStyles(): void {
 .nodal-md-table {
 	width: 100%;
 	border-collapse: collapse;
-	font-size: 12px;
+	font-size: 14px;
 	text-align: left;
 }
 .nodal-md-table th {
@@ -2221,6 +2421,118 @@ function ensureStyles(): void {
 	background: rgba(239,68,68,0.2);
 	border-color: rgba(239,68,68,0.5);
 	color: #FCA5A5;
+}
+.nodal-scroll-bottom-btn {
+	position: absolute;
+	right: 16px;
+	bottom: 14px;
+	width: 32px;
+	height: 32px;
+	border-radius: 50%;
+	border: 1px solid rgba(255,255,255,0.16);
+	background: rgba(15,23,42,0.92);
+	color: #E2E8F0;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	cursor: pointer;
+	z-index: 45;
+	box-shadow: 0 6px 18px rgba(0,0,0,0.45);
+	opacity: 0;
+	pointer-events: none;
+	transform: translateY(6px) scale(0.92);
+	transition: opacity 160ms ease, transform 160ms ease, border-color 140ms ease, background 140ms ease;
+}
+.nodal-scroll-bottom-btn.visible {
+	opacity: 1;
+	pointer-events: auto;
+	transform: translateY(0) scale(1);
+}
+.nodal-scroll-bottom-btn:hover {
+	border-color: rgba(34,197,94,0.6);
+	background: rgba(20,30,48,0.98);
+	color: #4ADE80;
+}
+.nodal-pending-bar {
+	width: 100%;
+	max-width: 720px;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+	padding: 6px 10px;
+	border: 1px solid rgba(255,255,255,0.1);
+	background: rgba(15,20,28,0.92);
+	font-size: 11.5px;
+}
+.nodal-pending-files-wrap {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+	flex: 1;
+	overflow: hidden;
+}
+.nodal-pending-count {
+	color: #94A3B8;
+	font-size: 11px;
+	white-space: nowrap;
+	flex-shrink: 0;
+}
+.nodal-pending-files {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	overflow-x: auto;
+	scrollbar-width: none;
+}
+.nodal-pending-file {
+	border: none;
+	border-radius: 0;
+	background: transparent;
+	color: #CBD5E1;
+	font-family: Consolas, "Courier New", monospace;
+	font-size: 11px;
+	padding: 1px 4px;
+	cursor: pointer;
+	white-space: nowrap;
+}
+.nodal-pending-file:hover {
+	color: #4ADE80;
+	text-decoration: underline;
+}
+.nodal-pending-actions {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex-shrink: 0;
+}
+.nodal-pending-btn {
+	border-radius: 0;
+	padding: 4px 12px;
+	font-size: 11px;
+	font-weight: 600;
+	letter-spacing: 0.01em;
+	cursor: pointer;
+	transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.nodal-pending-btn.undo {
+	background: transparent;
+	border: 1px solid rgba(255,255,255,0.18);
+	color: #CBD5E1;
+}
+.nodal-pending-btn.undo:hover {
+	background: rgba(255,255,255,0.08);
+	color: #F8FAFC;
+}
+.nodal-pending-btn.accept {
+	background: #22C55E;
+	border: 1px solid #22C55E;
+	color: #06130A;
+}
+.nodal-pending-btn.accept:hover {
+	background: #16A34A;
+	border-color: #16A34A;
 }
 
 .nodal-starter-grid {
@@ -3072,24 +3384,29 @@ function renderRewindConfirmModal(): string {
 		`;
 	}
 	const isPushed = Boolean(pendingRewind?.isPushed);
+	const popW = 248;
+	const winW = globalThis.innerWidth || 1280;
+	const winH = globalThis.innerHeight || 720;
+	const rect = pendingRewind?.anchorRect;
+	const leftPx = rect
+		? Math.max(10, Math.min(rect.right - popW, winW - popW - 10))
+		: Math.max(10, Math.round((winW - popW) / 2));
+	const topPx = rect
+		? Math.max(10, Math.min(rect.bottom + 6, winH - 135))
+		: Math.max(10, Math.round((winH - 135) / 2));
+
 	return `
-		<div class="nodal-modal-bg" style="background:transparent;backdrop-filter:none;" data-action="cancelRewindModal">
-			<div class="nodal-modal" style="max-width:440px;height:auto;background:#0C1118;border:1px solid rgba(245,158,11,0.45);box-shadow:0 24px 70px rgba(0,0,0,0.85);" data-stopprop="1">
-				<div style="padding:12px 16px;border-bottom:1px solid rgba(255,255,255,0.08);display:flex;align-items:center;justify-content:space-between;">
-					<span style="font-weight:600;font-size:13px;color:#FCD34D;">${isPushed ? 'Changes Already Pushed to GitHub' : 'Confirm Reverse'}</span>
-					<button class="nodal-icon-btn" title="Close" data-action="cancelRewindModal">${ICONS.close}</button>
+		<div style="position:fixed;inset:0;z-index:2147483646;background:transparent;" data-action="cancelRewindModal">
+			<div style="position:fixed;left:${leftPx}px;top:${topPx}px;width:${popW}px;z-index:2147483647;background:var(--vscode-editorWidget-background, var(--vscode-menu-background, #1E1E1E));color:var(--vscode-editorWidget-foreground, var(--vscode-foreground, #CCCCCC));border:1px solid var(--vscode-editorWidget-border, var(--vscode-menu-border, rgba(128,128,128,0.35)));border-radius:6px;padding:10px 12px;box-shadow:0 8px 24px rgba(0,0,0,0.32);display:flex;flex-direction:column;gap:9px;" data-stopprop="1">
+				<div style="font-size:12px;line-height:1.45;color:var(--vscode-editorWidget-foreground, var(--vscode-foreground, #CCCCCC));">
+					${isPushed
+						? 'Already pushed to GitHub. Undo locally and restore prompt?'
+						: 'Undo changes from this prompt and restore text to input?'
+					}
 				</div>
-				<div style="padding:16px;display:flex;flex-direction:column;gap:14px;">
-					<div style="font-size:12.5px;color:#CBD5E1;line-height:1.5;">
-						${isPushed
-							? 'Recent commits in this project are already pushed to GitHub. Reversing will remove these changes <strong>locally in Nodal IDE only</strong> — your GitHub repository will stay untouched until you decide to push.'
-							: 'Are you sure you want to reverse the chat back to this prompt and undo all local file changes made after it?'
-						}
-					</div>
-					<div style="display:flex;justify-content:flex-end;gap:8px;">
-						<button class="nodal-pill" data-action="cancelRewindModal">Cancel</button>
-						<button class="nodal-btn-green" style="padding:6px 14px;font-size:12px;background:#F59E0B;color:#0A0E14;" data-action="confirmRewindLocal">${isPushed ? 'Reverse Locally in IDE' : 'Yes, Reverse'}</button>
-					</div>
+				<div style="display:flex;justify-content:flex-end;gap:6px;">
+					<button style="border:1px solid var(--vscode-editorWidget-border, rgba(128,128,128,0.35));border-radius:0;padding:4px 10px;font-size:11px;cursor:pointer;background:var(--vscode-button-secondaryBackground, transparent);color:var(--vscode-button-secondaryForeground, var(--vscode-foreground, #CCCCCC));" data-action="cancelRewindModal">Cancel</button>
+					<button style="border:none;border-radius:0;padding:4px 10px;font-size:11px;font-weight:600;cursor:pointer;background:var(--vscode-button-background, #22C55E);color:var(--vscode-button-foreground, #FFFFFF);" data-action="confirmRewindLocal">Undo</button>
 				</div>
 			</div>
 		</div>
@@ -3227,6 +3544,7 @@ function renderSettingsModal(): string {
 					<div style="width:190px;border-right:1px solid rgba(255,255,255,0.07);padding:12px 10px;display:flex;flex-direction:column;gap:4px;">
 						<button class="nodal-nav-btn ${settingsTab === 'themes' ? 'primary' : ''}" data-stab="themes">Themes &amp; Layout</button>
 						<button class="nodal-nav-btn ${settingsTab === 'models' ? 'primary' : ''}" data-stab="models">Models (${MODELS.length})</button>
+						<button class="nodal-nav-btn ${settingsTab === 'memory' ? 'primary' : ''}" data-stab="memory">Memory</button>
 						<button class="nodal-nav-btn ${settingsTab === 'permissions' ? 'primary' : ''}" data-stab="permissions">Permissions</button>
 						<button class="nodal-nav-btn ${settingsTab === 'rulebook' ? 'primary' : ''}" data-stab="rulebook">Rulebook (AGENTS.md)</button>
 						<button class="nodal-nav-btn ${settingsTab === 'account' ? 'primary' : ''}" data-stab="account">Account &amp; Credits</button>
@@ -3266,6 +3584,50 @@ function renderSettingsModal(): string {
 								${planInfo.nextSlug ? `<button class="nodal-upgrade-link" data-upgrade="${planInfo.nextSlug}">Upgrade to ${escapeHtml(planInfo.nextName || '')}</button>` : '<span style="font-size:11px;color:#4ADE80;">Active</span>'}
 							</div>
 						`;
+						})() : settingsTab === 'memory' ? (() => {
+							const renderList = (items: OverlayMemoryItem[], scope: 'global' | 'project') => items.length === 0
+								? '<div style="font-size:11.5px;color:#64748B;padding:6px 0;">No items saved yet.</div>'
+								: items.map(item => {
+									const isEditing = editingMemoryId === item.id;
+									return `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 9px;border-radius:7px;border:1px solid rgba(255,255,255,0.08);background:rgba(255,255,255,0.02);">
+										<div style="flex:1;min-width:0;">
+											${isEditing
+												? `<input id="nodalMemEditInput" type="text" value="${escapeHtml(editingMemoryDraft)}" style="width:100%;background:#090D12;border:1px solid rgba(34,197,94,0.45);color:#F8FAFC;font-size:12px;padding:4px 7px;outline:none;" />`
+												: `<div style="font-size:12px;color:#E2E8F0;word-break:break-word;">${escapeHtml(item.text)}</div>`
+											}
+											<div style="font-size:10px;color:#64748B;margin-top:2px;">${escapeHtml(item.status)} · seen ${item.seenCount}x</div>
+										</div>
+										<div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
+											${isEditing
+												? `<button class="nodal-pill" style="padding:2px 8px;font-size:11px;border-color:#22C55E;color:#4ADE80;" data-memact="save:${scope}:${escapeHtml(item.id)}">Save</button><button class="nodal-pill" style="padding:2px 8px;font-size:11px;" data-memact="cancel:${scope}:${escapeHtml(item.id)}">Cancel</button>`
+												: `<button class="nodal-pill" style="padding:2px 8px;font-size:11px;" data-memact="edit:${scope}:${escapeHtml(item.id)}">Edit</button><button class="nodal-pill" style="padding:2px 8px;font-size:11px;border-color:rgba(239,68,68,0.4);color:#FCA5A5;" data-memact="del:${scope}:${escapeHtml(item.id)}">Delete</button>`
+											}
+										</div>
+									</div>`;
+								}).join('');
+							return `
+								<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+									<div>
+										<div style="font-weight:600;font-size:13px;color:#F8FAFC;">User Memory</div>
+										<div style="font-size:11px;color:#94A3B8;">Stored locally only (preferences.json &amp; .nodal/memory.json).</div>
+									</div>
+									<button class="nodal-pill" style="padding:3px 9px;font-size:11px;border-color:rgba(239,68,68,0.45);color:#FCA5A5;" data-memact="clear:all:">Clear All</button>
+								</div>
+								<div style="display:flex;flex-direction:column;gap:6px;">
+									<div style="display:flex;align-items:center;justify-content:space-between;">
+										<span style="font-size:11px;font-weight:600;color:#CBD5E1;">Global Preferences (${overlayMemoryState.global.length})</span>
+										<button class="nodal-pill" style="padding:2px 8px;font-size:10.5px;" data-memact="clear:global:">Clear Global</button>
+									</div>
+									${renderList(overlayMemoryState.global, 'global')}
+								</div>
+								<div style="display:flex;flex-direction:column;gap:6px;margin-top:6px;">
+									<div style="display:flex;align-items:center;justify-content:space-between;">
+										<span style="font-size:11px;font-weight:600;color:#CBD5E1;">Project Memory (${overlayMemoryState.project.length})</span>
+										<button class="nodal-pill" style="padding:2px 8px;font-size:10.5px;" data-memact="clear:project:">Clear Project</button>
+									</div>
+									${renderList(overlayMemoryState.project, 'project')}
+								</div>
+							`;
 						})() : settingsTab === 'rulebook' ? `
 							<div style="display:flex;flex-direction:column;gap:10px;height:100%;">
 								<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
@@ -3556,10 +3918,13 @@ function renderOverlay(): void {
 						</div>
 					` : ''}
 					${hasMsgs ? `
+						<button id="nodalAmScrollBottom" class="nodal-scroll-bottom-btn" style="right:22px;bottom:112px;" title="Scroll to bottom" aria-label="Scroll to bottom">
+							<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg>
+						</button>
 						<div id="nodalChatThread" style="width:100%;max-width:720px;flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:14px;padding-right:4px;">
 							${msgs.map((m, idx) => m.role === 'user' ? `
 								<div class="nodal-msg-group" data-promptanchor="${idx}" style="align-self:flex-end;max-width:86%;display:flex;flex-direction:column;align-items:flex-end;gap:4px;">
-									<div style="background:#131B26;border:1px solid rgba(255,255,255,0.09);border-radius:12px;padding:10px 14px;font-size:13px;line-height:1.5;color:#F8FAFC;white-space:pre-wrap;">${escapeHtml(m.text)}</div>
+									<div style="background:#131B26;border:1px solid rgba(255,255,255,0.09);border-radius:12px;padding:11px 15px;font-size:15px;line-height:1.58;color:#F8FAFC;white-space:pre-wrap;">${escapeHtml(m.text)}</div>
 									<div class="nodal-msg-meta" style="display:flex;align-items:center;gap:6px;">
 										<span style="font-size:10px;color:#64748B;">${escapeHtml(m.time || '')}</span>
 										<button class="nodal-icon-btn" style="width:24px;height:24px;color:${copiedMsgId === m.id ? '#4ADE80' : '#94A3B8'};border:1px solid rgba(255,255,255,0.08);background:rgba(255,255,255,0.03);" data-copymsg="${escapeHtml(m.id)}" title="${copiedMsgId === m.id ? 'Copied!' : 'Copy'}">
@@ -3568,7 +3933,7 @@ function renderOverlay(): void {
 												: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>'
 											}
 										</button>
-										<button class="nodal-icon-btn" style="width:24px;height:24px;color:#FCD34D;border:1px solid rgba(245,158,11,0.28);background:rgba(245,158,11,0.08);" data-rewindmsg="${idx}" title="Reverse back to this prompt">
+										<button class="nodal-icon-btn" style="width:24px;height:24px;color:#FCD34D;border:1px solid rgba(245,158,11,0.28);background:rgba(245,158,11,0.08);" data-rewindmsg="${idx}" title="Undo to this prompt (reverts changes &amp; restores text)">
 											<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>
 										</button>
 									</div>
@@ -3576,7 +3941,7 @@ function renderOverlay(): void {
 							` : `
 								<div class="nodal-msg-group" style="align-self:flex-start;width:100%;display:flex;flex-direction:column;gap:8px;">
 									${renderWorkingDetails(m, false)}
-									<div style="font-size:13px;line-height:1.6;color:${m.error ? '#FCA5A5' : '#E2E8F0'};background:${m.error ? 'rgba(239,68,68,0.08)' : 'transparent'};border:${m.error ? '1px solid rgba(239,68,68,0.28)' : 'none'};border-radius:10px;padding:${m.error ? '10px 12px' : '2px 0'};">${m.text
+									<div id="nodal-am-body-${escapeHtml(m.id)}" style="font-size:15px;line-height:1.68;color:${m.error ? '#FCA5A5' : '#E2E8F0'};background:${m.error ? 'rgba(239,68,68,0.08)' : 'transparent'};border:${m.error ? '1px solid rgba(239,68,68,0.28)' : 'none'};border-radius:10px;padding:${m.error ? '10px 12px' : '2px 0'};">${m.text
 										? `${m.error ? `<div style="white-space:pre-wrap;">${escapeHtml(m.text)}</div>` : renderAssistantMarkdown(m.text)}${m.streaming ? '<span class="nodal-spinner" style="width:11px;height:11px;margin-left:6px;vertical-align:middle;"></span>' : ''}`
 										: (m.streaming ? '<div style="display:inline-flex;align-items:center;gap:10px;"><span class="nodal-spinner" style="width:16px;height:16px;"></span><span class="nodal-loader-dots"><span></span><span></span><span></span></span></div>' : '')
 									}</div>
@@ -3604,6 +3969,7 @@ function renderOverlay(): void {
 									${renderChangesReviewCard(m)}
 								</div>
 							`).join('')}
+							<div class="nodal-thread-spacer" style="min-height:62vh;flex-shrink:0;pointer-events:none;"></div>
 						</div>
 					` : `
 					<div style="text-align:center;display:flex;flex-direction:column;align-items:center;gap:12px;">
@@ -3616,6 +3982,9 @@ function renderOverlay(): void {
 					</div>
 					`}
 
+					${renderPermissionRequestCard(activeChat?.id)}
+					${renderSavedMemoryToast('data-action')}
+					${renderPendingChangesDock(activeChat)}
 					<div class="nodal-composer">
 						${modelMenuOpen ? (() => {
 							const planInfo = getPlanUpgradeInfo(authState.plan);
@@ -3710,7 +4079,7 @@ function renderOverlay(): void {
 							</div>
 						` : ''}
 						${renderVoiceBannerHtml('data-action')}
-						<textarea id="nodalAmInput" rows="1" placeholder="Ask anything, @ to mention, / for actions"></textarea>
+						<textarea id="nodalAmInput" rows="1" placeholder="Ask anything, @ to mention, / for actions" style="font-size:15px;line-height:1.58;"></textarea>
 						<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0;width:100%;">
 							<div style="display:flex;align-items:center;gap:5px;min-width:0;flex:1;">
 								<button class="nodal-icon-btn ${attachMenuOpen ? 'active' : ''}" style="flex-shrink:0;" title="Attach project file context" data-action="toggleAttachMenu">${ICONS.plus}</button>
@@ -3808,6 +4177,7 @@ function renderOverlay(): void {
 
 	bindOverlayEvents(root);
 	bindResizers(root);
+	savePersistedUiLayout();
 
 	// Restore composer draft, focus, and caret so live streaming never interrupts typing
 	const nextAmInput = root.querySelector<HTMLTextAreaElement>('#nodalAmInput');
@@ -3832,7 +4202,11 @@ function renderOverlay(): void {
 			const anchors = nextAmThread.querySelectorAll<HTMLElement>('[data-promptanchor]');
 			const lastAnchor = anchors[anchors.length - 1];
 			if (lastAnchor) {
-				lastAnchor.scrollIntoView({ block: 'start' });
+				const threadRect = nextAmThread.getBoundingClientRect();
+				const anchorRect = lastAnchor.getBoundingClientRect();
+				const desiredTopOffset = Math.min(200, Math.round(nextAmThread.clientHeight * 0.22));
+				const targetTop = nextAmThread.scrollTop + (anchorRect.top - threadRect.top) - desiredTopOffset;
+				nextAmThread.scrollTop = Math.max(0, targetTop);
 			} else {
 				nextAmThread.scrollTop = nextAmThread.scrollHeight;
 			}
@@ -3843,7 +4217,7 @@ function renderOverlay(): void {
 		} else if (amWasNearBottom) {
 			nextAmThread.scrollTop = nextAmThread.scrollHeight;
 		}
-		attachPromptRailScrollSync(root, nextAmThread, 'data-promptanchor', 'data-jumpprompt');
+		attachPromptRailScrollSync(root, nextAmThread, 'data-promptanchor', 'data-jumpprompt', 'nodalAmScrollBottom');
 	}
 }
 
@@ -5109,12 +5483,16 @@ export function handleNodalAgentEvent(ev: NodalAgentOverlayEvent): void {
 		return;
 	}
 	if (ev.type === 'status') {
+		const hadExisting = Boolean(chatRunStates[ev.chatId] && chatRunStates[ev.chatId].status !== 'idle');
 		const cur = chatRunStates[ev.chatId] ?? { status: 'thinking', messageId: ev.messageId, editedFiles: [] };
 		cur.status = ev.status || 'thinking';
 		if (ev.text) {
 			cur.statusText = ev.text;
 		}
 		chatRunStates[ev.chatId] = cur;
+		if (hadExisting) {
+			return;
+		}
 	} else if (ev.type === 'file_edited' && ev.path) {
 		const cur = chatRunStates[ev.chatId] ?? { status: 'thinking', messageId: ev.messageId, editedFiles: [] };
 		if (!cur.editedFiles.includes(ev.path)) {
@@ -5126,15 +5504,44 @@ export function handleNodalAgentEvent(ev: NodalAgentOverlayEvent): void {
 		msg.planSteps = ev.steps;
 	} else if (ev.type === 'delta' && ev.text) {
 		msg.text += ev.text;
+		// Fast in-place DOM update so scrolling & typing are NEVER interrupted during streaming
+		const doc = globalThis.document;
+		let patchedAny = false;
+		const amBody = doc?.getElementById(`nodal-am-body-${msg.id}`);
+		if (amBody) {
+			setSafeHtml(amBody, `${renderAssistantMarkdown(msg.text)}${msg.streaming ? '<span class="nodal-spinner" style="width:11px;height:11px;margin-left:6px;vertical-align:middle;"></span>' : ''}`);
+			patchedAny = true;
+		}
+		const ideBody = doc?.getElementById(`nodal-ide-body-${msg.id}`);
+		if (ideBody) {
+			setSafeHtml(ideBody, renderAssistantMarkdown(msg.text));
+			patchedAny = true;
+		}
+		if (patchedAny) {
+			return;
+		}
 	} else if (ev.type === 'narration' && ev.text) {
 		msg.narration = msg.narration ?? [];
 		msg.narration.push(ev.text);
 	} else if (ev.type === 'button' && ev.title && ev.command) {
 		msg.actions = msg.actions ?? [];
 		msg.actions.push({ title: ev.title, command: ev.command, args: ev.args });
+	} else if (ev.type === 'permission_request' && ev.permission) {
+		pendingPermissionByChat[ev.chatId] = ev.permission;
+	} else if (ev.type === 'memory_saved' && Array.isArray(ev.items) && ev.items.length > 0) {
+		savedMemoryToast = ev.items[0];
 	} else if (ev.type === 'done') {
+		delete pendingPermissionByChat[ev.chatId];
 		msg.streaming = false;
 		msg.runId = ev.runId;
+		if (ev.interrupted) {
+			msg.error = false;
+			if (!msg.text.trim()) {
+				msg.text = ev.text || 'Cancelled by user.';
+			} else if (ev.text && !msg.text.includes(ev.text)) {
+				msg.text += `\n\n_${ev.text}_`;
+			}
+		}
 		// Auto-collapse Task Plan into a sleek dropdown once the agent finishes replying
 		if (msg.planSteps && msg.planSteps.length > 0) {
 			msg.planCollapsed = true;
@@ -5190,14 +5597,31 @@ async function executeChatRewind(req: { chatId: string; msgIndex: number; prompt
 		saveProjects();
 	}
 	pendingRewind = null;
-	renderOverlay();
-	// Restore the reversed prompt into the composer so the user can edit or discard it
-	const input = globalThis.document?.getElementById('nodalAmInput') as HTMLTextAreaElement | null;
-	if (input) {
-		input.value = req.promptText;
-		input.style.height = 'auto';
-		input.style.height = `${Math.min(input.scrollHeight, 84)}px`;
-		input.focus();
+
+	// Restore the rewound prompt text into BOTH drafts so re-renders never clear it
+	amInputDraft = req.promptText;
+	ideInputDraft = req.promptText;
+
+	if (overlayVisible) {
+		renderOverlay();
+	}
+	renderIdeAgentPanel();
+
+	// Focus the active composer with cursor at the end of the restored prompt
+	const targetInput = (
+		overlayVisible
+			? globalThis.document?.getElementById('nodalAmInput')
+			: globalThis.document?.getElementById('nodalIdeInput')
+	) as HTMLTextAreaElement | null;
+	if (targetInput) {
+		targetInput.value = req.promptText;
+		resizeComposerInput(targetInput);
+		targetInput.focus();
+		try {
+			targetInput.setSelectionRange(req.promptText.length, req.promptText.length);
+		} catch {
+			// Ignore selection errors
+		}
 	}
 	void refreshReviewDiffs();
 	void loadWorkspaceData(false);
@@ -5299,6 +5723,27 @@ function bindOverlayEvents(root: HTMLElement): void {
 		autoGrow();
 	}
 
+	root.querySelectorAll<HTMLElement>('[data-permdecision]').forEach(el => {
+		el.onclick = (e) => {
+			e.stopPropagation();
+			const raw = el.getAttribute('data-permdecision') || '';
+			const [cid, pid, dec] = raw.split(':');
+			if (cid && pid && (dec === 'once' || dec === 'project' || dec === 'app' || dec === 'deny')) {
+				handlePermissionDecision(cid, pid, dec);
+			}
+		};
+	});
+
+	root.querySelectorAll<HTMLElement>('[data-pendingact]').forEach(el => {
+		el.onclick = (e) => {
+			e.stopPropagation();
+			const act = el.getAttribute('data-pendingact');
+			if (act === 'accept' || act === 'undo') {
+				void handlePendingChangesAction(act);
+			}
+		};
+	});
+
 	root.querySelectorAll<HTMLElement>('[data-reviewact]').forEach(el => {
 		el.onclick = (e) => {
 			e.stopPropagation();
@@ -5373,9 +5818,13 @@ function bindOverlayEvents(root: HTMLElement): void {
 		el.onclick = (e) => {
 			e.stopPropagation();
 			const [msgIdxStr, dotIdxStr] = (el.getAttribute('data-jumpprompt') || '').split(':');
-			activePromptDotIdx = Number(dotIdxStr || '0');
-			renderOverlay();
-			const anchor = globalThis.document?.querySelector<HTMLElement>(`[data-promptanchor="${msgIdxStr}"]`);
+			const targetDotIdx = Number(dotIdxStr || '0');
+			activePromptDotIdx = targetDotIdx;
+			promptRailManualLockUntil = Date.now() + 700;
+			root.querySelectorAll<HTMLElement>('[data-jumpprompt]').forEach((dot, idx) => {
+				dot.classList.toggle('active', idx === targetDotIdx);
+			});
+			const anchor = root.querySelector<HTMLElement>(`[data-promptanchor="${msgIdxStr}"]`);
 			anchor?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 		};
 	});
@@ -5427,11 +5876,16 @@ function bindOverlayEvents(root: HTMLElement): void {
 				.slice(idx)
 				.map(m => m.runId)
 				.filter((r): r is string => Boolean(r));
+			const rect = el.getBoundingClientRect();
 			const req = { chatId: chat.id, msgIndex: idx, promptText, runIds };
 			const activePath = getActiveProject()?.path || workspaceInfo.path || '';
 			const gitInfo = await commandServiceRef?.executeCommand<{ isPushed?: boolean }>('nodal.internal.checkGitPushed', activePath);
 			// Always confirm before reversing/undoing
-			pendingRewind = { ...req, isPushed: Boolean(gitInfo?.isPushed) };
+			pendingRewind = {
+				...req,
+				isPushed: Boolean(gitInfo?.isPushed),
+				anchorRect: { left: rect.left, bottom: rect.bottom, top: rect.top, right: rect.right }
+			};
 			renderOverlay();
 		};
 	});
@@ -5845,6 +6299,18 @@ function bindOverlayEvents(root: HTMLElement): void {
 			} else if (act === 'toggleCallCollapse') {
 				liveCallCollapsed = !liveCallCollapsed;
 				renderVoiceUiPreservingDraft();
+			} else if (act === 'undoSavedMemory') {
+				if (savedMemoryToast && commandServiceRef) {
+					const activePath = getActiveProject()?.path || workspaceInfo.path || '';
+					void commandServiceRef.executeCommand('nodal.internal.deleteMemoryItem', savedMemoryToast.id, savedMemoryToast.scope, activePath);
+				}
+				savedMemoryToast = null;
+				renderOverlay();
+				renderIdeAgentPanel();
+			} else if (act === 'dismissSavedMemory') {
+				savedMemoryToast = null;
+				renderOverlay();
+				renderIdeAgentPanel();
 			} else if (act === 'toggleCanvasInspect') {
 				canvasInspectMode = !canvasInspectMode;
 				renderOverlay();
@@ -5925,6 +6391,24 @@ function bindOverlayEvents(root: HTMLElement): void {
 			} else if (act === 'undoLastRun') {
 				pendingUndoRunId = reviewRunId || '__latest__';
 				renderOverlay();
+			} else if (act === 'undoSavedMemory') {
+				if (savedMemoryToast && commandServiceRef) {
+					const activePath = getActiveProject()?.path || workspaceInfo.path || '';
+					void commandServiceRef.executeCommand('nodal.internal.deleteMemoryItem', savedMemoryToast.id, savedMemoryToast.scope, activePath);
+				}
+				savedMemoryToast = null;
+				if (overlayVisible) { renderOverlay(); }
+				renderIdeAgentPanel();
+			} else if (act === 'dismissSavedMemory') {
+				savedMemoryToast = null;
+				if (overlayVisible) { renderOverlay(); }
+				renderIdeAgentPanel();
+			} else if (act === 'cancelRewindModal') {
+				pendingRewind = null;
+				pendingUndoRunId = null;
+				renderIdeAgentPanel();
+			} else if (act === 'confirmRewindLocal' && pendingRewind) {
+				void executeChatRewind(pendingRewind);
 			} else if (act === 'cancelTurn') {
 				interruptAgentAndVoice(false);
 			} else if (act === 'sendPrompt') {
@@ -6241,9 +6725,57 @@ function bindOverlayEvents(root: HTMLElement): void {
 		};
 	});
 
+	root.querySelectorAll<HTMLElement>('[data-memact]').forEach(el => {
+		el.onclick = async (e) => {
+			e.stopPropagation();
+			const raw = el.getAttribute('data-memact') || '';
+			const [op, scope, id] = raw.split(':');
+			const activePath = getActiveProject()?.path || workspaceInfo.path || '';
+			if (op === 'edit') {
+				const list = scope === 'project' ? overlayMemoryState.project : overlayMemoryState.global;
+				const item = list.find(i => i.id === id);
+				if (item) {
+					editingMemoryId = item.id;
+					editingMemoryDraft = item.text;
+					renderOverlay();
+				}
+				return;
+			}
+			if (op === 'cancel') {
+				editingMemoryId = null;
+				editingMemoryDraft = '';
+				renderOverlay();
+				return;
+			}
+			if (op === 'save' && commandServiceRef) {
+				const inp = root.querySelector<HTMLInputElement>('#nodalMemEditInput');
+				const nextText = (inp?.value ?? editingMemoryDraft).trim();
+				if (nextText) {
+					await commandServiceRef.executeCommand('nodal.internal.updateMemoryItem', id, scope, nextText, activePath);
+				}
+				editingMemoryId = null;
+				editingMemoryDraft = '';
+				await loadOverlayMemory();
+				return;
+			}
+			if (op === 'del' && commandServiceRef) {
+				await commandServiceRef.executeCommand('nodal.internal.deleteMemoryItem', id, scope, activePath);
+				await loadOverlayMemory();
+				return;
+			}
+			if (op === 'clear' && commandServiceRef) {
+				await commandServiceRef.executeCommand('nodal.internal.clearMemory', scope || 'all', activePath);
+				await loadOverlayMemory();
+			}
+		};
+	});
+
 	root.querySelectorAll<HTMLElement>('[data-stab]').forEach(el => {
 		el.onclick = () => {
 			settingsTab = (el.getAttribute('data-stab') as SettingsTabId) || 'themes';
+			if (settingsTab === 'memory') {
+				void loadOverlayMemory();
+			}
 			if (settingsTab === 'rulebook') {
 				const activePath = getActiveProject()?.path || workspaceInfo.path || '';
 				if (!rulebookContent || rulebookLoadedFor !== activePath) {
@@ -6402,8 +6934,7 @@ function bindOverlayEvents(root: HTMLElement): void {
 
 function renderIdeAgentPanel(): void {
 	const doc = globalThis.document;
-	if (!doc || !authState.signedIn) {
-		doc?.getElementById(IDE_AGENT_PANEL_ID)?.remove();
+	if (!doc) {
 		return;
 	}
 	const auxBar = doc.querySelector<HTMLElement>('.part.auxiliarybar');
@@ -6416,7 +6947,7 @@ function renderIdeAgentPanel(): void {
 	if (!idePanelResizeBound && typeof ResizeObserver !== 'undefined') {
 		idePanelResizeBound = true;
 		const ro = new ResizeObserver(() => {
-			if (authState.signedIn && !overlayVisible) {
+			if (!overlayVisible) {
 				renderIdeAgentPanel();
 			}
 		});
@@ -6472,7 +7003,7 @@ function renderIdeAgentPanel(): void {
 				</div>
 			</header>
 
-			<div style="flex:1;position:relative;overflow-y:auto;display:flex;flex-direction:column;padding:12px 12px 12px ${userPrompts.length > 0 ? '28px' : '12px'};gap:12px;min-height:0;" id="nodalIdeChatThread">
+			<div style="flex:1;position:relative;min-height:0;display:flex;flex-direction:column;">
 				${userPrompts.length > 0 ? `
 					<div class="nodal-prompt-rail" style="left:4px;">
 						<span style="font-size:9px;color:var(--vscode-descriptionForeground, #64748B);font-weight:600;">${userPrompts.length}</span>
@@ -6484,6 +7015,10 @@ function renderIdeAgentPanel(): void {
 						`).join('')}
 					</div>
 				` : ''}
+				<button id="nodalIdeScrollBottom" class="nodal-scroll-bottom-btn" title="Scroll to bottom" aria-label="Scroll to bottom">
+					<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg>
+				</button>
+				<div style="flex:1;overflow-y:auto;display:flex;flex-direction:column;padding:12px 12px 12px ${userPrompts.length > 0 ? '28px' : '12px'};gap:12px;min-height:0;" id="nodalIdeChatThread">
 				${msgs.length === 0 ? `
 					<div style="margin:auto;text-align:center;display:flex;flex-direction:column;align-items:center;gap:10px;padding:18px 14px;">
 						<div style="display:inline-flex;padding:12px;border-radius:16px;background:radial-gradient(circle, rgba(34,197,94,0.14) 0%, transparent 72%);">${renderNodalLogo(40)}</div>
@@ -6497,7 +7032,7 @@ function renderIdeAgentPanel(): void {
 						<div class="nodal-msg-meta" style="display:flex;align-items:center;gap:5px;">
 							<span style="font-size:9.5px;color:var(--vscode-descriptionForeground, #64748B);">${escapeHtml(m.time || '')}</span>
 							<button class="nodal-icon-btn" style="width:22px;height:22px;color:${copiedMsgId === m.id ? '#4ADE80' : '#94A3B8'};border:1px solid rgba(255,255,255,0.08);background:rgba(255,255,255,0.03);" data-idecopy="${escapeHtml(m.id)}" title="${copiedMsgId === m.id ? 'Copied!' : 'Copy'}">${copiedMsgId === m.id ? '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="20 6 9 17 4 12"/></svg>' : '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>'}</button>
-							<button class="nodal-icon-btn" style="width:22px;height:22px;color:#FCD34D;border:1px solid rgba(245,158,11,0.28);background:rgba(245,158,11,0.08);" data-iderewind="${idx}" title="Reverse back to this prompt">
+							<button class="nodal-icon-btn" style="width:22px;height:22px;color:#FCD34D;border:1px solid rgba(245,158,11,0.28);background:rgba(245,158,11,0.08);" data-iderewind="${idx}" title="Undo to this prompt (reverts changes &amp; restores text)">
 								<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>
 							</button>
 						</div>
@@ -6505,7 +7040,7 @@ function renderIdeAgentPanel(): void {
 				` : `
 					<div class="nodal-msg-group" style="align-self:flex-start;width:100%;display:flex;flex-direction:column;gap:7px;">
 						${renderWorkingDetails(m, true)}
-						<div class="nodal-ide-ai-body" style="${m.error ? 'color:#FCA5A5;border-left-color:#EF4444;background:rgba(239,68,68,0.08);border-radius:8px;padding:8px 10px;' : ''}">${m.text
+						<div id="nodal-ide-body-${escapeHtml(m.id)}" class="nodal-ide-ai-body" style="${m.error ? 'color:#FCA5A5;border-left-color:#EF4444;background:rgba(239,68,68,0.08);border-radius:8px;padding:8px 10px;' : ''}">${m.text
 							? (m.error ? `<div style="white-space:pre-wrap;">${escapeHtml(m.text)}</div>` : renderAssistantMarkdown(m.text))
 							: (m.streaming ? '<div style="display:inline-flex;align-items:center;gap:8px;"><span class="nodal-spinner" style="width:14px;height:14px;"></span><span class="nodal-loader-dots"><span></span><span></span><span></span></span></div>' : '')
 						}</div>
@@ -6520,9 +7055,14 @@ function renderIdeAgentPanel(): void {
 						})()}
 					</div>
 				`).join('')}
+				${msgs.length > 0 ? '<div class="nodal-thread-spacer" style="min-height:62vh;flex-shrink:0;pointer-events:none;"></div>' : ''}
+			</div>
 			</div>
 
 			<div style="padding:8px 10px 10px;border-top:1px solid var(--vscode-sideBar-border, var(--vscode-panel-border, rgba(255,255,255,0.08)));background:var(--vscode-sideBar-background, transparent);display:flex;flex-direction:column;gap:6px;">
+				${renderPermissionRequestCard(activeChat?.id)}
+				${renderSavedMemoryToast('data-ideact')}
+				${renderPendingChangesDock(activeChat)}
 				<div class="nodal-ide-composer">
 					${ideModelMenuOpen ? (() => {
 						const planInfo = getPlanUpgradeInfo(authState.plan);
@@ -6610,15 +7150,21 @@ function renderIdeAgentPanel(): void {
 				}).join('')}
 			</div>
 		</aside>
+		${renderRewindConfirmModal()}
 	`);
 
 	const ideThread = panel.querySelector<HTMLElement>('#nodalIdeChatThread');
+	savePersistedUiLayout();
 	if (ideThread) {
 		if (pendingScrollToLatestUserPrompt) {
 			const anchors = ideThread.querySelectorAll<HTMLElement>('[data-ideanchor]');
 			const lastAnchor = anchors[anchors.length - 1];
 			if (lastAnchor) {
-				lastAnchor.scrollIntoView({ block: 'start' });
+				const threadRect = ideThread.getBoundingClientRect();
+				const anchorRect = lastAnchor.getBoundingClientRect();
+				const desiredTopOffset = Math.min(200, Math.round(ideThread.clientHeight * 0.22));
+				const targetTop = ideThread.scrollTop + (anchorRect.top - threadRect.top) - desiredTopOffset;
+				ideThread.scrollTop = Math.max(0, targetTop);
 			} else {
 				ideThread.scrollTop = ideThread.scrollHeight;
 			}
@@ -6629,7 +7175,7 @@ function renderIdeAgentPanel(): void {
 		} else if (ideWasNearBottom) {
 			ideThread.scrollTop = ideThread.scrollHeight;
 		}
-		attachPromptRailScrollSync(panel, ideThread, 'data-ideanchor', 'data-idejump');
+		attachPromptRailScrollSync(panel, ideThread, 'data-ideanchor', 'data-idejump', 'nodalIdeScrollBottom');
 	}
 
 	const ideInput = panel.querySelector<HTMLTextAreaElement>('#nodalIdeInput');
@@ -6677,6 +7223,27 @@ function renderIdeAgentPanel(): void {
 			}
 		}
 	}
+
+	panel.querySelectorAll<HTMLElement>('[data-permdecision]').forEach(el => {
+		el.onclick = (e) => {
+			e.stopPropagation();
+			const raw = el.getAttribute('data-permdecision') || '';
+			const [cid, pid, dec] = raw.split(':');
+			if (cid && pid && (dec === 'once' || dec === 'project' || dec === 'app' || dec === 'deny')) {
+				handlePermissionDecision(cid, pid, dec);
+			}
+		};
+	});
+
+	panel.querySelectorAll<HTMLElement>('[data-pendingact]').forEach(el => {
+		el.onclick = (e) => {
+			e.stopPropagation();
+			const act = el.getAttribute('data-pendingact');
+			if (act === 'accept' || act === 'undo') {
+				void handlePendingChangesAction(act);
+			}
+		};
+	});
 
 	panel.querySelectorAll<HTMLElement>('[data-reviewact]').forEach(el => {
 		el.onclick = (e) => {
@@ -6786,6 +7353,24 @@ function renderIdeAgentPanel(): void {
 			} else if (act === 'toggleCallCollapse') {
 				liveCallCollapsed = !liveCallCollapsed;
 				renderVoiceUiPreservingDraft();
+			} else if (act === 'undoSavedMemory') {
+				if (savedMemoryToast && commandServiceRef) {
+					const activePath = getActiveProject()?.path || workspaceInfo.path || '';
+					void commandServiceRef.executeCommand('nodal.internal.deleteMemoryItem', savedMemoryToast.id, savedMemoryToast.scope, activePath);
+				}
+				savedMemoryToast = null;
+				if (overlayVisible) { renderOverlay(); }
+				renderIdeAgentPanel();
+			} else if (act === 'dismissSavedMemory') {
+				savedMemoryToast = null;
+				if (overlayVisible) { renderOverlay(); }
+				renderIdeAgentPanel();
+			} else if (act === 'cancelRewindModal') {
+				pendingRewind = null;
+				pendingUndoRunId = null;
+				renderIdeAgentPanel();
+			} else if (act === 'confirmRewindLocal' && pendingRewind) {
+				void executeChatRewind(pendingRewind);
 			} else if (act === 'cancelTurn') {
 				interruptAgentAndVoice(false);
 			} else if (act === 'sendIdePrompt') {
@@ -6814,8 +7399,12 @@ function renderIdeAgentPanel(): void {
 	panel.querySelectorAll<HTMLElement>('[data-idejump]').forEach(el => {
 		el.onclick = () => {
 			const [mIdx, dIdx] = (el.getAttribute('data-idejump') || '').split(':');
-			activePromptDotIdx = Number(dIdx || '0');
-			renderIdeAgentPanel();
+			const targetDotIdx = Number(dIdx || '0');
+			activePromptDotIdx = targetDotIdx;
+			promptRailManualLockUntil = Date.now() + 700;
+			panel?.querySelectorAll<HTMLElement>('[data-idejump]').forEach((dot, idx) => {
+				dot.classList.toggle('active', idx === targetDotIdx);
+			});
 			panel?.querySelector<HTMLElement>(`[data-ideanchor="${mIdx}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 		};
 	});
@@ -6842,21 +7431,37 @@ function renderIdeAgentPanel(): void {
 			}
 		};
 	});
+	panel.querySelectorAll<HTMLElement>('[data-action]').forEach(el => {
+		el.onclick = (e) => {
+			e.stopPropagation();
+			const act = el.getAttribute('data-action');
+			if (act === 'cancelRewindModal') {
+				pendingRewind = null;
+				pendingUndoRunId = null;
+				renderIdeAgentPanel();
+			} else if (act === 'confirmRewindLocal' && pendingRewind) {
+				void executeChatRewind(pendingRewind);
+			}
+		};
+	});
 	panel.querySelectorAll<HTMLElement>('[data-iderewind]').forEach(el => {
 		el.onclick = async () => {
 			const idx = Number(el.getAttribute('data-iderewind') ?? '-1');
 			const chat = getActiveChat();
-			if (!chat?.messages || idx < 0) { return; }
+			if (!chat?.messages || idx < 0 || idx >= chat.messages.length) { return; }
+			const rect = el.getBoundingClientRect();
 			const activePath = getActiveProject()?.path || workspaceInfo.path || '';
 			const gitInfo = await commandServiceRef?.executeCommand<{ isPushed?: boolean }>('nodal.internal.checkGitPushed', activePath);
-			const msg = gitInfo?.isPushed
-				? 'Recent commits are already pushed to GitHub. Reverse locally in Nodal IDE only? (Your GitHub repo will not be modified until you push.)'
-				: 'Reverse the chat back to this prompt and undo local file changes made after it?';
-			if (!globalThis.confirm?.(msg)) {
-				return;
-			}
+			const promptText = chat.messages[idx]?.text || '';
 			const runIds = chat.messages.slice(idx).map(m => m.runId).filter((r): r is string => Boolean(r));
-			await executeChatRewind({ chatId: chat.id, msgIndex: idx, promptText: chat.messages[idx]?.text || '', runIds });
+			pendingRewind = {
+				chatId: chat.id,
+				msgIndex: idx,
+				promptText,
+				runIds,
+				isPushed: Boolean(gitInfo?.isPushed),
+				anchorRect: { left: rect.left, bottom: rect.bottom, top: rect.top, right: rect.right }
+			};
 			renderIdeAgentPanel();
 		};
 	});
@@ -7101,6 +7706,21 @@ export function initNodalWindowSync(commandService: ICommandService, focusWindow
 		focusWindowRef = focusWindow;
 	}
 	ensureWindowSync();
+
+	// Auto-mount the right-hand IDE Agent chat panel immediately on startup/reload
+	const mountIdeAgentIfReady = () => {
+		if (overlayVisible) {
+			return;
+		}
+		const auxBar = globalThis.document?.querySelector<HTMLElement>('.part.auxiliarybar');
+		if (auxBar) {
+			renderIdeAgentPanel();
+		}
+	};
+	mountIdeAgentIfReady();
+	globalThis.setTimeout(mountIdeAgentIfReady, 200);
+	globalThis.setTimeout(mountIdeAgentIfReady, 750);
+	globalThis.setTimeout(mountIdeAgentIfReady, 1500);
 }
 
 let pendingSpawnRole: { role: 'agent' | 'ide'; ts: number; proj?: { name: string; path: string } } | null = null;

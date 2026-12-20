@@ -28,6 +28,64 @@ export interface GatewayTurnResponse {
 	readonly creditsRemaining?: number;
 }
 
+const UNREACHABLE_MAX_RETRIES = 7;
+const UNREACHABLE_RETRY_DELAY_MS = 40_000;
+
+export class ModelUnreachableError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = 'ModelUnreachableError';
+	}
+}
+
+function isReachabilityOrAvailabilityError(msg: string): boolean {
+	const lower = msg.toLowerCase();
+	return (
+		lower.includes('could not reach') ||
+		lower.includes('fetch failed') ||
+		lower.includes('enotfound') ||
+		lower.includes('econnreset') ||
+		lower.includes('etimedout') ||
+		lower.includes('timed out') ||
+		lower.includes('unavailable') ||
+		lower.includes('overloaded') ||
+		lower.includes('rate limit') ||
+		lower.includes('http 429') ||
+		lower.includes('http 500') ||
+		lower.includes('http 502') ||
+		lower.includes('http 503') ||
+		lower.includes('http 504')
+	);
+}
+
+function waitCancellable(ms: number, token: vscode.CancellationToken): Promise<void> {
+	return new Promise((resolve, reject) => {
+		if (token.isCancellationRequested) {
+			reject(new Error('Run cancelled by user.'));
+			return;
+		}
+		const timer = setTimeout(() => {
+			sub.dispose();
+			resolve();
+		}, ms);
+		const sub = token.onCancellationRequested(() => {
+			clearTimeout(timer);
+			sub.dispose();
+			reject(new Error('Run cancelled by user.'));
+		});
+	});
+}
+
+function logModelEvent(
+	provider: string,
+	model: string,
+	status: 'started' | 'succeeded' | 'failed' | 'fallback',
+	reason = ''
+): void {
+	const safeReason = reason.replace(/\r?\n/g, ' ').trim();
+	console.log(`[model] provider=${provider} model=${model} status=${status} reason=${safeReason}`);
+}
+
 /**
  * Milestone A1: Word-by-word streaming SSE client for the DACdraft AI Gateway.
  */
@@ -36,41 +94,68 @@ export async function streamGatewayTurn(request: GatewayTurnRequest): Promise<Ga
 
 	// Unified "Nodal" auto-switching mode: automatically routes across all available
 	// providers (Gemini, Groq, Mistral, OpenRouter) and fails over seamlessly if one is unavailable.
+	// If all providers are unreachable/unavailable, retries every 40s up to 7 times before returning the issue as text.
 	if (isNodalAutoModel(request.model) && keyManager) {
-		const candidates = await keyManager.getAvailableAutoRoutes();
-		if (candidates.length > 0) {
-			const errors: string[] = [];
-			for (const candidate of candidates) {
-				if (request.cancellationToken.isCancellationRequested) {
-					throw new Error('Run cancelled by user.');
+		const initialCandidates = await keyManager.getAvailableAutoRoutes();
+		if (initialCandidates.length > 0) {
+			let lastErrors: string[] = [];
+			for (let retryRound = 0; retryRound <= UNREACHABLE_MAX_RETRIES; retryRound++) {
+				if (retryRound > 0) {
+					logModelEvent('nodal', request.model, 'fallback', `retrying in 40s (${retryRound}/${UNREACHABLE_MAX_RETRIES})`);
+					await waitCancellable(UNREACHABLE_RETRY_DELAY_MS, request.cancellationToken);
 				}
-				let emittedDelta = false;
-				const wrappedRequest: GatewayTurnRequest = {
-					...request,
-					onDelta: text => {
-						emittedDelta = true;
-						request.onDelta(text);
+				const candidates = await keyManager.getAvailableAutoRoutes();
+				const errors: string[] = [];
+				let anyRetryable = false;
+
+				for (let idx = 0; idx < candidates.length; idx++) {
+					const candidate = candidates[idx];
+					if (request.cancellationToken.isCancellationRequested) {
+						throw new Error('Run cancelled by user.');
 					}
-				};
-				try {
-					const res = await streamDirectProviderTurn({
-						provider: candidate.provider,
-						apiModelId: candidate.apiModelId,
-						apiKey: candidate.apiKey,
-						request: wrappedRequest
-					});
-					keyManager.markProviderHealthy(candidate.provider, candidate.apiModelId);
-					return res;
-				} catch (err) {
-					if (request.cancellationToken.isCancellationRequested || emittedDelta) {
-						throw err;
+					let emittedDelta = false;
+					const wrappedRequest: GatewayTurnRequest = {
+						...request,
+						onDelta: text => {
+							emittedDelta = true;
+							request.onDelta(text);
+						}
+					};
+					logModelEvent(candidate.provider, candidate.apiModelId, 'started');
+					try {
+						const res = await streamDirectProviderTurn({
+							provider: candidate.provider,
+							apiModelId: candidate.apiModelId,
+							apiKey: candidate.apiKey,
+							request: wrappedRequest
+						});
+						keyManager.markProviderHealthy(candidate.provider, candidate.apiModelId);
+						logModelEvent(candidate.provider, candidate.apiModelId, 'succeeded');
+						return res;
+					} catch (err) {
+						const msg = err instanceof Error ? err.message : String(err);
+						if (request.cancellationToken.isCancellationRequested || emittedDelta) {
+							logModelEvent(candidate.provider, candidate.apiModelId, 'failed', msg);
+							throw err;
+						}
+						if (isReachabilityOrAvailabilityError(msg)) {
+							anyRetryable = true;
+						}
+						keyManager.markProviderFailed(candidate.provider, candidate.apiModelId);
+						const hasNextCandidate = idx < candidates.length - 1;
+						logModelEvent(candidate.provider, candidate.apiModelId, hasNextCandidate ? 'fallback' : 'failed', msg);
+						errors.push(`${candidate.label}: ${msg}`);
 					}
-					keyManager.markProviderFailed(candidate.provider, candidate.apiModelId);
-					const msg = err instanceof Error ? err.message : String(err);
-					errors.push(`${candidate.label}: ${msg}`);
+				}
+
+				lastErrors = errors;
+				if (!anyRetryable) {
+					break;
 				}
 			}
-			throw new Error(`All available Nodal providers failed:\n- ${errors.join('\n- ')}`);
+			throw new ModelUnreachableError(
+				`I could not reach any available Nodal model provider after retrying:\n- ${lastErrors.join('\n- ')}`
+			);
 		}
 		if (!request.token || request.token === 'dev-local-session') {
 			throw new Error(
@@ -84,12 +169,21 @@ export async function streamGatewayTurn(request: GatewayTurnRequest): Promise<Ga
 	if (directRoute && keyManager) {
 		const resolvedKey = await keyManager.resolveKey(directRoute.provider);
 		if (resolvedKey?.key) {
-			return streamDirectProviderTurn({
-				provider: directRoute.provider,
-				apiModelId: directRoute.apiModelId,
-				apiKey: resolvedKey.key,
-				request
-			});
+			logModelEvent(directRoute.provider, directRoute.apiModelId, 'started');
+			try {
+				const res = await streamDirectProviderTurn({
+					provider: directRoute.provider,
+					apiModelId: directRoute.apiModelId,
+					apiKey: resolvedKey.key,
+					request
+				});
+				logModelEvent(directRoute.provider, directRoute.apiModelId, 'succeeded');
+				return res;
+			} catch (err) {
+				const msg = err instanceof Error ? err.message : String(err);
+				logModelEvent(directRoute.provider, directRoute.apiModelId, 'failed', msg);
+				throw err;
+			}
 		}
 		if (!request.token || request.token === 'dev-local-session') {
 			const info = DIRECT_PROVIDERS.find(p => p.id === directRoute.provider);
@@ -100,6 +194,7 @@ export async function streamGatewayTurn(request: GatewayTurnRequest): Promise<Ga
 		}
 	}
 
+	logModelEvent('dacdraft-gateway', request.model, 'started');
 	const controller = new AbortController();
 	const cancelSub = request.cancellationToken.onCancellationRequested(() => controller.abort());
 	const timeoutId = setTimeout(() => controller.abort(), 45000);
@@ -213,6 +308,7 @@ export async function streamGatewayTurn(request: GatewayTurnRequest): Promise<Ga
 			}
 		}
 
+		logModelEvent('dacdraft-gateway', request.model, 'succeeded');
 		return {
 			assistantText,
 			toolCalls,
@@ -220,6 +316,10 @@ export async function streamGatewayTurn(request: GatewayTurnRequest): Promise<Ga
 			creditsUsed,
 			creditsRemaining
 		};
+	} catch (err) {
+		const msg = err instanceof Error ? err.message : String(err);
+		logModelEvent('dacdraft-gateway', request.model, 'failed', msg);
+		throw err;
 	} finally {
 		cancelSub.dispose();
 	}
