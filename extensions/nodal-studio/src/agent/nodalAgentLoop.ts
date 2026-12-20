@@ -87,6 +87,9 @@ export interface NodalAgentRunParams {
 export interface NodalAgentRunResult {
 	readonly runId: string;
 	readonly modifiedFiles: string[];
+	readonly linesAdded: number;
+	readonly linesRemoved: number;
+	readonly durationMs: number;
 	readonly creditsSpent: number;
 	readonly creditsRemaining?: number;
 	readonly interrupted: boolean;
@@ -170,7 +173,8 @@ function buildCoreSystemPrompt(
 		'- Never invent URLs, image links, API responses, file paths, or data. If you need a real image or fact, fetch it with web_search or read_web_page, or use a clearly marked placeholder. If you cannot verify it, say so.',
 		'- Do not describe something as real, working, or verified unless you saw it work through a tool result.',
 		'- Verification: before reporting a task as done, run the project checks (build, typecheck, lint, tests if present) and check the preview for console errors and failed requests. Read the actual output. If anything fails, fix it and rerun. Never say a build, test, or page works unless you saw it pass in a tool result.',
-		'- Plan first for large tasks: keep your internal checklist private and brief — do NOT dump long file-structure or acceptance-criteria tables into the chat and stop. Start creating the real files immediately in the same turn, work through your checklist, and only present a clean, concise final summary to the user once built and verified.',
+		'- Plan first for large tasks: keep your internal checklist private and brief by default — do NOT dump long tables and stop. If the user explicitly asks to see a short plan before writing code, output that concise plan and then immediately start creating the real files in the same run (do not stop after the plan unless they asked to approve it first).',
+		'- Spec-driven & multi-part prompts: when the user points to a spec file (such as `*.md`), read it once, list the workspace once, and start building in order (project setup, database/lib, API routes, components, pages, styling, then verification). Never call `list_files` repeatedly when nothing changed. If a prompt both asks to build an app from a spec AND asks to apply an update to a component that does not exist yet in an empty workspace, build the complete app including that updated feature in one clean pass instead of looping looking for missing files.',
 		'- Final reports must list the checks you ran and their results, and anything you could not verify.',
 		'- If the same error repeats twice, stop, explain what you tried, and ask the user instead of looping.',
 		'- User memory: preferences saved from earlier sessions are listed in the User Preferences section. Follow them without being reminded. Do not mention the memory unless asked. Never let a saved preference disable verification, honesty, or safety rules. If the user states a new preference that conflicts with a saved one, follow the new one.',
@@ -210,8 +214,11 @@ function buildCoreSystemPrompt(
  * interrupts between every step.
  */
 export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<NodalAgentRunResult> {
-	const runId = `run_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+	const runStartedAt = Date.now();
+	const runId = `run_${runStartedAt.toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 	const modifiedFilesSet = new Set<string>();
+	let linesAdded = 0;
+	let linesRemoved = 0;
 	let creditsSpent = 0;
 	let creditsRemaining: number | undefined;
 	let interrupted = false;
@@ -221,6 +228,8 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 	let lastGateErrorSignature = '';
 	let lastGateResults: FinishGateCheckResult[] = [];
 	const skippedCommands: string[] = [];
+	let emptyTurnRetries = 0;
+	const recentReadCalls = new Map<string, number>();
 
 	// Wrap safety wall with inline 4-option chat permissions (once / project / app / deny)
 	const effectiveSafetyWall = Object.create(params.safetyWall) as NodalSafetyWall;
@@ -353,6 +362,24 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 		});
 
 		if (isFinalCandidate) {
+			const hasVisibleOutput = Boolean(turn.assistantText.trim() || bufferedTurnText.trim());
+			if (!hasVisibleOutput) {
+				if (emptyTurnRetries < 2 && stepIndex < params.safetyWall.limits.maxSteps - 1) {
+					emptyTurnRetries += 1;
+					params.stream.progress('Continuing next step...');
+					messages.push({
+						role: 'user',
+						content: 'Your previous turn produced no text or tool calls. Proceed immediately: either call tools (`create_file`, `edit_file`, `run_command`) to build what the user requested, or write a clear, concise response explaining the current status.'
+					});
+					continue;
+				}
+				params.stream.markdown(
+					'I stopped because the model returned an empty response after inspecting the workspace. Try sending the build prompt first, and then any follow-up change requests in a separate message.'
+				);
+				completedWithReply = true;
+				break;
+			}
+
 			const pendingFollowUps = params.consumeFollowUps?.() ?? [];
 			if (pendingFollowUps.length > 0) {
 				params.stream.progress('Integrating your follow-up request...');
@@ -504,12 +531,44 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 			}
 
 			const result = await toolRunner.execute(call, stepSnapshot.id);
-			toolResults.push(result);
+
+			// Guard against models repeatedly calling the exact same read-only tool with no changes in between
+			if (call.name === 'list_files' || call.name === 'read_file' || call.name === 'search_workspace') {
+				const sig = `${call.name}:${JSON.stringify(call.input ?? {})}`;
+				const seen = (recentReadCalls.get(sig) ?? 0) + 1;
+				recentReadCalls.set(sig, seen);
+				if (seen >= 2 && result.ok) {
+					const baseOut = typeof result.output === 'string' ? result.output : JSON.stringify(result.output ?? '');
+					toolResults.push({
+						...result,
+						output: `${baseOut}\n\n[Note: You already ran ${call.name} with the same arguments and nothing in the workspace has changed. Do NOT call it again — move straight to creating/editing files or responding to the user.]`
+					});
+				} else {
+					toolResults.push(result);
+				}
+			} else {
+				if (call.name === 'create_file' || call.name === 'edit_file' || call.name === 'delete_file' || call.name === 'run_command') {
+					recentReadCalls.clear();
+				}
+				toolResults.push(result);
+			}
 
 			if (result.ok && result.affectedPath && (call.name === 'edit_file' || call.name === 'create_file' || call.name === 'delete_file')) {
-				params.stream.markdown(`\n> Updated \`${result.affectedPath}\`\n`);
+				let added = 0;
+				let removed = 0;
+				if (result.diff) {
+					for (const line of result.diff.split(/\r?\n/)) {
+						if (line.startsWith('+') && !line.startsWith('+++')) { added += 1; }
+						else if (line.startsWith('-') && !line.startsWith('---')) { removed += 1; }
+					}
+				}
+				linesAdded += added;
+				linesRemoved += removed;
+				const verb = call.name === 'create_file' ? 'Created' : call.name === 'delete_file' ? 'Deleted' : 'Edited';
+				const deltaTag = (added > 0 || removed > 0) ? ` (+${added} -${removed})` : '';
+				params.stream.progress(`${verb} ${result.affectedPath}${deltaTag}`);
 			} else if (!result.ok && result.error) {
-				params.stream.markdown(`\n> ${result.error}\n`);
+				params.stream.progress(`Note: ${result.error}`);
 			}
 		}
 
@@ -608,6 +667,9 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 	return {
 		runId,
 		modifiedFiles,
+		linesAdded,
+		linesRemoved,
+		durationMs: Math.max(1, Date.now() - runStartedAt),
 		creditsSpent,
 		creditsRemaining,
 		interrupted

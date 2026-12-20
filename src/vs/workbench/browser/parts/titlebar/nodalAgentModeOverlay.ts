@@ -109,6 +109,9 @@ export interface NodalAgentOverlayEvent {
 	args?: unknown[];
 	runId?: string;
 	modifiedFiles?: string[];
+	linesAdded?: number;
+	linesRemoved?: number;
+	durationMs?: number;
 	creditsSpent?: number;
 	creditsRemaining?: number;
 	interrupted?: boolean;
@@ -137,6 +140,10 @@ interface ChatMessage {
 	planCollapsed?: boolean;
 	actions?: ChatMessageAction[];
 	modifiedFiles?: string[];
+	linesAdded?: number;
+	linesRemoved?: number;
+	startedAt?: number;
+	durationMs?: number;
 	reviewStatus?: 'pending' | 'accepted' | 'rejected';
 	previewOpen?: boolean;
 	previewDiffs?: ReviewDiffItem[];
@@ -1150,10 +1157,17 @@ function renderPendingChangesDock(chat: ChatItem | undefined): string {
 		`<button class="nodal-pending-file" data-reviewopen="${escapeHtml(fp)}" title="Open ${escapeHtml(fp)}">${escapeHtml(fp)}</button>`
 	).join('');
 
+	const totalAdded = pendingMsgs.reduce((acc, m) => acc + (m.linesAdded ?? 0), 0);
+	const totalRemoved = pendingMsgs.reduce((acc, m) => acc + (m.linesRemoved ?? 0), 0);
+	const diffTotalsHtml = (totalAdded > 0 || totalRemoved > 0)
+		? `<span style="color:#4ADE80;font-family:Consolas,monospace;font-size:11px;flex-shrink:0;">+${totalAdded}</span><span style="color:#F87171;font-family:Consolas,monospace;font-size:11px;flex-shrink:0;">-${totalRemoved}</span>`
+		: '';
+
 	return `
 		<div class="nodal-pending-bar">
 			<div class="nodal-pending-files-wrap">
 				<span class="nodal-pending-count">${files.length} file${files.length === 1 ? '' : 's'} changed</span>
+				${diffTotalsHtml}
 				<div class="nodal-pending-files">${fileLinks}</div>
 			</div>
 			<div class="nodal-pending-actions">
@@ -3125,6 +3139,28 @@ function renderRightDrawerBody(): string {
 	`).join('')}</div>`;
 }
 
+function formatWorkedDuration(ms: number | undefined): string {
+	const totalSec = Math.max(1, Math.round((ms ?? 1000) / 1000));
+	if (totalSec < 60) {
+		return `${totalSec}s`;
+	}
+	const mins = Math.floor(totalSec / 60);
+	const secs = totalSec % 60;
+	return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
+}
+
+function formatStepLabelHtml(title: string): string {
+	const m = title.match(/^(Created|Edited|Deleted)\s+(.+?)(?:\s+\(\+(\d+)\s+-(\d+)\))?$/);
+	if (m) {
+		const [, verb, filePath, added, removed] = m;
+		const diffHtml = (added || removed)
+			? ` <span style="color:#4ADE80;font-family:Consolas,monospace;font-size:11px;">+${added}</span> <span style="color:#F87171;font-family:Consolas,monospace;font-size:11px;">-${removed}</span>`
+			: '';
+		return `<span style="color:#94A3B8;">${escapeHtml(verb)}</span> <code class="nodal-md-code" style="font-size:11.5px;">${escapeHtml(filePath)}</code>${diffHtml}`;
+	}
+	return escapeHtml(title);
+}
+
 function renderWorkingDetails(m: ChatMessage, isIde: boolean): string {
 	const rawSteps: NodalAgentPlanStep[] = (m.planSteps && m.planSteps.length > 0)
 		? m.planSteps
@@ -3140,39 +3176,39 @@ function renderWorkingDetails(m: ChatMessage, isIde: boolean): string {
 	const doneCount = rawSteps.filter(s => s.status === 'done').length;
 	const activeStep = rawSteps.find(s => s.status === 'in_progress');
 	const allDone = !m.streaming && doneCount === rawSteps.length;
-	// Auto-collapse on finish; while running, respect user toggle (default expanded so live steps show, clickable to collapse anytime)
 	const collapsed = m.planCollapsed !== undefined ? m.planCollapsed : allDone;
 	const toggleAttr = isIde ? 'data-idetoggleplan' : 'data-toggleplan';
-	const fontSize = isIde ? '11px' : '11.5px';
+	const fontSize = isIde ? '12px' : '12.5px';
+	const elapsedMs = m.durationMs ?? (m.startedAt ? Date.now() - m.startedAt : 1000);
 	const headerText = allDone
-		? `Completed`
+		? `Worked for ${formatWorkedDuration(elapsedMs)}`
 		: (collapsed && activeStep ? activeStep.title : `Working (${doneCount}/${rawSteps.length})`);
 	const subMeta = allDone
 		? `${rawSteps.length} step${rawSteps.length === 1 ? '' : 's'}`
-		: `${doneCount}/${rawSteps.length}`;
+		: formatWorkedDuration(elapsedMs);
 
 	return `
-		<div style="display:flex;flex-direction:column;gap:4px;">
-			<button ${toggleAttr}="${escapeHtml(m.id)}" title="${collapsed ? 'Show working steps' : 'Hide working steps'}" style="border:none;background:transparent;padding:2px 0;display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:${fontSize};color:${allDone ? '#94A3B8' : '#E2E8F0'};width:fit-content;max-width:100%;">
+		<div style="display:flex;flex-direction:column;gap:5px;margin-bottom:2px;">
+			<button ${toggleAttr}="${escapeHtml(m.id)}" title="${collapsed ? 'Show steps' : 'Hide steps'}" style="border:none;background:transparent;padding:2px 0;display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:${fontSize};color:${allDone ? '#94A3B8' : '#E2E8F0'};width:fit-content;max-width:100%;">
 				${allDone
-					? '<span style="color:#4ADE80;font-weight:700;font-size:11px;flex-shrink:0;">✓</span>'
+					? ''
 					: '<span class="nodal-spinner" style="width:12px;height:12px;flex-shrink:0;"></span>'
 				}
 				<span style="font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(headerText)}</span>
-				<span style="color:#64748B;font-size:10.5px;flex-shrink:0;">· ${escapeHtml(subMeta)}</span>
+				<span style="color:#64748B;font-size:11.5px;flex-shrink:0;">· ${escapeHtml(subMeta)}</span>
 				<span style="display:inline-flex;color:#64748B;transform:${collapsed ? 'rotate(0deg)' : 'rotate(90deg)'};transition:transform 150ms ease;flex-shrink:0;">${ICONS.chevron}</span>
 			</button>
 			${!collapsed ? `
-				<div style="margin-left:5px;padding-left:12px;border-left:1.5px solid ${isIde ? 'var(--vscode-panel-border, rgba(255,255,255,0.1))' : 'rgba(255,255,255,0.1)'};display:flex;flex-direction:column;gap:5px;padding-top:2px;padding-bottom:3px;">
+				<div style="margin-left:5px;padding-left:12px;border-left:1.5px solid ${isIde ? 'var(--vscode-panel-border, rgba(255,255,255,0.1))' : 'rgba(255,255,255,0.1)'};display:flex;flex-direction:column;gap:5px;padding-top:2px;padding-bottom:4px;">
 					${rawSteps.map(step => `
-						<div style="display:flex;align-items:center;gap:7px;font-size:${fontSize};line-height:1.35;color:${step.status === 'done' ? '#94A3B8' : step.status === 'in_progress' ? (isIde ? 'var(--vscode-foreground, #F8FAFC)' : '#F8FAFC') : '#64748B'};">
+						<div style="display:flex;align-items:center;gap:7px;font-size:${fontSize};line-height:1.4;color:${step.status === 'done' ? '#94A3B8' : step.status === 'in_progress' ? (isIde ? 'var(--vscode-foreground, #F8FAFC)' : '#F8FAFC') : '#64748B'};">
 							${step.status === 'done'
-								? '<span style="color:#4ADE80;font-size:10.5px;font-weight:700;width:13px;text-align:center;flex-shrink:0;">✓</span>'
+								? '<span style="color:#4ADE80;font-size:11px;font-weight:700;width:13px;text-align:center;flex-shrink:0;">✓</span>'
 								: step.status === 'in_progress'
 									? '<span class="nodal-spinner" style="width:12px;height:12px;flex-shrink:0;"></span>'
 									: '<span style="width:12px;height:12px;border-radius:3px;border:1px solid rgba(255,255,255,0.2);display:inline-block;flex-shrink:0;"></span>'
 							}
-							<span style="font-weight:${step.status === 'in_progress' ? '500' : '400'};">${escapeHtml(step.title)}</span>
+							<span style="font-weight:${step.status === 'in_progress' ? '500' : '400'};">${formatStepLabelHtml(step.title)}</span>
 						</div>
 					`).join('')}
 				</div>
@@ -5436,6 +5472,7 @@ function submitAgentPrompt(text: string): void {
 		text: '',
 		narration: [],
 		actions: [],
+		startedAt: Date.now(),
 		streaming: true,
 		time: nowTime
 	});
@@ -5534,6 +5571,9 @@ export function handleNodalAgentEvent(ev: NodalAgentOverlayEvent): void {
 		delete pendingPermissionByChat[ev.chatId];
 		msg.streaming = false;
 		msg.runId = ev.runId;
+		msg.durationMs = ev.durationMs ?? (msg.startedAt ? Date.now() - msg.startedAt : undefined);
+		if (typeof ev.linesAdded === 'number') { msg.linesAdded = ev.linesAdded; }
+		if (typeof ev.linesRemoved === 'number') { msg.linesRemoved = ev.linesRemoved; }
 		if (ev.interrupted) {
 			msg.error = false;
 			if (!msg.text.trim()) {
@@ -5542,8 +5582,8 @@ export function handleNodalAgentEvent(ev: NodalAgentOverlayEvent): void {
 				msg.text += `\n\n_${ev.text}_`;
 			}
 		}
-		// Auto-collapse Task Plan into a sleek dropdown once the agent finishes replying
-		if (msg.planSteps && msg.planSteps.length > 0) {
+		// Auto-collapse working steps into the sleek "Worked for Xs · N steps" dropdown once finished
+		if ((msg.planSteps && msg.planSteps.length > 0) || (msg.narration && msg.narration.length > 0)) {
 			msg.planCollapsed = true;
 		}
 		if (Array.isArray(ev.modifiedFiles) && ev.modifiedFiles.length > 0) {

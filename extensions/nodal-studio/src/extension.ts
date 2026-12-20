@@ -974,6 +974,9 @@ export function activate(context: vscode.ExtensionContext): void {
 					type: 'done',
 					runId: result.runId,
 					modifiedFiles: result.modifiedFiles,
+					linesAdded: result.linesAdded,
+					linesRemoved: result.linesRemoved,
+					durationMs: result.durationMs,
 					creditsSpent: result.creditsSpent,
 					creditsRemaining: result.creditsRemaining,
 					interrupted: result.interrupted

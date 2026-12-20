@@ -49,6 +49,7 @@ function isReachabilityOrAvailabilityError(msg: string): boolean {
 		lower.includes('timed out') ||
 		lower.includes('unavailable') ||
 		lower.includes('overloaded') ||
+		lower.includes('empty response') ||
 		lower.includes('rate limit') ||
 		lower.includes('http 429') ||
 		lower.includes('http 500') ||

@@ -173,4 +173,31 @@ describe('Direct Provider Clients (Gemini, Mistral, Groq, OpenRouter)', () => {
 		assert.equal(res.toolCalls[0].name, 'read_file');
 		assert.deepEqual(res.toolCalls[0].input, { path: 'index.ts' });
 	});
+
+	it('throws on empty SSE response with no text or tool calls so failover triggers', async () => {
+		globalThis.fetch = (async () => makeSseResponse([
+			'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}',
+			'data: [DONE]'
+		])) as typeof fetch;
+
+		await assert.rejects(
+			() => streamDirectProviderTurn({
+				provider: 'groq',
+				apiModelId: 'llama-3.1-8b-instant',
+				apiKey: 'test-groq-key',
+				request: {
+					gatewayUrl: 'https://unused',
+					token: '',
+					model: 'groq/llama-3.1-8b-instant',
+					systemPrompt: 'sys',
+					messages: [{ role: 'user', content: 'hi' }],
+					tools: [],
+					workspaceName: 'demo',
+					onDelta: () => { },
+					cancellationToken: makeFakeCancellationToken()
+				}
+			}),
+			/empty response/i
+		);
+	});
 });

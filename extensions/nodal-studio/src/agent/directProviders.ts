@@ -402,6 +402,10 @@ async function streamGeminiTurn(params: DirectProviderTurnParams): Promise<Gatew
 			processLine(buffer);
 		}
 
+		if (!assistantText.trim() && toolCalls.length === 0) {
+			throw new Error('Google Gemini returned an empty response (no text or tool calls).');
+		}
+
 		return {
 			assistantText,
 			toolCalls,
@@ -574,6 +578,10 @@ async function streamOpenAICompatibleTurn(
 				name: item.name,
 				input: parsedInput
 			});
+		}
+
+		if (!assistantText.trim() && toolCalls.length === 0) {
+			throw new Error(`${providerLabel} returned an empty response (no text or tool calls).`);
 		}
 
 		return {
