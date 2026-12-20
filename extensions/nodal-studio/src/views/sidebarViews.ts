@@ -361,10 +361,233 @@ export class NodalCanvasControlsViewProvider implements vscode.WebviewViewProvid
 	}
 }
 
+export interface NodalStoreTabState {
+	readonly mode: 'all' | 'category' | 'detail';
+	readonly category?: string;
+	readonly templateId?: string;
+}
+
 /**
- * Image-to-Design Template Store sidebar view (Milestones S2, S3, S5).
- * Features category filters, right-to-left horizontal card slider, owner & licence badges,
- * and 1-click "Use & Customize" handoff to Nodal Agent.
+ * Single reusable "Nodal Store" editor tab in the main editor area.
+ * Clicking "All Templates", a system category, or any individual template in the sidebar
+ * refreshes this ONE tab in-place instead of spawning duplicate tabs.
+ */
+export class NodalStoreEditorPanel {
+	private static currentPanel: NodalStoreEditorPanel | undefined;
+	private readonly panel: vscode.WebviewPanel;
+	private state: NodalStoreTabState;
+	private templates: NodalTemplateCard[] = [...CURATED_SEED_TEMPLATES];
+	private remoteLoaded = false;
+
+	private constructor(panel: vscode.WebviewPanel, initialState: NodalStoreTabState) {
+		this.panel = panel;
+		this.state = initialState;
+		this.render();
+
+		this.panel.webview.onDidReceiveMessage(async message => {
+			if (!message || typeof message !== 'object') {
+				return;
+			}
+			const msg = message as { action?: string; category?: string; templateId?: string };
+			if (msg.action === 'showAll') {
+				this.updateState({ mode: 'all' });
+			} else if (msg.action === 'showCategory' && msg.category) {
+				this.updateState({ mode: 'category', category: msg.category });
+			} else if (msg.action === 'showDetail' && msg.templateId) {
+				this.updateState({ mode: 'detail', templateId: msg.templateId });
+			} else if (msg.action === 'useTemplate' && msg.templateId) {
+				const t = this.templates.find(x => x.id === msg.templateId);
+				if (t) {
+					const prompt = `Build a responsive Next.js page inspired by template "${t.name}" (id: ${t.id}, owner: ${t.owner}, licence: ${t.licence}, palette: ${t.palette.join(', ')}, fonts: ${t.fonts}). First propose a plan with propose_plan and wait for my approval before creating files.`;
+					await vscode.commands.executeCommand('nodal.internal.submitFromStore', prompt);
+				}
+			}
+		});
+
+		this.panel.onDidDispose(() => {
+			NodalStoreEditorPanel.currentPanel = undefined;
+		});
+
+		void this.loadRemoteTemplates();
+	}
+
+	public static show(nextState: NodalStoreTabState = { mode: 'all' }): void {
+		if (NodalStoreEditorPanel.currentPanel) {
+			NodalStoreEditorPanel.currentPanel.panel.reveal(vscode.ViewColumn.One, false);
+			NodalStoreEditorPanel.currentPanel.updateState(nextState);
+			return;
+		}
+		const panel = vscode.window.createWebviewPanel(
+			'nodal.storeEditorTab',
+			'Nodal Store',
+			vscode.ViewColumn.One,
+			{ enableScripts: true, retainContextWhenHidden: true }
+		);
+		NodalStoreEditorPanel.currentPanel = new NodalStoreEditorPanel(panel, nextState);
+	}
+
+	private updateState(nextState: NodalStoreTabState): void {
+		this.state = nextState;
+		this.render();
+	}
+
+	private async loadRemoteTemplates(): Promise<void> {
+		if (this.remoteLoaded) {
+			return;
+		}
+		this.remoteLoaded = true;
+		try {
+			const fetched = await fetchNodalTemplates();
+			if (fetched.length > 0) {
+				this.templates = fetched;
+				this.render();
+			}
+		} catch {
+			// Keep curated seed templates when offline
+		}
+	}
+
+	private render(): void {
+		const stateJson = JSON.stringify(this.state);
+		const templatesJson = JSON.stringify(this.templates);
+		this.panel.webview.html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: #090D0B;
+    color: #E6EFE9;
+    font-family: var(--vscode-font-family, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+    font-size: 13px;
+    padding: 22px 28px;
+  }
+  .wrap { max-width: 1120px; margin: 0 auto; display: flex; flex-direction: column; gap: 18px; }
+  .header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .title { font-size: 20px; font-weight: 700; color: #F8FAFC; }
+  .sub { font-size: 12px; color: #8EA396; margin-top: 2px; }
+  .badge { padding: 3px 9px; border-radius: 99px; background: rgba(34,197,94,0.14); color: #4ADE80; font-size: 11px; font-weight: 600; }
+  .search { width: 260px; background: #101714; border: 1px solid #223029; color: #F1F5F9; border-radius: 8px; padding: 7px 11px; font-size: 12px; outline: none; }
+  .btn { background: #141D18; color: #E6EFE9; border: 1px solid #24332B; border-radius: 7px; padding: 6px 12px; font-size: 12px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+  .btn:hover { border-color: #365042; }
+  .btn.primary { background: #22C55E; color: #051109; border-color: #22C55E; font-weight: 600; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; }
+  .card { background: #101613; border: 1px solid #1E2B24; border-radius: 11px; overflow: hidden; cursor: pointer; transition: border-color 140ms ease, transform 140ms ease; display: flex; flex-direction: column; }
+  .card:hover { border-color: rgba(34,197,94,0.5); transform: translateY(-1px); }
+  .thumb { height: 158px; background: #0B100D; position: relative; overflow: hidden; }
+  .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .cat-pill { position: absolute; top: 8px; left: 8px; padding: 2px 8px; border-radius: 99px; background: rgba(9,13,11,0.82); color: #E2E8F0; font-size: 10.5px; }
+  .meta { padding: 11px 12px; display: flex; flex-direction: column; gap: 7px; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .dots { display: flex; gap: 4px; }
+  .dot { width: 12px; height: 12px; border-radius: 50%; border: 1px solid rgba(255,255,255,0.22); }
+  .detail-hero { border-radius: 12px; overflow: hidden; border: 1px solid #1E2B24; background: #0B100D; max-height: 420px; }
+  .detail-hero img { width: 100%; max-height: 420px; object-fit: cover; display: block; }
+  .info-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; padding: 16px; border-radius: 11px; background: #101613; border: 1px solid #1E2B24; }
+  .label { font-size: 11px; color: #7C9486; text-transform: uppercase; letter-spacing: 0.05em; }
+  .val { font-size: 13px; color: #F8FAFC; font-weight: 600; margin-top: 4px; }
+</style>
+</head>
+<body>
+<div class="wrap" id="app"></div>
+<script>
+  const vscode = acquireVsCodeApi();
+  const state = ${stateJson};
+  const templates = ${templatesJson};
+  let query = '';
+
+  function esc(s) {
+    return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  }
+
+  function render() {
+    const app = document.getElementById('app');
+    if (state.mode === 'detail') {
+      const t = templates.find(x => x.id === state.templateId) || templates[0];
+      if (!t) {
+        app.innerHTML = '<div>Template not found.</div>';
+        return;
+      }
+      app.innerHTML =
+        '<div class="header">' +
+          '<div style="display:flex;align-items:center;gap:10px;">' +
+            '<button class="btn" onclick="showAll()">All Templates</button>' +
+            '<button class="btn" onclick="showCat(\\'' + esc(t.category).replace(/'/g,"\\\\'") + '\\')">' + esc(t.category) + '</button>' +
+          '</div>' +
+          '<button class="btn primary" onclick="useTpl(\\'' + esc(t.id) + '\\')">Use &amp; Customize Template</button>' +
+        '</div>' +
+        '<div>' +
+          '<div class="title">' + esc(t.name) + '</div>' +
+          '<div class="sub">Category: ' + esc(t.category) + ' · Owner: ' + esc(t.owner) + ' · Licence: ' + esc(t.licence) + '</div>' +
+        '</div>' +
+        '<div class="detail-hero"><img src="' + esc(t.imageUrl) + '" alt="' + esc(t.name) + '" /></div>' +
+        '<div class="info-grid">' +
+          '<div><div class="label">System Type</div><div class="val">' + esc(t.category) + '</div></div>' +
+          '<div><div class="label">Typography</div><div class="val">' + esc(t.fonts) + '</div></div>' +
+          '<div><div class="label">Attribution</div><div class="val">' + esc(t.owner) + ' (' + esc(t.licence) + ')</div></div>' +
+          '<div><div class="label">Colour Palette</div><div class="dots" style="margin-top:6px;">' +
+            (t.palette || []).map(c => '<span class="dot" style="background:' + esc(c) + '" title="' + esc(c) + '"></span>').join('') +
+          '</div></div>' +
+        '</div>';
+      return;
+    }
+
+    const activeCat = state.mode === 'category' ? state.category : null;
+    const filtered = templates.filter(t => {
+      if (activeCat && t.category !== activeCat) return false;
+      if (!query.trim()) return true;
+      const q = query.toLowerCase();
+      return (t.name + ' ' + t.category + ' ' + t.owner).toLowerCase().includes(q);
+    });
+
+    app.innerHTML =
+      '<div class="header">' +
+        '<div>' +
+          '<div style="display:flex;align-items:center;gap:10px;">' +
+            '<span class="title">' + (activeCat ? esc(activeCat) : 'All Templates') + '</span>' +
+            '<span class="badge">' + filtered.length + ' templates</span>' +
+          '</div>' +
+          '<div class="sub">Select a system category in the Nodal Store sidebar or click any template to inspect details.</div>' +
+        '</div>' +
+        '<div style="display:flex;align-items:center;gap:8px;">' +
+          (activeCat ? '<button class="btn" onclick="showAll()">Show All</button>' : '') +
+          '<input class="search" placeholder="Filter templates..." value="' + esc(query) + '" oninput="setQuery(this.value)" />' +
+        '</div>' +
+      '</div>' +
+      '<div class="grid">' +
+        filtered.map(t =>
+          '<div class="card" onclick="showDetail(\\'' + esc(t.id) + '\\')">' +
+            '<div class="thumb"><img src="' + esc(t.imageUrl) + '" alt="' + esc(t.name) + '" loading="lazy" /><span class="cat-pill">' + esc(t.category) + '</span></div>' +
+            '<div class="meta">' +
+              '<div class="row"><strong style="color:#F8FAFC;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(t.name) + '</strong></div>' +
+              '<div class="row" style="font-size:11px;color:#7C9486;"><span>' + esc(t.owner) + ' · ' + esc(t.licence) + '</span><span class="dots">' +
+                (t.palette || []).slice(0,4).map(c => '<span class="dot" style="background:' + esc(c) + '"></span>').join('') +
+              '</span></div>' +
+            '</div>' +
+          '</div>'
+        ).join('') +
+      '</div>';
+  }
+
+  function setQuery(v) { query = v; render(); }
+  function showAll() { vscode.postMessage({ action: 'showAll' }); }
+  function showCat(cat) { vscode.postMessage({ action: 'showCategory', category: cat }); }
+  function showDetail(id) { vscode.postMessage({ action: 'showDetail', templateId: id }); }
+  function useTpl(id) { vscode.postMessage({ action: 'useTemplate', templateId: id }); }
+  render();
+</script>
+</body>
+</html>`;
+	}
+}
+
+/**
+ * Explorer-style Nodal Store sidebar view.
+ * Lists "All Templates" and expandable system categories; clicking any category or template
+ * opens/refreshes the single reusable "Nodal Store" tab in the main editor area.
  */
 export class NodalTemplateStoreViewProvider implements vscode.WebviewViewProvider {
 	public static readonly viewId = 'nodal.templateStoreView';
@@ -376,72 +599,103 @@ export class NodalTemplateStoreViewProvider implements vscode.WebviewViewProvide
 <html lang="en">
 <head><meta charset="UTF-8"><style>
 * { box-sizing: border-box; }
-body { font-family: var(--vscode-font-family); color: #E2E8F0; background: transparent; padding: 10px; margin: 0; font-size: 12px; }
-.top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
-.badge { padding: 2px 7px; border-radius: 99px; background: rgba(34,197,94,0.14); color: #4ADE80; font-size: 10px; font-weight: 600; letter-spacing: 0.04em; }
-.search { width: 100%; background: #0B1017; border: 1px solid rgba(255,255,255,0.1); color: #F1F5F9; border-radius: 7px; padding: 6px 9px; font-size: 11.5px; outline: none; margin-bottom: 8px; }
-.chips { display: flex; gap: 5px; overflow-x: auto; padding-bottom: 6px; margin-bottom: 8px; }
-.chip { white-space: nowrap; background: rgba(255,255,255,0.04); color: #94A3B8; border: 1px solid rgba(255,255,255,0.08); border-radius: 99px; padding: 3px 9px; font-size: 10.5px; cursor: pointer; }
-.chip.active { background: rgba(34,197,94,0.16); color: #4ADE80; border-color: rgba(34,197,94,0.45); }
-.grid { display: flex; flex-direction: column; gap: 10px; }
-.shot { background: #0E141C; border: 1px solid rgba(255,255,255,0.08); border-radius: 10px; overflow: hidden; transition: border-color 140ms ease; }
-.shot:hover { border-color: rgba(255,255,255,0.22); }
-.thumb { position: relative; height: 132px; background: #080C12; overflow: hidden; }
-.thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.meta { padding: 8px 10px; display: flex; flex-direction: column; gap: 5px; }
-.row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-.title { font-weight: 600; font-size: 12px; color: #F8FAFC; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.use-btn { border: none; background: #22C55E; color: #051109; border-radius: 6px; padding: 3px 9px; font-size: 11px; font-weight: 600; cursor: pointer; flex-shrink: 0; }
-.dots { display: flex; gap: 3px; }
-.dot { width: 10px; height: 10px; border-radius: 50%; border: 1px solid rgba(255,255,255,0.22); }
+body { font-family: var(--vscode-font-family); color: #CBD5E1; background: transparent; padding: 6px 4px; margin: 0; font-size: 12px; user-select: none; }
+.section-hdr { padding: 4px 10px 6px; font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.06em; color: #7C9486; display: flex; align-items: center; justify-content: space-between; }
+.row { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 5px 10px; border-radius: 5px; cursor: pointer; }
+.row:hover { background: rgba(255,255,255,0.05); color: #F8FAFC; }
+.row.active { background: rgba(34,197,94,0.14); color: #4ADE80; font-weight: 600; }
+.row-left { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.count { font-size: 10px; padding: 1px 6px; border-radius: 99px; background: rgba(255,255,255,0.06); color: #94A3B8; flex-shrink: 0; }
+.children { margin-left: 16px; padding-left: 8px; border-left: 1px solid rgba(255,255,255,0.08); display: flex; flex-direction: column; gap: 1px; margin-top: 2px; margin-bottom: 4px; }
+.tpl-row { padding: 4px 8px; border-radius: 4px; cursor: pointer; font-size: 11.5px; color: #94A3B8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tpl-row:hover { background: rgba(255,255,255,0.05); color: #F8FAFC; }
+.tpl-row.active { background: rgba(34,197,94,0.14); color: #4ADE80; }
+.chev { display: inline-flex; transition: transform 140ms ease; color: #64748B; }
+.chev.open { transform: rotate(90deg); }
 </style></head>
 <body>
-	<div class="top">
-		<strong style="font-size:12.5px;letter-spacing:0.01em;">Nodal UI Store</strong>
-		<span class="badge">FREE</span>
+	<div class="section-hdr">
+		<span>Systems &amp; Templates</span>
+		<span style="color:#4ADE80;font-weight:600;">FREE</span>
 	</div>
-	<input id="q" class="search" placeholder="Search designs..." oninput="render()" />
-	<div class="chips" id="chips"></div>
-	<div class="grid" id="grid"></div>
+	<div id="tree"></div>
 	<script>
 		const vscode = acquireVsCodeApi();
 		const templates = ${cardsJson};
-		const cats = ['All Designs', ...Array.from(new Set(templates.map(t => t.category)))];
-		let activeCat = 'All Designs';
+		const categories = Array.from(new Set(templates.map(t => t.category)));
+		const expanded = new Set();
+		let selectedKey = 'all';
+
+		const chevSvg = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="9 18 15 12 9 6"/></svg>';
+		const gridSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>';
+		const folderSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>';
+
+		function esc(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+
 		function render() {
-			const q = (document.getElementById('q').value || '').trim().toLowerCase();
-			document.getElementById('chips').innerHTML = cats.map(c =>
-				'<button class="chip ' + (c === activeCat ? 'active' : '') + '" onclick="setCat(\\'' + c.replace(/'/g, "\\\\'") + '\\')">' + c + '</button>'
-			).join('');
-			const list = templates.filter(t =>
-				(activeCat === 'All Designs' || t.category === activeCat) &&
-				(!q || (t.name + ' ' + t.category + ' ' + t.owner).toLowerCase().includes(q))
-			);
-			document.getElementById('grid').innerHTML = list.map(t =>
-				'<div class="shot">' +
-					'<div class="thumb"><img src="' + t.imageUrl + '" alt="" loading="lazy" /></div>' +
-					'<div class="meta">' +
-						'<div class="row"><span class="title">' + t.name + '</span><button class="use-btn" onclick="useTpl(\\'' + t.id + '\\')">Use</button></div>' +
-						'<div class="row" style="font-size:10.5px;color:#64748B;"><span>' + t.owner + ' · ' + t.licence + '</span><span class="dots">' + t.palette.map(c => '<span class="dot" style="background:' + c + '"></span>').join('') + '</span></div>' +
-					'</div>' +
-				'</div>'
-			).join('');
+			let html =
+				'<div class="row ' + (selectedKey === 'all' ? 'active' : '') + '" onclick="openAll()">' +
+					'<span class="row-left">' + gridSvg + '<span class="label">All Templates</span></span>' +
+					'<span class="count">' + templates.length + '</span>' +
+				'</div>';
+
+			for (const cat of categories) {
+				const items = templates.filter(t => t.category === cat);
+				const isOpen = expanded.has(cat);
+				const safeCat = cat.replace(/'/g, "\\\\'");
+				html +=
+					'<div class="row ' + (selectedKey === 'cat:' + cat ? 'active' : '') + '" onclick="openCat(\\'' + safeCat + '\\')">' +
+						'<span class="row-left">' +
+							'<span class="chev ' + (isOpen ? 'open' : '') + '">' + chevSvg + '</span>' +
+							folderSvg +
+							'<span class="label">' + esc(cat) + '</span>' +
+						'</span>' +
+						'<span class="count">' + items.length + '</span>' +
+					'</div>';
+				if (isOpen) {
+					html += '<div class="children">' +
+						items.map(t =>
+							'<div class="tpl-row ' + (selectedKey === 'tpl:' + t.id ? 'active' : '') + '" title="' + esc(t.name) + '" onclick="openTpl(\\'' + esc(t.id) + '\\')">' + esc(t.name) + '</div>'
+						).join('') +
+					'</div>';
+				}
+			}
+			document.getElementById('tree').innerHTML = html;
 		}
-		function setCat(c) { activeCat = c; render(); }
-		function useTpl(id) {
-			const t = templates.find(x => x.id === id);
-			if (t) vscode.postMessage({ action: 'useTemplate', template: t });
+
+		function openAll() {
+			selectedKey = 'all';
+			render();
+			vscode.postMessage({ mode: 'all' });
+		}
+		function openCat(cat) {
+			if (expanded.has(cat) && selectedKey === 'cat:' + cat) {
+				expanded.delete(cat);
+			} else {
+				expanded.add(cat);
+			}
+			selectedKey = 'cat:' + cat;
+			render();
+			vscode.postMessage({ mode: 'category', category: cat });
+		}
+		function openTpl(id) {
+			selectedKey = 'tpl:' + id;
+			render();
+			vscode.postMessage({ mode: 'detail', templateId: id });
 		}
 		render();
 	</script>
 </body>
 </html>`;
 
-		webviewView.webview.onDidReceiveMessage(async message => {
-			if (message.action === 'useTemplate' && message.template) {
-				const t = message.template as NodalTemplateCard;
-				const prompt = `Build a responsive Next.js page inspired by template "${t.name}" (id: ${t.id}, owner: ${t.owner}, licence: ${t.licence}, palette: ${t.palette.join(', ')}, fonts: ${t.fonts}). First propose a plan with propose_plan and wait for my approval before creating files.`;
-				await vscode.commands.executeCommand('workbench.action.chat.open', { query: `@nodal ${prompt}` });
+		webviewView.webview.onDidReceiveMessage(message => {
+			if (!message || typeof message !== 'object') {
+				return;
+			}
+			const state = message as NodalStoreTabState;
+			if (state.mode === 'all' || state.mode === 'category' || state.mode === 'detail') {
+				NodalStoreEditorPanel.show(state);
 			}
 		});
 	}

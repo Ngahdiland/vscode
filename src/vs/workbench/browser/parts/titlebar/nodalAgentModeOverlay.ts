@@ -28,7 +28,30 @@ export interface NodalAuthOverlayState {
 	modelUsage?: NodalModelUsageRow[];
 }
 
-type RightTabId = 'review' | 'files' | 'web' | 'terminal' | 'plugins' | 'templates' | 'suggestions' | 'tasks';
+type RightTabId = 'launcher' | 'review' | 'files' | 'web' | 'terminal' | 'plugins' | 'templates' | 'suggestions' | 'tasks';
+type MainScreenView = 'chat' | 'plugins';
+
+interface GitChangeEntry {
+	status: string;
+	path: string;
+}
+
+interface GitCommitEntry {
+	hash: string;
+	shortHash: string;
+	subject: string;
+	author: string;
+	relativeDate: string;
+}
+
+interface GitStatusState {
+	loading: boolean;
+	isGitRepo: boolean;
+	branch: string;
+	changes: GitChangeEntry[];
+	commits: GitCommitEntry[];
+	error?: string;
+}
 type SettingsTabId = 'themes' | 'models' | 'permissions' | 'rulebook' | 'account';
 type TopMenuId = 'workspace' | 'view' | 'window' | null;
 
@@ -156,7 +179,20 @@ let overlayVisible = false;
 let leftRailOpen = true;
 let overviewPopupOpen = false;
 let rightDrawerOpen = false;
-let currentRightTab: RightTabId = 'terminal';
+let currentRightTab: RightTabId = 'launcher';
+let mainScreenView: MainScreenView = 'chat';
+let pluginTabMode: 'marketplace' | 'installed' = 'marketplace';
+let gitCommitMessageDraft = '';
+let gitCommitBusy = false;
+let gitCommitFeedback = '';
+let gitState: GitStatusState = {
+	loading: false,
+	isGitRepo: false,
+	branch: '',
+	changes: [],
+	commits: []
+};
+let resizeListenerBound = false;
 let openTopMenu: TopMenuId = null;
 let openProjectMenuId: string | null = null;
 let settingsModalOpen = false;
@@ -180,6 +216,8 @@ let leftWidth = loadSavedNumber(LEFT_WIDTH_KEY, 264, 180, 440);
 let rightWidth = loadSavedNumber(RIGHT_WIDTH_KEY, 520, 300, Math.floor((globalThis.innerWidth || 1280) * 0.60));
 let animateLeftOpen = false;
 let animateRightOpen = false;
+let animateLeftClose = false;
+let animateRightClose = false;
 
 let workspaceInfo = { name: 'Nodal Workspace', path: '' };
 let activeProjectId = 'proj_active';
@@ -394,9 +432,248 @@ function syncWorkspaceProject(name: string, folderPath: string): ProjectItem {
 	return match;
 }
 
+const SMALL_VIEWPORT_BREAKPOINT = 1000;
+const MIN_CENTER_SAFE_WIDTH = 360;
+
+function isSmallViewport(): boolean {
+	return (globalThis.innerWidth || 1280) <= SMALL_VIEWPORT_BREAKPOINT;
+}
+
+function getMaxRightWidth(): number {
+	const vw = globalThis.innerWidth || 1280;
+	const safeCap = Math.max(240, vw - MIN_CENTER_SAFE_WIDTH);
+	if (vw <= SMALL_VIEWPORT_BREAKPOINT) {
+		return Math.min(safeCap, Math.floor(vw * 0.55));
+	}
+	const leftReserve = leftRailOpen ? 180 : 0;
+	return Math.max(260, Math.min(Math.floor(vw * 0.60), vw - MIN_CENTER_SAFE_WIDTH - leftReserve));
+}
+
 function getClampedRightWidth(): number {
-	const max60 = Math.max(300, Math.floor((globalThis.innerWidth || 1280) * 0.60));
-	return Math.min(max60, Math.max(300, rightWidth));
+	const maxW = getMaxRightWidth();
+	return Math.min(maxW, Math.max(240, rightWidth));
+}
+
+function getMaxLeftWidth(): number {
+	const vw = globalThis.innerWidth || 1280;
+	const safeCap = Math.max(180, vw - MIN_CENTER_SAFE_WIDTH);
+	if (vw <= SMALL_VIEWPORT_BREAKPOINT) {
+		return Math.min(safeCap, Math.floor(vw * 0.38), 290);
+	}
+	const max30 = Math.max(180, Math.floor(vw * 0.30));
+	if (rightDrawerOpen) {
+		const rightW = getClampedRightWidth();
+		const max60 = getMaxRightWidth();
+		const safeRemaining = Math.max(180, vw - rightW - MIN_CENTER_SAFE_WIDTH);
+		// When right panel is at/near its 60% limit, cap left panel at 20%
+		if (rightW >= Math.floor(max60 * 0.96)) {
+			return Math.max(180, Math.min(Math.floor(vw * 0.20), safeRemaining));
+		}
+		const remaining80 = Math.floor(vw * 0.80) - rightW;
+		return Math.max(180, Math.min(max30, remaining80, safeRemaining));
+	}
+	return Math.min(max30, safeCap);
+}
+
+function getClampedLeftWidth(): number {
+	return Math.min(getMaxLeftWidth(), Math.max(180, leftWidth));
+}
+
+let lastViewportWidth = globalThis.innerWidth || 1280;
+
+function ensureResponsiveResizeListener(): void {
+	if (resizeListenerBound) {
+		return;
+	}
+	resizeListenerBound = true;
+	if (isSmallViewport()) {
+		leftRailOpen = false;
+		rightDrawerOpen = false;
+	}
+	globalThis.window?.addEventListener?.('resize', () => {
+		const vw = globalThis.innerWidth || 1280;
+		const crossedIntoSmall = vw <= SMALL_VIEWPORT_BREAKPOINT && lastViewportWidth > SMALL_VIEWPORT_BREAKPOINT;
+		lastViewportWidth = vw;
+		if (!overlayVisible) {
+			return;
+		}
+		// When reducing screen or snapping to split-screen (<= 1000px), collapse both sidebars cleanly
+		if (crossedIntoSmall) {
+			leftRailOpen = false;
+			rightDrawerOpen = false;
+		} else if (vw <= SMALL_VIEWPORT_BREAKPOINT && leftRailOpen && rightDrawerOpen) {
+			rightDrawerOpen = false;
+		}
+		leftWidth = getClampedLeftWidth();
+		rightWidth = getClampedRightWidth();
+		renderOverlay();
+	});
+}
+
+async function refreshGitState(): Promise<void> {
+	if (!commandServiceRef) {
+		return;
+	}
+	const activePath = getActiveProject()?.path || workspaceInfo.path || '';
+	gitState = { ...gitState, loading: true, error: undefined };
+	renderOverlay();
+	try {
+		const res = await commandServiceRef.executeCommand<{
+			isGitRepo: boolean;
+			branch: string;
+			changes: GitChangeEntry[];
+			commits: GitCommitEntry[];
+			error?: string;
+		}>('nodal.internal.gitStatusAndLog', activePath);
+		if (res) {
+			gitState = {
+				loading: false,
+				isGitRepo: Boolean(res.isGitRepo),
+				branch: res.branch || '',
+				changes: Array.isArray(res.changes) ? res.changes : [],
+				commits: Array.isArray(res.commits) ? res.commits : [],
+				error: res.error
+			};
+		} else {
+			gitState = { loading: false, isGitRepo: false, branch: '', changes: [], commits: [] };
+		}
+	} catch (err) {
+		gitState = {
+			loading: false,
+			isGitRepo: false,
+			branch: '',
+			changes: [],
+			commits: [],
+			error: err instanceof Error ? err.message : String(err)
+		};
+	}
+	renderOverlay();
+}
+
+function renderMainPluginsView(): string {
+	const q = pluginSearchQuery.trim().toLowerCase();
+	const visibleTopPlugins = TOP_AGENT_PLUGINS
+		.map((p, idx) => ({ p, idx }))
+		.filter(({ p }) => {
+			if (pluginTabMode === 'installed' && !p.active) {
+				return false;
+			}
+			if (!q) {
+				return true;
+			}
+			return p.name.toLowerCase().includes(q) || p.desc.toLowerCase().includes(q);
+		});
+
+	if (selectedPluginIdx !== null && TOP_AGENT_PLUGINS[selectedPluginIdx]) {
+		const p = TOP_AGENT_PLUGINS[selectedPluginIdx];
+		return `
+			<div style="flex:1;overflow-y:auto;padding:28px 36px;display:flex;justify-content:center;min-height:0;">
+				<div style="width:100%;max-width:780px;display:flex;flex-direction:column;gap:20px;">
+					<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+						<button class="nodal-pill" style="padding:5px 12px;font-size:12px;" data-openplugin="-1">${ICONS.back}<span>Back to Plugins</span></button>
+						<button class="nodal-pill" style="padding:5px 12px;font-size:12px;" data-action="closePluginsMain">Back to Chat</button>
+					</div>
+					<div style="display:flex;align-items:flex-start;justify-content:space-between;gap:16px;padding:22px;border-radius:14px;background:#0D131D;border:1px solid rgba(255,255,255,0.08);">
+						<div style="display:flex;align-items:center;gap:16px;min-width:0;">
+							<span style="width:56px;height:56px;border-radius:14px;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.1);display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;">${p.logo}</span>
+							<div style="min-width:0;">
+								<div style="font-size:20px;font-weight:700;color:#F8FAFC;">${escapeHtml(p.name)}</div>
+								<div style="font-size:13px;color:#94A3B8;margin-top:4px;line-height:1.45;">${escapeHtml(p.desc)}</div>
+							</div>
+						</div>
+						<button class="nodal-btn-green" style="padding:8px 18px;font-size:12.5px;flex-shrink:0;${p.active ? 'background:rgba(34,197,94,0.14);color:#4ADE80;border:1px solid rgba(34,197,94,0.4);' : ''}" data-toggleplugin="${selectedPluginIdx}">${p.active ? 'Installed' : '+ Add'}</button>
+					</div>
+					<div style="padding:18px 20px;border-radius:12px;background:#0B1018;border:1px solid rgba(255,255,255,0.08);font-size:13px;color:#CBD5E1;line-height:1.6;">
+						<div style="font-size:11px;text-transform:uppercase;letter-spacing:0.06em;color:#64748B;margin-bottom:8px;font-weight:600;">Overview</div>
+						${p.active
+							? 'Connected and active in Nodal Agent. Tools, skills, and context providers from this plugin are enabled for your workspace.'
+							: 'Click + Add to connect this plugin and enable its tools, skills, and MCP servers inside Nodal Agent.'}
+					</div>
+					<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px;padding:16px 20px;border-radius:12px;background:#0B1018;border:1px solid rgba(255,255,255,0.08);font-size:12px;">
+						<div><div style="color:#64748B;font-size:10.5px;">Developer</div><div style="color:#E2E8F0;font-weight:600;margin-top:3px;">${escapeHtml(p.name)} / DACdraft</div></div>
+						<div><div style="color:#64748B;font-size:10.5px;">Version</div><div style="color:#E2E8F0;font-weight:600;margin-top:3px;">2.0.0</div></div>
+						<div><div style="color:#64748B;font-size:10.5px;">Status</div><div style="color:${p.active ? '#4ADE80' : '#94A3B8'};font-weight:600;margin-top:3px;">${p.active ? 'Active' : 'Available'}</div></div>
+					</div>
+				</div>
+			</div>
+		`;
+	}
+
+	return `
+		<div style="flex:1;overflow-y:auto;padding:28px 36px;display:flex;justify-content:center;min-height:0;">
+			<div style="width:100%;max-width:860px;display:flex;flex-direction:column;gap:20px;">
+				<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+					<div>
+						<div style="font-size:20px;font-weight:700;color:#F8FAFC;">Plugins &amp; Customizations</div>
+						<div style="font-size:12px;color:#94A3B8;margin-top:2px;">Connect tools, cloud platforms, and Open VSX extensions to Nodal Agent.</div>
+					</div>
+					<div style="display:flex;align-items:center;gap:8px;">
+						<div style="display:inline-flex;padding:3px;border-radius:9px;background:#0E141D;border:1px solid rgba(255,255,255,0.08);">
+							<button class="nodal-pill" style="padding:4px 12px;font-size:11.5px;border:none;background:${pluginTabMode === 'marketplace' ? 'rgba(34,197,94,0.16)' : 'transparent'};color:${pluginTabMode === 'marketplace' ? '#4ADE80' : '#94A3B8'};" data-plugintab="marketplace">Marketplace</button>
+							<button class="nodal-pill" style="padding:4px 12px;font-size:11.5px;border:none;background:${pluginTabMode === 'installed' ? 'rgba(34,197,94,0.16)' : 'transparent'};color:${pluginTabMode === 'installed' ? '#4ADE80' : '#94A3B8'};" data-plugintab="installed">Installed (${TOP_AGENT_PLUGINS.filter(p => p.active).length})</button>
+						</div>
+						<button class="nodal-pill" style="padding:5px 12px;font-size:11.5px;" data-action="closePluginsMain">Back to Chat</button>
+					</div>
+				</div>
+
+				<form id="nodalVsxSearchForm" style="display:flex;gap:8px;">
+					<input id="nodalVsxSearchInput" type="text" value="${escapeHtml(pluginSearchQuery)}" placeholder="Search plugins or Open VSX extensions (e.g. vercel, tailwind, prisma)..." style="flex:1;padding:10px 14px;border-radius:10px;border:1px solid rgba(255,255,255,0.1);background:#0E141D;color:#F1F5F9;font-size:13px;outline:none;" />
+					<button type="submit" class="nodal-pill" style="padding:0 14px;" title="Search">${ICONS.search}<span>Search</span></button>
+				</form>
+
+				<div>
+					<div style="font-size:13px;font-weight:600;color:#F8FAFC;margin-bottom:4px;">Agent Plugins</div>
+					<div style="font-size:12px;color:#64748B;margin-bottom:12px;">Click any plugin to inspect details, capabilities, and status.</div>
+					${visibleTopPlugins.length === 0
+						? '<div style="font-size:12.5px;color:#94A3B8;padding:14px 0;">No matching plugins found.</div>'
+						: `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:10px;">
+							${visibleTopPlugins.map(({ p, idx }) => `
+								<div class="nodal-plugin-card" style="cursor:pointer;padding:12px 14px;" data-openplugin="${idx}">
+									<div style="display:flex;align-items:center;gap:12px;min-width:0;">
+										<span style="width:34px;height:34px;border-radius:9px;background:rgba(255,255,255,0.05);display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;">${p.logo}</span>
+										<div style="min-width:0;">
+											<div style="font-weight:600;font-size:13px;color:#F8FAFC;">${escapeHtml(p.name)}</div>
+											<div style="font-size:11.5px;color:#94A3B8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(p.desc)}</div>
+										</div>
+									</div>
+									<button class="nodal-pill" style="padding:4px 10px;font-size:11px;flex-shrink:0;${p.active ? 'border-color:rgba(34,197,94,0.45);background:rgba(34,197,94,0.14);color:#4ADE80;' : ''}" data-toggleplugin="${idx}">${p.active ? 'Installed' : '+ Add'}</button>
+								</div>
+							`).join('')}
+						</div>`
+					}
+				</div>
+
+				${pluginTabMode === 'marketplace' ? `
+				<div>
+					<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
+						<span style="font-size:13px;font-weight:600;color:#F8FAFC;">Open VSX Extensions</span>
+						<a href="https://open-vsx.org/" target="_blank" rel="noreferrer" style="font-size:11.5px;color:#4ADE80;text-decoration:none;">Browse open-vsx.org</a>
+					</div>
+					${openVsxLoading
+						? '<div style="font-size:12.5px;color:#94A3B8;padding:10px 0;">Searching Open VSX...</div>'
+						: openVsxResults.length === 0
+							? '<div style="font-size:12.5px;color:#94A3B8;padding:6px 0;">Search above to browse Open VSX extensions.</div>'
+							: `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:10px;">${openVsxResults.map(ext => `
+								<div class="nodal-plugin-card" style="padding:12px 14px;">
+									<div style="display:flex;align-items:center;gap:10px;min-width:0;">
+										${ext.iconUrl
+											? `<img src="${escapeHtml(ext.iconUrl)}" alt="" style="width:28px;height:28px;border-radius:6px;object-fit:contain;flex-shrink:0;background:rgba(255,255,255,0.04);" />`
+											: `<span style="width:28px;height:28px;border-radius:6px;background:rgba(34,197,94,0.14);color:#4ADE80;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;">${ICONS.plugins}</span>`
+										}
+										<div style="min-width:0;">
+											<div style="font-weight:600;font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(ext.name)} <span style="font-weight:400;color:#64748B;font-size:10.5px;">v${escapeHtml(ext.version)}</span></div>
+											<div style="font-size:11.5px;color:#94A3B8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(ext.description || ext.publisher)}</div>
+										</div>
+									</div>
+									<button class="nodal-pill" style="padding:4px 10px;font-size:11px;border-color:rgba(34,197,94,0.4);color:#4ADE80;flex-shrink:0;" data-installext="${escapeHtml(ext.id)}">Install</button>
+								</div>
+							`).join('')}</div>`
+					}
+				</div>
+				` : ''}
+			</div>
+		</div>
+	`;
 }
 
 function loadSavedNumber(key: string, fallback: number, min: number, max: number): number {
@@ -841,8 +1118,22 @@ function ensureStyles(): void {
 	width: 0 !important; opacity: 0; transform: translateX(24px); border-left-color: transparent; pointer-events: none;
 }
 .nodal-am-center {
-	flex: 1; min-width: 260px; display: flex; flex-direction: column; background: #090D12; position: relative;
+	flex: 1; min-width: 340px; display: flex; flex-direction: column; background: #090D12; position: relative; overflow: hidden;
 }
+.nodal-launcher-item {
+	display: flex; align-items: center; gap: 12px; width: 100%;
+	padding: 9px 14px; border: none; background: transparent; border-radius: 8px;
+	color: #CBD5E1; font-size: 13px; font-weight: 500; cursor: pointer; text-align: left;
+	transition: background 150ms ease, color 150ms ease, transform 150ms ease;
+}
+.nodal-launcher-item:hover {
+	background: rgba(255, 255, 255, 0.06); color: #F8FAFC; transform: translateX(3px);
+}
+.nodal-launcher-item .nodal-li-icon {
+	display: inline-flex; align-items: center; justify-content: center; color: #64748B;
+	transition: color 150ms ease;
+}
+.nodal-launcher-item:hover .nodal-li-icon { color: #4ADE80; }
 
 /* Overview popup capped at max-height: 270px */
 .nodal-overview-popup {
@@ -1170,6 +1461,33 @@ function renderFileTreeNodes(node: FileTreeNode, depth: number): string {
 }
 
 function renderRightDrawerBody(): string {
+	if (currentRightTab === 'launcher') {
+		const launcherItems: Array<{ id: RightTabId; icon: string; title: string }> = [
+			{ id: 'terminal', icon: ICONS.terminal, title: 'Terminal' },
+			{ id: 'review', icon: ICONS.review, title: 'Review & Git' },
+			{ id: 'files', icon: ICONS.folder, title: 'Files' },
+			{ id: 'web', icon: ICONS.web, title: 'Browser & Canvas' },
+			{ id: 'templates', icon: ICONS.suggestions, title: 'UI Templates' },
+			{ id: 'tasks', icon: ICONS.tasks, title: 'Background Tasks' },
+			{ id: 'suggestions', icon: ICONS.suggestions, title: 'Suggestions' }
+		];
+		return `
+			<div style="height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:16px 12px;">
+				<div style="width:100%;max-width:240px;display:flex;flex-direction:column;gap:2px;">
+					${launcherItems.map(item => `
+						<div class="nodal-launcher-item" role="button" tabindex="0" data-rtab="${item.id}">
+							<span class="nodal-li-icon">${item.icon}</span>
+							<span>${item.title}</span>
+						</div>
+					`).join('')}
+					<div class="nodal-launcher-item" role="button" tabindex="0" data-action="openPluginsMain">
+						<span class="nodal-li-icon">${ICONS.plugins}</span>
+						<span>Plugins</span>
+					</div>
+				</div>
+			</div>
+		`;
+	}
 	if (currentRightTab === 'terminal') {
 		const activeProj = getActiveProject();
 		const activePath = activeProj?.path || workspaceInfo.path || workspaceInfo.name;
@@ -1393,33 +1711,86 @@ function renderRightDrawerBody(): string {
 	}
 	if (currentRightTab === 'review') {
 		return `
-			<div style="display:flex;flex-direction:column;gap:10px;height:100%;">
-				<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-					<span style="font-size:12px;font-weight:600;color:#F8FAFC;">Changed Files (${reviewDiffs.length})</span>
-					<div style="display:flex;gap:6px;">
-						<button class="nodal-pill" style="padding:3px 9px;font-size:11px;" data-action="refreshReview">Refresh</button>
-						${reviewRunId ? `<button class="nodal-pill" style="padding:3px 9px;font-size:11px;border-color:rgba(245,158,11,0.45);color:#FCD34D;" data-action="undoLastRun">1-Click Undo</button>` : ''}
+			<div style="display:flex;flex-direction:column;gap:14px;height:100%;overflow-y:auto;">
+				<div style="display:flex;flex-direction:column;gap:8px;padding:10px;border-radius:10px;background:#0A1017;border:1px solid rgba(255,255,255,0.08);">
+					<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+						<div style="display:flex;align-items:center;gap:6px;min-width:0;">
+							<span style="font-size:12px;font-weight:600;color:#F8FAFC;">Git Version Control</span>
+							${gitState.isGitRepo && gitState.branch ? `<span style="font-size:10px;padding:2px 7px;border-radius:99px;background:rgba(34,197,94,0.14);color:#4ADE80;font-family:Consolas,monospace;">${escapeHtml(gitState.branch)}</span>` : ''}
+						</div>
+						<button class="nodal-pill" style="padding:3px 9px;font-size:11px;" data-action="refreshGit">${gitState.loading ? 'Loading...' : 'Refresh'}</button>
 					</div>
-				</div>
-				${reviewDiffs.length === 0
-					? '<div style="color:#94A3B8;font-size:12px;padding:12px 0;">No file edits recorded in this session yet. Unified diffs and 1-click Undo snapshots appear here automatically as Nodal Agent edits files.</div>'
-					: `<div style="flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:10px;">
-						${reviewDiffs.map(item => `
-							<div style="border:1px solid rgba(255,255,255,0.08);border-radius:9px;overflow:hidden;background:#070B10;">
-								<div style="padding:6px 10px;background:rgba(255,255,255,0.03);border-bottom:1px solid rgba(255,255,255,0.06);display:flex;align-items:center;justify-content:space-between;font-family:Consolas,monospace;font-size:11.5px;">
-									<span style="color:#E2E8F0;">${escapeHtml(item.path)}</span>
-									<span style="font-size:10px;color:${item.existedBefore ? '#38BDF8' : '#4ADE80'};">${item.existedBefore ? 'Modified' : 'Created'}</span>
-								</div>
-								<pre style="margin:0;padding:8px 10px;font-family:Consolas,monospace;font-size:11px;overflow-x:auto;line-height:1.45;">${item.diff.split('\n').map(line => {
-									const color = line.startsWith('+') && !line.startsWith('+++') ? '#4ADE80'
-										: line.startsWith('-') && !line.startsWith('---') ? '#F87171'
-										: line.startsWith('@@') ? '#38BDF8' : '#94A3B8';
-									return `<span style="color:${color};">${escapeHtml(line)}</span>`;
-								}).join('\n')}</pre>
+					${gitState.error ? `<div style="font-size:11px;color:#FCA5A5;">${escapeHtml(gitState.error)}</div>` : ''}
+					${!gitState.isGitRepo && !gitState.loading
+						? '<div style="font-size:11.5px;color:#94A3B8;">Current folder is not a Git repository (or Git is unavailable).</div>'
+						: `
+						<form id="nodalGitCommitForm" style="display:flex;flex-direction:column;gap:6px;">
+							<input id="nodalGitCommitMsg" type="text" value="${escapeHtml(gitCommitMessageDraft)}" placeholder="Commit message (stages & commits all changes)..." style="width:100%;padding:7px 9px;border-radius:7px;border:1px solid rgba(255,255,255,0.1);background:#070B10;color:#F1F5F9;font-size:11.5px;outline:none;" />
+							<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+								<span style="font-size:10.5px;color:#94A3B8;">${gitState.changes.length} uncommitted change${gitState.changes.length === 1 ? '' : 's'}</span>
+								<button type="submit" class="nodal-btn-green" style="padding:4px 12px;font-size:11px;" ${gitCommitBusy ? 'disabled' : ''}>${gitCommitBusy ? 'Committing...' : 'Commit Changes'}</button>
 							</div>
-						`).join('')}
-					</div>`
-				}
+							${gitCommitFeedback ? `<div style="font-size:11px;color:#4ADE80;">${escapeHtml(gitCommitFeedback)}</div>` : ''}
+						</form>
+						${gitState.changes.length > 0 ? `
+							<div style="display:flex;flex-direction:column;gap:3px;max-height:130px;overflow-y:auto;padding-top:4px;border-top:1px solid rgba(255,255,255,0.06);">
+								${gitState.changes.map(ch => `
+									<div style="display:flex;align-items:center;gap:7px;font-family:Consolas,monospace;font-size:11px;">
+										<span style="min-width:20px;color:${ch.status.includes('?') || ch.status.includes('A') ? '#4ADE80' : ch.status.includes('D') ? '#F87171' : '#38BDF8'};font-weight:600;">${escapeHtml(ch.status)}</span>
+										<span style="color:#CBD5E1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(ch.path)}</span>
+									</div>
+								`).join('')}
+							</div>
+						` : ''}
+						<div style="padding-top:6px;border-top:1px solid rgba(255,255,255,0.06);">
+							<div style="font-size:10.5px;text-transform:uppercase;letter-spacing:0.05em;color:#64748B;margin-bottom:6px;font-weight:600;">Commit History (${gitState.commits.length})</div>
+							${gitState.commits.length === 0
+								? '<div style="font-size:11px;color:#64748B;">No commits yet.</div>'
+								: `<div style="display:flex;flex-direction:column;gap:5px;max-height:180px;overflow-y:auto;">
+									${gitState.commits.map(c => `
+										<div style="padding:6px 8px;border-radius:7px;background:#070B10;border:1px solid rgba(255,255,255,0.05);display:flex;flex-direction:column;gap:2px;">
+											<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+												<span style="font-size:11.5px;color:#E2E8F0;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(c.subject)}</span>
+												<span style="font-family:Consolas,monospace;font-size:10px;color:#4ADE80;flex-shrink:0;">${escapeHtml(c.shortHash)}</span>
+											</div>
+											<div style="font-size:10px;color:#64748B;">${escapeHtml(c.author)} · ${escapeHtml(c.relativeDate)}</div>
+										</div>
+									`).join('')}
+								</div>`
+							}
+						</div>
+						`
+					}
+				</div>
+
+				<div style="display:flex;flex-direction:column;gap:8px;">
+					<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+						<span style="font-size:12px;font-weight:600;color:#F8FAFC;">Agent Session Diffs (${reviewDiffs.length})</span>
+						<div style="display:flex;gap:6px;">
+							<button class="nodal-pill" style="padding:3px 9px;font-size:11px;" data-action="refreshReview">Refresh</button>
+							${reviewRunId ? `<button class="nodal-pill" style="padding:3px 9px;font-size:11px;border-color:rgba(245,158,11,0.45);color:#FCD34D;" data-action="undoLastRun">1-Click Undo</button>` : ''}
+						</div>
+					</div>
+					${reviewDiffs.length === 0
+						? '<div style="color:#94A3B8;font-size:11.5px;padding:6px 0;">No agent file edits recorded in this session yet.</div>'
+						: `<div style="display:flex;flex-direction:column;gap:10px;">
+							${reviewDiffs.map(item => `
+								<div style="border:1px solid rgba(255,255,255,0.08);border-radius:9px;overflow:hidden;background:#070B10;">
+									<div style="padding:6px 10px;background:rgba(255,255,255,0.03);border-bottom:1px solid rgba(255,255,255,0.06);display:flex;align-items:center;justify-content:space-between;font-family:Consolas,monospace;font-size:11.5px;">
+										<span style="color:#E2E8F0;">${escapeHtml(item.path)}</span>
+										<span style="font-size:10px;color:${item.existedBefore ? '#38BDF8' : '#4ADE80'};">${item.existedBefore ? 'Modified' : 'Created'}</span>
+									</div>
+									<pre style="margin:0;padding:8px 10px;font-family:Consolas,monospace;font-size:11px;overflow-x:auto;line-height:1.45;">${item.diff.split('\n').map(line => {
+										const color = line.startsWith('+') && !line.startsWith('+++') ? '#4ADE80'
+											: line.startsWith('-') && !line.startsWith('---') ? '#F87171'
+											: line.startsWith('@@') ? '#38BDF8' : '#94A3B8';
+										return `<span style="color:${color};">${escapeHtml(line)}</span>`;
+									}).join('\n')}</pre>
+								</div>
+							`).join('')}
+						</div>`
+					}
+				</div>
 			</div>
 		`;
 	}
@@ -2016,11 +2387,10 @@ function renderOverlay(): void {
 	}
 
 	const tabs: Array<{ id: RightTabId; icon: string; label: string }> = [
-		{ id: 'review', icon: ICONS.review, label: 'Review' },
+		{ id: 'review', icon: ICONS.review, label: 'Review & Git' },
 		{ id: 'files', icon: ICONS.folder, label: 'Files' },
 		{ id: 'web', icon: ICONS.web, label: 'Web' },
 		{ id: 'terminal', icon: ICONS.terminal, label: 'Terminal' },
-		{ id: 'plugins', icon: ICONS.plugins, label: 'Plugins' },
 		{ id: 'templates', icon: ICONS.suggestions, label: 'Templates' },
 		{ id: 'suggestions', icon: ICONS.suggestions, label: 'Suggestions' },
 		{ id: 'tasks', icon: ICONS.tasks, label: 'Tasks' }
@@ -2029,10 +2399,10 @@ function renderOverlay(): void {
 	const overviewPopupHtml = overviewPopupOpen ? `
 		<div class="nodal-overview-popup">
 			<div style="font-size:10.5px;font-weight:600;color:#64748B;text-transform:uppercase;letter-spacing:0.05em;padding:3px 8px;">Overview</div>
-			<button class="nodal-nav-btn" data-rtab="review">${ICONS.review}<span>Review</span></button>
+			<button class="nodal-nav-btn" data-rtab="review">${ICONS.review}<span>Review &amp; Git</span></button>
 			<button class="nodal-nav-btn" data-rtab="files">${ICONS.folder}<span>Files</span></button>
 			<button class="nodal-nav-btn" data-rtab="terminal">${ICONS.terminal}<span>Terminal</span></button>
-			<button class="nodal-nav-btn" data-rtab="plugins">${ICONS.plugins}<span>Plugins (Open VSX)</span></button>
+			<button class="nodal-nav-btn" data-action="openPluginsMain">${ICONS.plugins}<span>Plugins (Open VSX)</span></button>
 			<button class="nodal-nav-btn" data-rtab="templates">${ICONS.suggestions}<span>Template Store</span></button>
 			<button class="nodal-nav-btn" data-rtab="web">${ICONS.web}<span>Browser &amp; Canvas</span></button>
 			<button class="nodal-nav-btn" data-rtab="suggestions">${ICONS.suggestions}<span>Suggestions</span></button>
@@ -2051,14 +2421,16 @@ function renderOverlay(): void {
 		});
 	const sortedProjects = filteredProjects;
 
+	ensureResponsiveResizeListener();
+	const clampedLeft = getClampedLeftWidth();
 	const clampedRight = getClampedRightWidth();
-	const leftStartCollapsed = !leftRailOpen || animateLeftOpen;
-	const rightStartCollapsed = !rightDrawerOpen || animateRightOpen;
+	const leftStartCollapsed = (!leftRailOpen && !animateLeftClose) || animateLeftOpen;
+	const rightStartCollapsed = (!rightDrawerOpen && !animateRightClose) || animateRightOpen;
 
 	setSafeHtml(root, `
 		${renderTopMenubar()}
 		<div class="nodal-am-shell">
-			<aside id="nodalLeftRail" class="nodal-am-left ${leftStartCollapsed ? 'collapsed' : ''}" style="width:${leftWidth}px;">
+			<aside id="nodalLeftRail" class="nodal-am-left ${leftStartCollapsed ? 'collapsed' : ''}" style="width:${clampedLeft}px;">
 				<div style="display:flex;align-items:center;justify-content:space-between;padding:2px 4px 6px;">
 					<span style="font-weight:600;font-size:13px;">Nodal</span>
 					<div style="display:flex;align-items:center;gap:2px;">
@@ -2073,7 +2445,7 @@ function renderOverlay(): void {
 				` : ''}
 
 				<button class="nodal-nav-btn primary" data-action="newChat">${ICONS.plus}<span>New Conversation</span></button>
-				<button class="nodal-nav-btn" data-rtab="plugins">${ICONS.plugins}<span>Plugins &amp; Open VSX</span></button>
+				<button class="nodal-nav-btn ${mainScreenView === 'plugins' ? 'active' : ''}" style="${mainScreenView === 'plugins' ? 'background:rgba(34,197,94,0.12);color:#F8FAFC;' : ''}" data-action="openPluginsMain">${ICONS.plugins}<span>Plugins &amp; Open VSX</span></button>
 				<button class="nodal-nav-btn" data-rtab="suggestions">${ICONS.suggestions}<span>Suggestions</span></button>
 
 				<div style="display:flex;align-items:center;justify-content:space-between;padding:10px 8px 2px;">
@@ -2138,7 +2510,7 @@ function renderOverlay(): void {
 				</div>
 
 				<div style="border-top:1px solid rgba(255,255,255,0.07);padding-top:8px;display:flex;flex-direction:column;gap:4px;">
-					<button class="nodal-nav-btn" style="justify-content:space-between;" data-rtab="plugins">
+					<button class="nodal-nav-btn" style="justify-content:space-between;${mainScreenView === 'plugins' ? 'background:rgba(34,197,94,0.12);color:#F8FAFC;' : ''}" data-action="openPluginsMain">
 						<span style="display:inline-flex;align-items:center;gap:8px;">${ICONS.plugins}<span>Plugins (Open VSX)</span></span>
 						<span style="font-size:10.5px;color:#38BDF8;">${TOP_AGENT_PLUGINS.filter(p => p.active).length}</span>
 					</button>
@@ -2165,7 +2537,7 @@ function renderOverlay(): void {
 					</div>
 				</header>
 
-				${(() => {
+				${mainScreenView === 'plugins' ? renderMainPluginsView() : (() => {
 					const activeChat = getActiveChat();
 					const msgs = activeChat?.messages ?? [];
 					const hasMsgs = msgs.length > 0;
@@ -2458,6 +2830,24 @@ function renderOverlay(): void {
 			});
 		}
 	}
+	if (animateLeftClose) {
+		animateLeftClose = false;
+		const leftEl = root.querySelector<HTMLElement>('#nodalLeftRail');
+		if (leftEl) {
+			globalThis.requestAnimationFrame(() => {
+				globalThis.requestAnimationFrame(() => leftEl.classList.add('collapsed'));
+			});
+		}
+	}
+	if (animateRightClose) {
+		animateRightClose = false;
+		const rightEl = root.querySelector<HTMLElement>('#nodalRightDrawer');
+		if (rightEl) {
+			globalThis.requestAnimationFrame(() => {
+				globalThis.requestAnimationFrame(() => rightEl.classList.add('collapsed'));
+			});
+		}
+	}
 
 	bindOverlayEvents(root);
 	bindResizers(root);
@@ -2472,9 +2862,10 @@ function bindResizers(root: HTMLElement): void {
 			leftResizer.classList.add('dragging');
 			leftPanel.style.transition = 'none';
 			const startX = e.clientX;
-			const startW = leftWidth;
+			const startW = getClampedLeftWidth();
 			const onMove = (ev: MouseEvent) => {
-				const next = Math.min(440, Math.max(180, startW + (ev.clientX - startX)));
+				const maxLeft = getMaxLeftWidth();
+				const next = Math.min(maxLeft, Math.max(180, startW + (ev.clientX - startX)));
 				leftWidth = next;
 				leftPanel.style.width = `${next}px`;
 			};
@@ -2499,16 +2890,24 @@ function bindResizers(root: HTMLElement): void {
 			rightPanel.style.transition = 'none';
 			const startX = e.clientX;
 			const startW = getClampedRightWidth();
-			const maxW = Math.floor((globalThis.innerWidth || 1280) * 0.60);
+			const maxW = getMaxRightWidth();
 			const onMove = (ev: MouseEvent) => {
 				const next = Math.min(maxW, Math.max(300, startW - (ev.clientX - startX)));
 				rightWidth = next;
 				rightPanel.style.width = `${next}px`;
+				if (leftRailOpen && leftPanel && !isSmallViewport()) {
+					const clampedL = getClampedLeftWidth();
+					if (leftWidth > clampedL) {
+						leftWidth = clampedL;
+					}
+					leftPanel.style.width = `${clampedL}px`;
+				}
 			};
 			const onUp = () => {
 				rightResizer.classList.remove('dragging');
 				rightPanel.style.transition = '';
 				saveNumber(RIGHT_WIDTH_KEY, rightWidth);
+				saveNumber(LEFT_WIDTH_KEY, leftWidth);
 				globalThis.removeEventListener('mousemove', onMove);
 				globalThis.removeEventListener('mouseup', onUp);
 			};
@@ -3197,6 +3596,7 @@ function bindOverlayEvents(root: HTMLElement): void {
 				const projectChanged = activeProjectId !== p.id;
 				activeProjectId = p.id;
 				activeChatId = cid || p.chats[0]?.id || activeChatId;
+				mainScreenView = 'chat';
 				p.expanded = true;
 				if (projectChanged) {
 					selectedPreviewFile = null;
@@ -3339,10 +3739,29 @@ function bindOverlayEvents(root: HTMLElement): void {
 				authState = { signedIn: true, name: 'Preview Mode', email: 'Sign in via Settings to connect credits', credits: 100 };
 				renderOverlay();
 				void loadWorkspaceData();
+			} else if (act === 'openPluginsMain') {
+				mainScreenView = 'plugins';
+				selectedPluginIdx = null;
+				overviewPopupOpen = false;
+				if (!openVsxLoadedOnce) {
+					void fetchOpenVsx(pluginSearchQuery);
+				}
+				renderOverlay();
+			} else if (act === 'closePluginsMain') {
+				mainScreenView = 'chat';
+				selectedPluginIdx = null;
+				renderOverlay();
+			} else if (act === 'refreshGit') {
+				void refreshGitState();
 			} else if (act === 'toggleLeft') {
 				leftRailOpen = !leftRailOpen;
 				if (leftRailOpen) {
 					animateLeftOpen = true;
+					// On small/split screens (<= 1000px), smoothly close right sidebar as left sidebar opens
+					if (isSmallViewport() && rightDrawerOpen) {
+						rightDrawerOpen = false;
+						animateRightClose = true;
+					}
 					renderOverlay();
 				} else {
 					const leftEl = root.querySelector<HTMLElement>('#nodalLeftRail');
@@ -3363,11 +3782,12 @@ function bindOverlayEvents(root: HTMLElement): void {
 				overviewPopupOpen = false;
 				if (rightDrawerOpen) {
 					animateRightOpen = true;
-					if (currentRightTab === 'files') {
-						void loadWorkspaceData(false);
-					}
-					if (currentRightTab === 'plugins' && !openVsxLoadedOnce) {
-						void fetchOpenVsx(pluginSearchQuery);
+					// Opening the right sidebar directly shows the centered tool launcher list
+					currentRightTab = 'launcher';
+					// On small/split screens (<= 1000px), smoothly close left sidebar as right sidebar opens
+					if (isSmallViewport() && leftRailOpen) {
+						leftRailOpen = false;
+						animateLeftClose = true;
 					}
 					renderOverlay();
 				} else {
@@ -3463,6 +3883,7 @@ function bindOverlayEvents(root: HTMLElement): void {
 				lastDeletedChat = null;
 				renderOverlay();
 			} else if (act === 'newChat') {
+				mainScreenView = 'chat';
 				const target = getActiveProject();
 				if (target) {
 					target.expanded = true;
@@ -3701,9 +4122,62 @@ function bindOverlayEvents(root: HTMLElement): void {
 			e.stopPropagation();
 			const idx = Number(el.getAttribute('data-openplugin') ?? '-1');
 			selectedPluginIdx = idx >= 0 ? idx : null;
+			mainScreenView = 'plugins';
 			renderOverlay();
 		};
 	});
+
+	root.querySelectorAll<HTMLElement>('[data-plugintab]').forEach(el => {
+		el.onclick = (e) => {
+			e.stopPropagation();
+			const mode = el.getAttribute('data-plugintab');
+			if (mode === 'marketplace' || mode === 'installed') {
+				pluginTabMode = mode;
+				selectedPluginIdx = null;
+				renderOverlay();
+			}
+		};
+	});
+
+	const gitCommitForm = root.querySelector<HTMLFormElement>('#nodalGitCommitForm');
+	const gitCommitInput = root.querySelector<HTMLInputElement>('#nodalGitCommitMsg');
+	if (gitCommitInput) {
+		gitCommitInput.oninput = () => {
+			gitCommitMessageDraft = gitCommitInput.value;
+		};
+	}
+	if (gitCommitForm && gitCommitInput) {
+		gitCommitForm.onsubmit = async (e) => {
+			e.preventDefault();
+			const msg = gitCommitInput.value.trim();
+			if (!msg || !commandServiceRef || gitCommitBusy) {
+				return;
+			}
+			gitCommitBusy = true;
+			gitCommitFeedback = '';
+			renderOverlay();
+			try {
+				const activePath = getActiveProject()?.path || workspaceInfo.path || '';
+				const res = await commandServiceRef.executeCommand<{ ok: boolean; output?: string; error?: string }>(
+					'nodal.internal.gitCommit',
+					activePath,
+					msg
+				);
+				if (res?.ok) {
+					gitCommitMessageDraft = '';
+					gitCommitFeedback = 'Committed changes successfully.';
+					await refreshGitState();
+				} else {
+					gitCommitFeedback = res?.error || 'Commit failed.';
+				}
+			} catch (err) {
+				gitCommitFeedback = err instanceof Error ? err.message : String(err);
+			} finally {
+				gitCommitBusy = false;
+				renderOverlay();
+			}
+		};
+	}
 
 	root.querySelectorAll<HTMLElement>('[data-toggleplugin]').forEach(el => {
 		el.onclick = (e) => {
@@ -3718,11 +4192,26 @@ function bindOverlayEvents(root: HTMLElement): void {
 
 	root.querySelectorAll<HTMLElement>('[data-rtab]').forEach(el => {
 		el.onclick = () => {
+			const targetTab = (el.getAttribute('data-rtab') as RightTabId) || 'launcher';
+			if (targetTab === 'plugins') {
+				mainScreenView = 'plugins';
+				selectedPluginIdx = null;
+				overviewPopupOpen = false;
+				if (!openVsxLoadedOnce) {
+					void fetchOpenVsx(pluginSearchQuery);
+				}
+				renderOverlay();
+				return;
+			}
 			const wasClosed = !rightDrawerOpen;
-			currentRightTab = (el.getAttribute('data-rtab') as RightTabId) || 'terminal';
+			currentRightTab = targetTab;
 			rightDrawerOpen = true;
 			if (wasClosed) {
 				animateRightOpen = true;
+			}
+			if (isSmallViewport() && leftRailOpen) {
+				leftRailOpen = false;
+				animateLeftClose = true;
 			}
 			overviewPopupOpen = false;
 			openTopMenu = null;
@@ -3731,12 +4220,10 @@ function bindOverlayEvents(root: HTMLElement): void {
 			}
 			if (currentRightTab === 'review') {
 				void refreshReviewDiffs();
+				void refreshGitState();
 			}
 			if (currentRightTab === 'templates' && !templatesLoadedOnce) {
 				void fetchTemplateCards(templateCategory);
-			}
-			if (currentRightTab === 'plugins' && !openVsxLoadedOnce) {
-				void fetchOpenVsx(pluginSearchQuery);
 			}
 			renderOverlay();
 		};

@@ -3,13 +3,14 @@
  *  Licensed under the MIT License.
  *--------------------------------------------------------------------------------------------*/
 
-import { exec } from 'child_process';
+import { exec, execFile } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import { promisify } from 'util';
 import * as vscode from 'vscode';
 
 const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 import { NodalLocalToolRunner } from './agent/localToolRunner';
 import { NodalConversationMessage, HighlightedElementContext } from './agent/agentTypes';
 import { runNodalAgentLoop } from './agent/nodalAgentLoop';
@@ -24,7 +25,7 @@ import { NodalUpdaterService } from './updater/nodalUpdater';
 import { NodalAgentUiController } from './views/agentUiBridge';
 import { NodalAgentModePanel, NodalAgentSidebarProvider } from './views/agentWorkspaceViews';
 import { NodalCanvasPanel } from './views/canvasPanel';
-import { fetchNodalTemplates, NodalTemplateStoreViewProvider } from './views/sidebarViews';
+import { fetchNodalTemplates, NodalStoreEditorPanel, NodalStoreTabState, NodalTemplateStoreViewProvider } from './views/sidebarViews';
 import { NodalVoiceController } from './voice/nodalVoice';
 import { SubagentsFoundationRuntime } from './subagents/ui/subagentsRuntime';
 import { NodalSubagentsPanel } from './subagents/ui/subagentsPanel';
@@ -62,6 +63,68 @@ export function activate(context: vscode.ExtensionContext): void {
 		vscode.commands.registerCommand('nodal.internal.getSubagentState', () =>
 			subagentsRuntime.store.getState()
 		),
+		vscode.commands.registerCommand('nodal.internal.gitStatusAndLog', async (workspacePath?: string) => {
+			const cwd = (workspacePath && fs.existsSync(workspacePath))
+				? workspacePath
+				: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+			if (!cwd) {
+				return { isGitRepo: false, branch: '', changes: [], commits: [] };
+			}
+			try {
+				const branchRes = await execFileAsync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd, timeout: 8000 });
+				const branch = branchRes.stdout.trim();
+				const statusRes = await execFileAsync('git', ['status', '--porcelain'], { cwd, timeout: 8000 });
+				const changes = statusRes.stdout
+					.split(/\r?\n/)
+					.filter(line => line.trim().length > 0)
+					.map(line => ({
+						status: line.slice(0, 2).trim() || 'M',
+						path: line.slice(3).trim()
+					}));
+				let commits: Array<{ hash: string; shortHash: string; subject: string; author: string; relativeDate: string }> = [];
+				try {
+					const logRes = await execFileAsync(
+						'git',
+						['log', '-n', '20', '--pretty=format:%H%x1f%h%x1f%s%x1f%an%x1f%ar'],
+						{ cwd, timeout: 8000 }
+					);
+					commits = logRes.stdout
+						.split(/\r?\n/)
+						.filter(Boolean)
+						.map(line => {
+							const [hash, shortHash, subject, author, relativeDate] = line.split('\x1f');
+							return { hash: hash || '', shortHash: shortHash || '', subject: subject || '', author: author || '', relativeDate: relativeDate || '' };
+						});
+				} catch {
+					// Repo may have no commits yet
+				}
+				return { isGitRepo: true, branch, changes, commits };
+			} catch (err) {
+				const msg = err instanceof Error ? err.message : String(err);
+				const notRepo = msg.toLowerCase().includes('not a git repository');
+				return { isGitRepo: false, branch: '', changes: [], commits: [], error: notRepo ? undefined : msg };
+			}
+		}),
+		vscode.commands.registerCommand('nodal.internal.gitCommit', async (workspacePath: string | undefined, message: string) => {
+			const cwd = (workspacePath && fs.existsSync(workspacePath))
+				? workspacePath
+				: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+			if (!cwd) {
+				return { ok: false, error: 'No workspace folder open.' };
+			}
+			const trimmed = (message || '').trim();
+			if (!trimmed) {
+				return { ok: false, error: 'Commit message cannot be empty.' };
+			}
+			try {
+				await execFileAsync('git', ['add', '-A'], { cwd, timeout: 15000 });
+				const commitRes = await execFileAsync('git', ['commit', '-m', trimmed], { cwd, timeout: 15000 });
+				return { ok: true, output: commitRes.stdout.trim() };
+			} catch (err) {
+				const e = err as { stderr?: string; stdout?: string; message?: string };
+				return { ok: false, error: (e.stderr || e.stdout || e.message || String(err)).trim() };
+			}
+		}),
 		vscode.window.registerWebviewViewProvider(NodalTemplateStoreViewProvider.viewId, new NodalTemplateStoreViewProvider()),
 		vscode.window.registerWebviewViewProvider(
 			NodalAgentSidebarProvider.viewId,
@@ -76,7 +139,11 @@ export function activate(context: vscode.ExtensionContext): void {
 		vscode.commands.registerCommand('nodal.voiceDictate', () => voiceController.startVoiceDictation()),
 		vscode.commands.registerCommand('nodal.liveVoiceChat', () => voiceController.startLiveVoiceChat()),
 		vscode.commands.registerCommand('nodal.openTemplateStore', async () => {
-			await vscode.commands.executeCommand('nodal.workbench.openTemplateStore');
+			await vscode.commands.executeCommand('workbench.view.extension.nodal-templates');
+			NodalStoreEditorPanel.show({ mode: 'all' });
+		}),
+		vscode.commands.registerCommand('nodal.openTemplateStoreTab', (state?: NodalStoreTabState) => {
+			NodalStoreEditorPanel.show(state ?? { mode: 'all' });
 		}),
 		vscode.commands.registerCommand('nodal.switchMode', async () => {
 			const picked = await vscode.window.showQuickPick(

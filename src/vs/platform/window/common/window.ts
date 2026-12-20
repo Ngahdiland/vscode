@@ -21,9 +21,9 @@ import { IUserDataProfile } from '../../userDataProfile/common/userDataProfile.j
 import { IAnyWorkspaceIdentifier, ISingleFolderWorkspaceIdentifier, IWorkspaceIdentifier } from '../../workspace/common/workspace.js';
 
 export const WindowMinimumSize = {
-	WIDTH: 400,
-	WIDTH_WITH_VERTICAL_PANEL: 600,
-	HEIGHT: 270
+	WIDTH: 720,
+	WIDTH_WITH_VERTICAL_PANEL: 720,
+	HEIGHT: 520
 };
 
 export interface IPoint {

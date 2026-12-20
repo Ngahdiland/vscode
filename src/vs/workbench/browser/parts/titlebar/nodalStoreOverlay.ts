@@ -765,9 +765,8 @@ export function hookTemplateStoreActivityBarIcon(commandService: ICommandService
 		}
 		const label = (actionItem.querySelector('.action-label')?.getAttribute('aria-label') || actionItem.textContent || '').toLowerCase();
 		if (label.includes('template store')) {
-			e.preventDefault();
-			e.stopPropagation();
-			openNodalStoreOverlay(commandService);
+			// Let the native Template Store sidebar open like File Explorer, and also open/refresh the single Nodal Store editor tab
+			void commandService.executeCommand('nodal.openTemplateStoreTab', { mode: 'all' });
 		} else if (storeVisible) {
 			storeVisible = false;
 			renderStore();
