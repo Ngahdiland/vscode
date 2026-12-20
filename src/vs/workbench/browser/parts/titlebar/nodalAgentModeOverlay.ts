@@ -1134,6 +1134,37 @@ function ensureStyles(): void {
 	transition: color 150ms ease;
 }
 .nodal-launcher-item:hover .nodal-li-icon { color: #4ADE80; }
+@keyframes nodalSplashSpin { to { transform: rotate(360deg); } }
+@keyframes nodalSplashPulse { 0%, 100% { transform: scale(0.96); opacity: 0.72; } 50% { transform: scale(1.04); opacity: 1; } }
+#nodal-transition-loader {
+	position: fixed; inset: 0; z-index: 2147483647;
+	background: #090D12; display: flex; flex-direction: column;
+	align-items: center; justify-content: center; gap: 18px;
+	opacity: 1; transition: opacity 240ms ease;
+	font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+#nodal-transition-loader.hiding { opacity: 0; pointer-events: none; }
+.nodal-splash-ring-wrap {
+	position: relative; width: 88px; height: 88px;
+	display: flex; align-items: center; justify-content: center;
+}
+.nodal-splash-ring {
+	position: absolute; inset: 0; border-radius: 50%;
+	border: 2px solid rgba(34, 197, 94, 0.14);
+	border-top-color: #22C55E;
+	animation: nodalSplashSpin 0.9s linear infinite;
+}
+.nodal-splash-logo {
+	position: relative; z-index: 1;
+	animation: nodalSplashPulse 1.8s ease-in-out infinite;
+	filter: drop-shadow(0 0 18px rgba(34, 197, 94, 0.28));
+}
+.nodal-splash-label {
+	font-size: 12.5px; color: #94A3B8; letter-spacing: 0.02em; font-weight: 500;
+}
+@media (prefers-reduced-motion: reduce) {
+	.nodal-splash-ring, .nodal-splash-logo { animation: none; }
+}
 
 /* Overview popup capped at max-height: 270px */
 .nodal-overview-popup {
@@ -4977,9 +5008,61 @@ function focusThisWindow(): void {
 	}
 }
 
+let transitionLoaderTimer: ReturnType<typeof setTimeout> | null = null;
+
+function showNodalTransitionLoader(label: string, autoHideMs?: number): void {
+	const doc = globalThis.document;
+	if (!doc?.body) {
+		return;
+	}
+	ensureStyles();
+	if (transitionLoaderTimer) {
+		clearTimeout(transitionLoaderTimer);
+		transitionLoaderTimer = null;
+	}
+	let el = doc.getElementById('nodal-transition-loader');
+	if (!el) {
+		el = doc.createElement('div');
+		el.id = 'nodal-transition-loader';
+		doc.body.appendChild(el);
+	}
+	el.classList.remove('hiding');
+	setSafeHtml(el, `
+		<div class="nodal-splash-ring-wrap">
+			<div class="nodal-splash-ring"></div>
+			<div class="nodal-splash-logo">${renderNodalLogo(48)}</div>
+		</div>
+		<div class="nodal-splash-label">${escapeHtml(label)}</div>
+	`);
+	if (autoHideMs && autoHideMs > 0) {
+		transitionLoaderTimer = setTimeout(() => {
+			hideNodalTransitionLoader();
+		}, autoHideMs);
+	}
+}
+
+function hideNodalTransitionLoader(): void {
+	if (transitionLoaderTimer) {
+		clearTimeout(transitionLoaderTimer);
+		transitionLoaderTimer = null;
+	}
+	const doc = globalThis.document;
+	const el = doc?.getElementById('nodal-transition-loader');
+	if (!el) {
+		return;
+	}
+	el.classList.add('hiding');
+	globalThis.setTimeout(() => {
+		if (el.classList.contains('hiding')) {
+			el.remove();
+		}
+	}, 260);
+}
+
 function switchToIdeWindow(): void {
 	ensureWindowSync();
 	if (isDedicatedAgentWindow && globalThis.location?.protocol === 'vscode-file:') {
+		showNodalTransitionLoader('Switching to Nodal IDE...', 900);
 		if (hasOtherLiveWindow('ide')) {
 			windowSyncChannel?.postMessage({ type: 'focus-ide' });
 			return;
@@ -4992,9 +5075,10 @@ function switchToIdeWindow(): void {
 			void commandServiceRef?.executeCommand('workbench.action.newWindow');
 			return;
 		} catch {
-			// Fall back to closing overlay in current window
+			hideNodalTransitionLoader();
 		}
 	}
+	showNodalTransitionLoader('Switching to Nodal IDE...', 420);
 	overlayVisible = false;
 	savePersistedMode('ide');
 	renderOverlay();
@@ -5006,6 +5090,22 @@ export function initNodalWindowSync(commandService: ICommandService, focusWindow
 		focusWindowRef = focusWindow;
 	}
 	ensureWindowSync();
+}
+
+let pendingSpawnRole: { role: 'agent' | 'ide'; ts: number; proj?: { name: string; path: string } } | null = null;
+
+function activateDedicatedAgentWindow(proj?: { name?: string; path?: string }): void {
+	isDedicatedAgentWindow = true;
+	showNodalTransitionLoader('Loading Nodal Agent...', 2400);
+	if (proj?.name && proj?.path) {
+		syncWorkspaceProject(proj.name, proj.path);
+	}
+	overlayVisible = true;
+	writeWindowHeartbeat();
+	renderOverlay();
+	void loadWorkspaceData().finally(() => {
+		globalThis.setTimeout(() => hideNodalTransitionLoader(), 220);
+	});
 }
 
 function ensureWindowSync(): void {
@@ -5021,7 +5121,7 @@ function ensureWindowSync(): void {
 			globalThis.localStorage?.removeItem(PENDING_WIN_ROLE_KEY);
 			try {
 				const parsed = JSON.parse(pendingRaw) as { role?: string; ts?: number };
-				if ((parsed.role === 'agent' || parsed.role === 'ide') && Date.now() - (parsed.ts ?? 0) < 15000) {
+				if ((parsed.role === 'agent' || parsed.role === 'ide') && Date.now() - (parsed.ts ?? 0) < 60000) {
 					pendingRole = parsed.role;
 				}
 			} catch {
@@ -5030,21 +5130,17 @@ function ensureWindowSync(): void {
 		}
 
 		if (params.get('nodalWindow') === 'agent' || pendingRole === 'agent') {
-			isDedicatedAgentWindow = true;
+			let pp: { name?: string; path?: string } | undefined;
 			const pendingProjRaw = globalThis.localStorage?.getItem(PENDING_WIN_PROJ_KEY);
 			if (pendingProjRaw) {
 				globalThis.localStorage?.removeItem(PENDING_WIN_PROJ_KEY);
-				const pp = JSON.parse(pendingProjRaw) as { name?: string; path?: string };
-				if (pp?.name && pp?.path) {
-					syncWorkspaceProject(pp.name, pp.path);
-				}
+				pp = JSON.parse(pendingProjRaw) as { name?: string; path?: string };
 			}
-			overlayVisible = true;
-			renderOverlay();
-			void loadWorkspaceData();
+			activateDedicatedAgentWindow(pp);
 		} else if (pendingRole === 'ide') {
 			isDedicatedAgentWindow = false;
 			overlayVisible = false;
+			showNodalTransitionLoader('Loading Nodal IDE...', 750);
 		}
 
 		writeWindowHeartbeat();
@@ -5053,8 +5149,22 @@ function ensureWindowSync(): void {
 		if (typeof BroadcastChannel !== 'undefined') {
 			windowSyncChannel = new BroadcastChannel('nodal-window-sync');
 			windowSyncChannel.onmessage = (ev: MessageEvent) => {
-				const data = ev.data as { type?: string; name?: string; path?: string };
-				if (data?.type === 'focus-agent' && isDedicatedAgentWindow) {
+				const data = ev.data as { type?: string; windowId?: string; name?: string; path?: string };
+				if (data?.type === 'window-booted' && data.windowId && data.windowId !== WINDOW_INSTANCE_ID) {
+					// If we recently requested a new Agent window, hand it the agent role directly via BroadcastChannel as well
+					if (pendingSpawnRole && pendingSpawnRole.role === 'agent' && Date.now() - pendingSpawnRole.ts < 30000) {
+						const payload = pendingSpawnRole;
+						pendingSpawnRole = null;
+						windowSyncChannel?.postMessage({
+							type: 'claim-agent-role',
+							windowId: data.windowId,
+							name: payload.proj?.name,
+							path: payload.proj?.path
+						});
+					}
+				} else if (data?.type === 'claim-agent-role' && data.windowId === WINDOW_INSTANCE_ID && !isDedicatedAgentWindow) {
+					activateDedicatedAgentWindow({ name: data.name, path: data.path });
+				} else if (data?.type === 'focus-agent' && isDedicatedAgentWindow) {
 					if (data.name && data.path) {
 						syncWorkspaceProject(data.name, data.path);
 						void loadWorkspaceData(false);
@@ -5066,6 +5176,9 @@ function ensureWindowSync(): void {
 					focusThisWindow();
 				}
 			};
+			if (!isDedicatedAgentWindow) {
+				windowSyncChannel.postMessage({ type: 'window-booted', windowId: WINDOW_INSTANCE_ID });
+			}
 		}
 		globalThis.setInterval(() => {
 			writeWindowHeartbeat();
@@ -5085,11 +5198,13 @@ export function openNodalAgentModeOverlay(commandService: ICommandService): void
 
 	// If we are in an IDE window on Electron Desktop, either focus the open Agent window or spawn a new Agent window
 	if (!isDedicatedAgentWindow && globalThis.location?.protocol === 'vscode-file:') {
+		showNodalTransitionLoader('Opening Nodal Agent...', 900);
 		if (hasOtherLiveWindow('agent')) {
 			windowSyncChannel?.postMessage({ type: 'focus-agent', ...projPayload });
 			return;
 		}
 		try {
+			pendingSpawnRole = { role: 'agent', ts: Date.now(), proj: projPayload };
 			globalThis.localStorage?.setItem(
 				PENDING_WIN_ROLE_KEY,
 				JSON.stringify({ role: 'agent', ts: Date.now() })
@@ -5098,14 +5213,17 @@ export function openNodalAgentModeOverlay(commandService: ICommandService): void
 			void commandService.executeCommand('workbench.action.newWindow');
 			return;
 		} catch {
-			// Fall back to in-window overlay
+			hideNodalTransitionLoader();
 		}
 	}
 
+	showNodalTransitionLoader('Loading Nodal Agent...', 1500);
 	overlayVisible = true;
 	savePersistedMode('agent');
 	renderOverlay();
-	void loadWorkspaceData();
+	void loadWorkspaceData().finally(() => {
+		globalThis.setTimeout(() => hideNodalTransitionLoader(), 200);
+	});
 }
 
 export function setNodalAuthOverlayState(state: NodalAuthOverlayState, commandService?: ICommandService): void {
