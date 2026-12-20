@@ -17,18 +17,6 @@ export interface AutoRouteCandidate {
 	readonly label: string;
 }
 
-/**
- * Default provider failover order when model is "nodal" (auto-switching).
- * Nodal tries healthy configured providers in order and automatically fails over
- * if a provider is rate-limited, offline, or unavailable.
- */
-export const NODAL_AUTO_CANDIDATES: readonly AutoRouteCandidate[] = [
-	{ provider: 'gemini', apiModelId: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash' },
-	{ provider: 'groq', apiModelId: 'llama-3.3-70b-versatile', label: 'Groq Llama 3.3 70B' },
-	{ provider: 'mistral', apiModelId: 'mistral-large-latest', label: 'Mistral Large' },
-	{ provider: 'openrouter', apiModelId: 'openrouter/auto', label: 'OpenRouter Auto' }
-] as const;
-
 export function isNodalAutoModel(modelId: string | undefined): boolean {
 	const m = (modelId || '').trim().toLowerCase();
 	return !m || m === 'nodal' || m === 'auto' || m === 'nodal-auto';
@@ -50,7 +38,7 @@ export const DIRECT_PROVIDERS: readonly DirectProviderInfo[] = [
 		envVars: ['GEMINI_API_KEY', 'GOOGLE_API_KEY'],
 		secretKey: 'nodal.apiKey.gemini',
 		placeholder: 'AIza...',
-		defaultModel: 'gemini-2.5-flash'
+		defaultModel: 'gemini-3.5-flash-lite'
 	},
 	{
 		id: 'mistral',
@@ -66,7 +54,7 @@ export const DIRECT_PROVIDERS: readonly DirectProviderInfo[] = [
 		envVars: ['GROQ_API_KEY'],
 		secretKey: 'nodal.apiKey.groq',
 		placeholder: 'gsk_...',
-		defaultModel: 'groq/llama-3.3-70b-versatile'
+		defaultModel: 'groq/llama-3.1-8b-instant'
 	},
 	{
 		id: 'openrouter',
@@ -74,8 +62,18 @@ export const DIRECT_PROVIDERS: readonly DirectProviderInfo[] = [
 		envVars: ['OPENROUTER_API_KEY'],
 		secretKey: 'nodal.apiKey.openrouter',
 		placeholder: 'sk-or-v1-...',
-		defaultModel: 'openrouter/anthropic/claude-sonnet-4'
+		defaultModel: 'openrouter/free'
 	}
+] as const;
+
+export const NODAL_AUTO_CANDIDATES: readonly AutoRouteCandidate[] = [
+	{ provider: 'gemini', apiModelId: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite' },
+	{ provider: 'groq', apiModelId: 'llama-3.1-8b-instant', label: 'Groq Llama 3.1 8B' },
+	{ provider: 'groq', apiModelId: 'qwen/qwen3-32b', label: 'Groq Qwen3 32B' },
+	{ provider: 'groq', apiModelId: 'openai/gpt-oss-20b', label: 'Groq GPT-OSS 20B' },
+	{ provider: 'openrouter', apiModelId: 'openrouter/free', label: 'OpenRouter Free' },
+	{ provider: 'mistral', apiModelId: 'mistral-large-latest', label: 'Mistral Large' },
+	{ provider: 'openrouter', apiModelId: 'openrouter/auto', label: 'OpenRouter Auto' }
 ] as const;
 
 export interface ResolvedModelRoute {
@@ -157,7 +155,7 @@ export function parseDotEnv(content: string): Record<string, string> {
 
 export class NodalProviderKeyManager implements vscode.Disposable {
 	private readonly cachedSecretValues = new Map<DirectProviderId, string>();
-	private readonly providerCooldownUntil = new Map<DirectProviderId, number>();
+	private readonly routeCooldownUntil = new Map<string, number>();
 	private readonly _onDidChange = new vscode.EventEmitter<void>();
 	public readonly onDidChange = this._onDidChange.event;
 	private readonly secretChangeSub?: vscode.Disposable;
@@ -294,17 +292,20 @@ export class NodalProviderKeyManager implements vscode.Disposable {
 		return null;
 	}
 
-	public markProviderFailed(provider: DirectProviderId, cooldownMs = 60_000): void {
-		this.providerCooldownUntil.set(provider, Date.now() + cooldownMs);
+	public markProviderFailed(provider: DirectProviderId, apiModelId?: string, cooldownMs = 60_000): void {
+		const key = apiModelId ? `${provider}:${apiModelId}` : provider;
+		this.routeCooldownUntil.set(key, Date.now() + cooldownMs);
 	}
 
-	public markProviderHealthy(provider: DirectProviderId): void {
-		this.providerCooldownUntil.delete(provider);
+	public markProviderHealthy(provider: DirectProviderId, apiModelId?: string): void {
+		const key = apiModelId ? `${provider}:${apiModelId}` : provider;
+		this.routeCooldownUntil.delete(key);
+		this.routeCooldownUntil.delete(provider);
 	}
 
 	/**
-	 * Returns all configured direct providers ordered with healthy providers first
-	 * and recently failed/rate-limited providers last as a fallback.
+	 * Returns all configured direct providers ordered with healthy routes first
+	 * and recently failed/rate-limited routes last as a fallback.
 	 */
 	public async getAvailableAutoRoutes(): Promise<Array<AutoRouteCandidate & { readonly apiKey: string }>> {
 		const now = Date.now();
@@ -317,7 +318,11 @@ export class NodalProviderKeyManager implements vscode.Disposable {
 				continue;
 			}
 			const item = { ...candidate, apiKey: resolved.key };
-			const until = this.providerCooldownUntil.get(candidate.provider) ?? 0;
+			const routeKey = `${candidate.provider}:${candidate.apiModelId}`;
+			const until = Math.max(
+				this.routeCooldownUntil.get(routeKey) ?? 0,
+				this.routeCooldownUntil.get(candidate.provider) ?? 0
+			);
 			if (until > now) {
 				coolingDown.push({ item, until });
 			} else {

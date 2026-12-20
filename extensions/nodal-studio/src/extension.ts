@@ -96,6 +96,11 @@ export function activate(context: vscode.ExtensionContext): void {
 		vscode.commands.registerCommand('nodal.internal.getSubagentState', () =>
 			subagentsRuntime.store.getState()
 		),
+		vscode.commands.registerCommand('nodal.internal.copyToClipboard', async (text?: string) => {
+			if (typeof text === 'string') {
+				await vscode.env.clipboard.writeText(text);
+			}
+		}),
 		vscode.commands.registerCommand('nodal.internal.gitStatusAndLog', async (workspacePath?: string) => {
 			const cwd = (workspacePath && fs.existsSync(workspacePath))
 				? workspacePath

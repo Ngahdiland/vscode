@@ -3444,6 +3444,36 @@ async function executeChatRewind(req: { chatId: string; msgIndex: number; prompt
 	void loadWorkspaceData(false);
 }
 
+function copyTextToClipboard(text: string): void {
+	if (!text) {
+		return;
+	}
+	// 1. Native VS Code / Electron OS clipboard via extension host (100% reliable in vscode-file://)
+	void commandServiceRef?.executeCommand('nodal.internal.copyToClipboard', text);
+	// 2. Synchronous DOM fallback for immediate clipboard write
+	try {
+		const doc = globalThis.document;
+		if (doc?.body) {
+			const ta = doc.createElement('textarea');
+			ta.value = text;
+			ta.setAttribute('readonly', 'true');
+			ta.style.cssText = 'position:fixed;left:-9999px;top:-9999px;opacity:0;';
+			doc.body.appendChild(ta);
+			ta.select();
+			doc.execCommand('copy');
+			ta.remove();
+		}
+	} catch {
+		// Ignore DOM fallback error
+	}
+	// 3. Async Web Clipboard API fallback
+	try {
+		void globalThis.navigator?.clipboard?.writeText(text);
+	} catch {
+		// Ignore permission error
+	}
+}
+
 function bindOverlayEvents(root: HTMLElement): void {
 	root.querySelectorAll<HTMLElement>('[data-stopprop]').forEach(el => {
 		el.addEventListener('click', (e) => e.stopPropagation());
@@ -3575,7 +3605,7 @@ function bindOverlayEvents(root: HTMLElement): void {
 			const mid = el.getAttribute('data-copymsg');
 			const msg = getActiveChat()?.messages?.find(m => m.id === mid);
 			if (msg?.text) {
-				void globalThis.navigator?.clipboard?.writeText(msg.text);
+				copyTextToClipboard(msg.text);
 				copiedMsgId = msg.id;
 				renderOverlay();
 				globalThis.setTimeout(() => {
@@ -4871,7 +4901,7 @@ function renderIdeAgentPanel(): void {
 			const mid = el.getAttribute('data-idecopy');
 			const msg = getActiveChat()?.messages?.find(m => m.id === mid);
 			if (msg?.text) {
-				void globalThis.navigator?.clipboard?.writeText(msg.text);
+				copyTextToClipboard(msg.text);
 				copiedMsgId = msg.id;
 				renderIdeAgentPanel();
 				globalThis.setTimeout(() => { if (copiedMsgId === msg.id) { copiedMsgId = null; renderIdeAgentPanel(); } }, 1400);

@@ -59,13 +59,13 @@ export async function streamGatewayTurn(request: GatewayTurnRequest): Promise<Ga
 						apiKey: candidate.apiKey,
 						request: wrappedRequest
 					});
-					keyManager.markProviderHealthy(candidate.provider);
+					keyManager.markProviderHealthy(candidate.provider, candidate.apiModelId);
 					return res;
 				} catch (err) {
 					if (request.cancellationToken.isCancellationRequested || emittedDelta) {
 						throw err;
 					}
-					keyManager.markProviderFailed(candidate.provider);
+					keyManager.markProviderFailed(candidate.provider, candidate.apiModelId);
 					const msg = err instanceof Error ? err.message : String(err);
 					errors.push(`${candidate.label}: ${msg}`);
 				}
