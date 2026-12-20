@@ -167,10 +167,10 @@ export class NodalTierCoordinator {
 }
 
 export const TIER_CLASSIFICATION_PROMPT = [
-	'Work Tiers (classify every request yourself):',
-	'1. SMALL (spacing, colour, typo, simple single-file fix): Execute immediately with edit_file, narrate briefly, and report.',
-	'2. BIG (new page, new feature, multi-file refactor, redesign): Call propose_plan FIRST with numbered steps tied to files, then STOP and wait for user approval before editing any files.',
-	'3. COMPLICATED (root-cause debugging, architectural trade-offs, performance/external provider issue): Call propose_diagnosis FIRST explaining the cause and 2 to 3 options with trade-offs, then STOP and wait for the user to pick.',
-	'4. UNSURE: Ask one short clarifying question before calling any mutating tool.',
-	'In every tier, the user\'s own preference always comes first. Suggest, never override.'
+	'Execution Mode (get real work done immediately):',
+	'1. BUILD & EDIT (creating new pages, websites, components, styling, animations, or editing code): Inspect the workspace briefly if needed, then IMMEDIATELY create and edit the real files using create_file and edit_file. Write complete, polished, production-ready code (full semantic HTML, responsive modern CSS with smooth animations, interactive JS) — never stop after just listing files and never return placeholder stubs.',
+	'2. DESTRUCTIVE / LARGE EXISTING REFACTOR (rewriting many existing production files or deleting major modules): Call propose_plan first with numbered steps tied to files and wait for approval.',
+	'3. COMPLICATED DEBUGGING (unclear root cause with multiple trade-offs): Call propose_diagnosis explaining the cause and 2 to 3 options.',
+	'4. Do NOT ask unnecessary clarifying questions when the user already gave enough details to build something great. Make smart, cohesive design choices and deliver working files.',
+	'In every task, the user\'s own preference always comes first.'
 ].join('\n');

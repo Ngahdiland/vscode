@@ -14,6 +14,55 @@ export interface DirectProviderTurnParams {
 	readonly request: GatewayTurnRequest;
 }
 
+const MAX_TOOL_OUTPUT_CHARS = 20000;
+
+function truncateToolPayload(text: string): string {
+	if (text.length <= MAX_TOOL_OUTPUT_CHARS) {
+		return text;
+	}
+	return `${text.slice(0, MAX_TOOL_OUTPUT_CHARS)}\n...[truncated ${text.length - MAX_TOOL_OUTPUT_CHARS} chars]`;
+}
+
+function formatNetworkError(netErr: unknown): string {
+	if (!(netErr instanceof Error)) {
+		return String(netErr);
+	}
+	const cause = (netErr as Error & { cause?: unknown }).cause;
+	if (cause && typeof cause === 'object') {
+		const c = cause as { code?: string; message?: string; errno?: number };
+		const parts = [c.code, c.message].filter(Boolean);
+		if (parts.length > 0) {
+			return `${netErr.message} (${parts.join(': ')})`;
+		}
+	}
+	return netErr.message;
+}
+
+async function fetchWithRetry(
+	url: string,
+	init: RequestInit,
+	cancellationToken: import('vscode').CancellationToken,
+	maxAttempts = 2
+): Promise<Response> {
+	let lastErr: unknown;
+	for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+		if (cancellationToken.isCancellationRequested) {
+			throw new Error('Run cancelled by user.');
+		}
+		try {
+			return await fetch(url, init);
+		} catch (err) {
+			lastErr = err;
+			if (cancellationToken.isCancellationRequested || attempt >= maxAttempts) {
+				throw err;
+			}
+			// Short backoff before retrying transient network drops (ECONNRESET / DNS blip)
+			await new Promise(resolve => setTimeout(resolve, attempt * 800));
+		}
+	}
+	throw lastErr;
+}
+
 const OPENAI_COMPATIBLE_ENDPOINTS: Record<Exclude<DirectProviderId, 'gemini'>, string> = {
 	mistral: 'https://api.mistral.ai/v1/chat/completions',
 	groq: 'https://api.groq.com/openai/v1/chat/completions',
@@ -97,14 +146,22 @@ export function buildGeminiRequestBody(
 				contents.push({ role: 'model', parts });
 			}
 		} else if (msg.role === 'tool' && msg.toolResults && msg.toolResults.length > 0) {
-			const parts = msg.toolResults.map(tr => ({
-				functionResponse: {
-					name: tr.name,
-					response: tr.ok
-						? { ok: true, output: tr.output ?? null }
-						: { ok: false, error: tr.error ?? 'Tool execution failed' }
-				}
-			}));
+			const parts = msg.toolResults.map(tr => {
+				const rawOut = tr.ok ? (tr.output ?? null) : null;
+				const safeOut = typeof rawOut === 'string'
+					? truncateToolPayload(rawOut)
+					: rawOut !== null
+						? truncateToolPayload(JSON.stringify(rawOut))
+						: null;
+				return {
+					functionResponse: {
+						name: tr.name,
+						response: tr.ok
+							? { ok: true, output: safeOut }
+							: { ok: false, error: tr.error ?? 'Tool execution failed' }
+					}
+				};
+			});
 			contents.push({ role: 'user', parts });
 		}
 	}
@@ -179,9 +236,9 @@ export function buildOpenAICompatibleRequestBody(
 			apiMessages.push(entry);
 		} else if (msg.role === 'tool' && msg.toolResults && msg.toolResults.length > 0) {
 			for (const tr of msg.toolResults) {
-				const serialized = JSON.stringify(
+				const serialized = truncateToolPayload(JSON.stringify(
 					tr.ok ? (tr.output ?? { ok: true }) : { ok: false, error: tr.error ?? 'Tool execution failed' }
-				);
+				));
 				apiMessages.push({
 					role: 'tool',
 					tool_call_id: tr.toolCallId,
@@ -249,18 +306,17 @@ async function streamGeminiTurn(params: DirectProviderTurnParams): Promise<Gatew
 	try {
 		let response: Response;
 		try {
-			response = await fetch(url, {
+			response = await fetchWithRetry(url, {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify(buildGeminiRequestBody(request.systemPrompt, request.messages, request.tools)),
 				signal: controller.signal
-			});
+			}, request.cancellationToken);
 		} catch (netErr) {
 			if (request.cancellationToken.isCancellationRequested) {
 				throw new Error('Run cancelled by user.');
 			}
-			const detail = netErr instanceof Error ? netErr.message : String(netErr);
-			throw new Error(`Could not reach Google Gemini API: ${detail}`);
+			throw new Error(`Could not reach Google Gemini API: ${formatNetworkError(netErr)}`);
 		} finally {
 			clearTimeout(timeoutId);
 		}
@@ -380,20 +436,19 @@ async function streamOpenAICompatibleTurn(
 	try {
 		let response: Response;
 		try {
-			response = await fetch(url, {
+			response = await fetchWithRetry(url, {
 				method: 'POST',
 				headers,
 				body: JSON.stringify(
 					buildOpenAICompatibleRequestBody(apiModelId, request.systemPrompt, request.messages, request.tools)
 				),
 				signal: controller.signal
-			});
+			}, request.cancellationToken);
 		} catch (netErr) {
 			if (request.cancellationToken.isCancellationRequested) {
 				throw new Error('Run cancelled by user.');
 			}
-			const detail = netErr instanceof Error ? netErr.message : String(netErr);
-			throw new Error(`Could not reach ${providerLabel} API: ${detail}`);
+			throw new Error(`Could not reach ${providerLabel} API: ${formatNetworkError(netErr)}`);
 		} finally {
 			clearTimeout(timeoutId);
 		}

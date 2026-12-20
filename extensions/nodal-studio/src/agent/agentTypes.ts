@@ -80,7 +80,7 @@ export interface RunSafetyLimits {
 }
 
 export const DEFAULT_RUN_SAFETY_LIMITS: RunSafetyLimits = {
-	maxSteps: 15,
+	maxSteps: 25,
 	maxCreditsPerRun: 25
 };
 
