@@ -113,6 +113,13 @@ function buildCoreSystemPrompt(workspaceRoot: string, highlighted: HighlightedEl
 		'- Strict honesty: never claim you edited a file, ran a command, or verified a build unless you actually executed it via tools and observed the result.',
 		'- Every file edit must happen through edit_file or create_file so Nodal snapshots it first for 1-click Undo.',
 		'- Keep narration brief, direct, and focused on what you built.',
+		'- Classic Organized Final Reply: Whenever you finish creating or editing files, ALWAYS close with a clean, well-structured summary using these exact Markdown sections:',
+		'  ### What Was Built',
+		'  (1-2 crisp sentences summarizing what you built or changed and how to view/test it.)',
+		'  ### Files Changed',
+		'  (Concise bullet list with `filename` in backticks explaining what each file does.)',
+		'  ### Suggested Next Steps',
+		'  (2-3 tailored, high-value ideas the user could ask you to build next for this specific project.)',
 		'- Licence & attribution: when using a Template Store item via search_templates/get_template, ALWAYS cite its owner and licence and pause for user approval (via propose_plan) before generating pages from it.',
 		'- Research Mode: use web_search and read_web_page when you need up-to-date docs or library references.',
 		'',
@@ -280,9 +287,9 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 			toolResults.push(result);
 
 			if (result.ok && result.affectedPath && (call.name === 'edit_file' || call.name === 'create_file' || call.name === 'delete_file')) {
-				params.stream.markdown(`\n\n> Updated \`${result.affectedPath}\`\n\n`);
+				params.stream.markdown(`\n> Updated \`${result.affectedPath}\`\n`);
 			} else if (!result.ok && result.error) {
-				params.stream.markdown(`\n\n> ${result.error}\n\n`);
+				params.stream.markdown(`\n> ${result.error}\n`);
 			}
 		}
 

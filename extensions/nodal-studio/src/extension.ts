@@ -28,6 +28,7 @@ import { NodalAgentModePanel, NodalAgentSidebarProvider } from './views/agentWor
 import { NodalCanvasPanel } from './views/canvasPanel';
 import { fetchNodalTemplates, NodalStoreEditorPanel, NodalStoreTabState, NodalTemplateStoreViewProvider } from './views/sidebarViews';
 import { NodalVoiceController } from './voice/nodalVoice';
+import { transcribeAudioWithModels } from './voice/voiceTranscriber';
 import { SubagentsFoundationRuntime } from './subagents/ui/subagentsRuntime';
 import { NodalSubagentsPanel } from './subagents/ui/subagentsPanel';
 import { NodalSubagentsCompactViewProvider } from './subagents/ui/subagentsCompactView';
@@ -100,6 +101,19 @@ export function activate(context: vscode.ExtensionContext): void {
 			if (typeof text === 'string') {
 				await vscode.env.clipboard.writeText(text);
 			}
+		}),
+		vscode.commands.registerCommand('nodal.internal.transcribeAudio', async (payload?: { audioBase64?: string; mimeType?: string; language?: string }) => {
+			if (!payload || typeof payload.audioBase64 !== 'string') {
+				return { ok: false, text: '', error: 'Missing audio payload.' };
+			}
+			return transcribeAudioWithModels(
+				{
+					audioBase64: payload.audioBase64,
+					mimeType: payload.mimeType || 'audio/webm',
+					language: payload.language || 'en'
+				},
+				provider => providerKeyManager.resolveKey(provider)
+			);
 		}),
 		vscode.commands.registerCommand('nodal.internal.gitStatusAndLog', async (workspacePath?: string) => {
 			const cwd = (workspacePath && fs.existsSync(workspacePath))

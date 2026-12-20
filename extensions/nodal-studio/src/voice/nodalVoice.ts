@@ -6,9 +6,9 @@
 import * as vscode from 'vscode';
 
 /**
- * Provides Voice Record (Dictation -> transcribe to chat input before sending)
- * and Live Voice Chat with the Nodal Agent, triggered from the icons placed
- * right alongside the Send button in the native right-hand Chat panel.
+ * Provides standalone Voice Record (Dictation -> editable text before sending)
+ * and Live Voice Chat (STT -> Agent -> TTS + Interrupt) panels when invoked
+ * from the Command Palette.
  */
 export class NodalVoiceController implements vscode.Disposable {
 	private livePanel: vscode.WebviewPanel | undefined;
@@ -35,7 +35,17 @@ export class NodalVoiceController implements vscode.Disposable {
 
 		panel.webview.html = renderVoiceWebview('dictate');
 		panel.webview.onDidReceiveMessage(async message => {
-			if (message.type === 'insertTranscript' && typeof message.text === 'string' && message.text.trim()) {
+			if (message.type === 'transcribeAudio' && typeof message.audioBase64 === 'string') {
+				const res = await vscode.commands.executeCommand<{ ok: boolean; text: string; error?: string }>(
+					'nodal.internal.transcribeAudio',
+					{
+						audioBase64: message.audioBase64,
+						mimeType: message.mimeType || 'audio/webm',
+						language: 'en'
+					}
+				);
+				void panel.webview.postMessage({ type: 'transcriptionResult', ...(res ?? { ok: false, text: '', error: 'Transcription failed.' }) });
+			} else if (message.type === 'insertTranscript' && typeof message.text === 'string' && message.text.trim()) {
 				const text = message.text.trim();
 				await vscode.commands.executeCommand('workbench.action.chat.open', {
 					query: `@nodal ${text}`,
@@ -65,11 +75,23 @@ export class NodalVoiceController implements vscode.Disposable {
 
 		panel.webview.html = renderVoiceWebview('live');
 		panel.webview.onDidReceiveMessage(async message => {
-			if (message.type === 'sendLiveTurn' && typeof message.text === 'string' && message.text.trim()) {
+			if (message.type === 'transcribeAudio' && typeof message.audioBase64 === 'string') {
+				const res = await vscode.commands.executeCommand<{ ok: boolean; text: string; error?: string }>(
+					'nodal.internal.transcribeAudio',
+					{
+						audioBase64: message.audioBase64,
+						mimeType: message.mimeType || 'audio/webm',
+						language: 'en'
+					}
+				);
+				void panel.webview.postMessage({ type: 'transcriptionResult', ...(res ?? { ok: false, text: '', error: 'Transcription failed.' }) });
+			} else if (message.type === 'sendLiveTurn' && typeof message.text === 'string' && message.text.trim()) {
 				await vscode.commands.executeCommand('workbench.action.chat.open', {
 					query: `@nodal ${message.text.trim()}`,
 					isPartialQuery: false
 				});
+			} else if (message.type === 'interruptAgent') {
+				await vscode.commands.executeCommand('nodal.internal.cancelAgentTurn');
 			}
 		});
 	}
@@ -91,10 +113,12 @@ function renderVoiceWebview(mode: 'dictate' | 'live'): string {
 	.card { background: #121A14; border: 1px solid #1F2A22; border-radius: 10px; padding: 18px; max-width: 520px; }
 	h2 { margin: 0 0 6px 0; font-size: 16px; display: flex; align-items: center; gap: 8px; }
 	p.desc { color: #8FA396; font-size: 12.5px; line-height: 1.5; margin: 4px 0 14px 0; }
-	textarea { width: 100%; min-height: 96px; background: #0B0F0C; color: #E6EDE8; border: 1px solid #1F2A22; border-radius: 6px; padding: 10px; font-family: inherit; font-size: 13px; box-sizing: border-box; }
+	textarea { width: 100%; min-height: 96px; background: #0B0F0C; color: #E6EDE8; border: 1px solid #1F2A22; border-radius: 6px; padding: 10px; font-family: inherit; font-size: 13px; box-sizing: border-box; outline: none; }
+	textarea:focus { border-color: #22C55E; }
 	.row { display: flex; gap: 8px; margin-top: 12px; align-items: center; flex-wrap: wrap; }
 	button { display: inline-flex; align-items: center; gap: 6px; background: #22C55E; color: #0B0F0C; border: none; border-radius: 6px; padding: 8px 14px; font-weight: 600; cursor: pointer; }
 	button.secondary { background: #1F2A22; color: #E6EDE8; }
+	button.warn { background: #F59E0B; color: #0B0F0C; }
 	button.recording { background: #EF4444; color: #FFFFFF; }
 	.status { color: #8FA396; font-size: 12px; }
 </style>
@@ -108,14 +132,14 @@ function renderVoiceWebview(mode: 'dictate' | 'live'): string {
 		</h2>
 		<p class="desc">
 			${isLive
-				? 'Speak directly with the Nodal Agent in real time. Each spoken turn is transcribed and dispatched to your active Nodal chat session.'
-				: 'Record your voice and transcribe it into editable text before placing it into the Nodal Agent chat input box to review and send.'}
+				? 'Speak directly with the Nodal Agent in real time. Transcribed speech is sent to Nodal, and you can interrupt the agent anytime.'
+				: 'Record your voice and transcribe it into editable text so you can review or edit before sending to Nodal.'}
 		</p>
-		<textarea id="transcript" placeholder="Transcribed speech will appear here..."></textarea>
+		<textarea id="transcript" placeholder="Transcribed speech will appear here for editing..."></textarea>
 		<div class="row">
-			<button id="recBtn" onclick="toggleRecognition()">Start Recording</button>
+			<button id="recBtn" onclick="toggleRecording()">Start Recording</button>
 			${isLive
-				? '<button class="secondary" onclick="sendTurn()">Send Spoken Turn</button>'
+				? '<button class="secondary" onclick="sendTurn()">Send Spoken Turn</button><button class="warn" onclick="interruptAgent()">Interrupt</button>'
 				: '<button class="secondary" onclick="insertText()">Insert into Chat Input</button>'}
 			<span id="status" class="status">Idle</span>
 		</div>
@@ -123,50 +147,70 @@ function renderVoiceWebview(mode: 'dictate' | 'live'): string {
 
 	<script>
 		const vscode = acquireVsCodeApi();
-		const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-		let recognition = null;
+		const isLive = ${isLive ? 'true' : 'false'};
+		let mediaRecorder = null;
+		let mediaStream = null;
+		let chunks = [];
 		let active = false;
 
 		function setStatus(msg) { document.getElementById('status').textContent = msg; }
 
-		function toggleRecognition() {
+		window.addEventListener('message', (event) => {
+			const msg = event.data;
+			if (!msg || msg.type !== 'transcriptionResult') return;
+			if (msg.ok && msg.text) {
+				const ta = document.getElementById('transcript');
+				ta.value = ta.value.trim() ? (ta.value.trim() + ' ' + msg.text) : msg.text;
+				ta.focus();
+				setStatus('Transcribed — edit or send');
+				if (isLive) {
+					vscode.postMessage({ type: 'sendLiveTurn', text: msg.text });
+				}
+			} else {
+				setStatus(msg.error || 'Could not transcribe audio.');
+			}
+		});
+
+		async function toggleRecording() {
 			const btn = document.getElementById('recBtn');
-			if (active && recognition) {
-				recognition.stop();
+			if (active && mediaRecorder) {
+				mediaRecorder.stop();
 				return;
 			}
-			if (!SpeechRecognition) {
-				setStatus('Browser speech recognition is unavailable here; type or connect Whisper STT.');
-				return;
-			}
-			recognition = new SpeechRecognition();
-			recognition.continuous = ${isLive ? 'true' : 'false'};
-			recognition.interimResults = true;
-			recognition.onstart = () => {
+			try {
+				mediaStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+				chunks = [];
+				mediaRecorder = new MediaRecorder(mediaStream);
+				mediaRecorder.ondataavailable = (e) => { if (e.data && e.data.size > 0) chunks.push(e.data); };
+				mediaRecorder.onstop = () => {
+					active = false;
+					btn.textContent = 'Start Recording';
+					btn.classList.remove('recording');
+					if (mediaStream) { mediaStream.getTracks().forEach(t => t.stop()); mediaStream = null; }
+					const blob = new Blob(chunks, { type: mediaRecorder.mimeType || 'audio/webm' });
+					setStatus('Transcribing...');
+					const reader = new FileReader();
+					reader.onloadend = () => {
+						const res = String(reader.result || '');
+						const b64 = res.includes(',') ? res.split(',')[1] : res;
+						vscode.postMessage({ type: 'transcribeAudio', audioBase64: b64, mimeType: blob.type || 'audio/webm' });
+					};
+					reader.readAsDataURL(blob);
+				};
+				mediaRecorder.start(200);
 				active = true;
-				btn.textContent = 'Stop Recording';
+				btn.textContent = 'Stop & Transcribe';
 				btn.classList.add('recording');
-				setStatus('Listening...');
-			};
-			recognition.onresult = (event) => {
-				let text = '';
-				for (let i = 0; i < event.results.length; i++) {
-					text += event.results[i][0].transcript;
-				}
-				document.getElementById('transcript').value = text.trim();
-				if (${isLive ? 'true' : 'false'} && event.results[event.results.length - 1].isFinal && text.trim()) {
-					vscode.postMessage({ type: 'sendLiveTurn', text: text.trim() });
-					document.getElementById('transcript').value = '';
-				}
-			};
-			recognition.onerror = (e) => { setStatus('Speech error: ' + e.error); };
-			recognition.onend = () => {
-				active = false;
-				btn.textContent = 'Start Recording';
-				btn.classList.remove('recording');
-				setStatus('Ready');
-			};
-			recognition.start();
+				setStatus('Recording...');
+			} catch (err) {
+				setStatus('Microphone access denied or unavailable.');
+			}
+		}
+
+		function interruptAgent() {
+			try { window.speechSynthesis && window.speechSynthesis.cancel(); } catch {}
+			vscode.postMessage({ type: 'interruptAgent' });
+			setStatus('Interrupted');
 		}
 
 		function insertText() {

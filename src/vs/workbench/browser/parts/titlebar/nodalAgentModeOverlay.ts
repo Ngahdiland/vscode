@@ -238,9 +238,28 @@ let lastDeletedChat: { projectId: string; chat: ChatItem } | null = null;
 const chatRunStates: Record<string, ChatRunState> = {};
 let reviewRunId: string | null = null;
 let reviewDiffs: ReviewDiffItem[] = [];
+type VoicePhase = 'idle' | 'recording' | 'listening' | 'transcribing' | 'thinking' | 'speaking';
 let voiceMode: 'off' | 'dictate' | 'live' = 'off';
+let voicePhase: VoicePhase = 'idle';
 let voiceInterim = '';
+let voiceError = '';
+let voiceRecordSeconds = 0;
+let voiceLevel = 0;
+let voiceSessionToken = 0;
 let activeSpeechRec: { stop: () => void } | null = null;
+let activeSpeechFallbackText = '';
+let activeVoiceStream: MediaStream | null = null;
+let activeMediaRecorder: MediaRecorder | null = null;
+let activeVoiceChunks: Blob[] = [];
+let activeVoiceAudioCtx: AudioContext | null = null;
+let activeVoiceMonitorTimer: number | null = null;
+let activeVoiceElapsedTimer: number | null = null;
+let activeTtsUtterance: SpeechSynthesisUtterance | null = null;
+let voiceCancelNextRecording = false;
+let liveSpeechActive = false;
+let liveSpeechStartedAt = 0;
+let liveSilenceStartedAt = 0;
+let liveBargeInStartedAt = 0;
 interface TemplateStoreCard {
 	id: string;
 	name: string;
@@ -716,6 +735,133 @@ function getModelLogo(provider: string): string {
 		case 'openrouter': return OPENROUTER_LOGO_SVG;
 		default: return GEMINI_LOGO_SVG;
 	}
+}
+
+function formatInlineMarkdown(escaped: string): string {
+	return escaped
+		.replace(/`([^`]+)`/g, '<code class="nodal-md-code">$1</code>')
+		.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+		.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>');
+}
+
+/**
+ * Renders assistant Markdown cleanly and safely (XSS-escaped) with compact
+ * file-change chips, structured section headings, lists, and code blocks.
+ */
+function renderAssistantMarkdown(raw: string): string {
+	const text = (raw || '').replace(/\r\n/g, '\n');
+	if (!text.trim()) {
+		return '';
+	}
+
+	// Extract fenced code blocks first so their contents stay verbatim
+	const codeBlocks: string[] = [];
+	const withPlaceholders = text.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_m, _lang, code) => {
+		const idx = codeBlocks.length;
+		codeBlocks.push(`<pre class="nodal-md-pre"><code>${escapeHtml(code.replace(/\n$/, ''))}</code></pre>`);
+		return `\n@@CODEBLOCK_${idx}@@\n`;
+	});
+
+	const updatedFiles: string[] = [];
+	const lines = withPlaceholders.split('\n');
+	const bodyLines: string[] = [];
+
+	for (const line of lines) {
+		const fileMatch = line.trim().match(/^>\s*(?:Updated|Created|Deleted)\s+`([^`]+)`\s*$/i);
+		if (fileMatch) {
+			const fp = fileMatch[1].trim();
+			if (fp && !updatedFiles.includes(fp)) {
+				updatedFiles.push(fp);
+			}
+			continue;
+		}
+		bodyLines.push(line);
+	}
+
+	const htmlParts: string[] = [];
+	if (updatedFiles.length > 0) {
+		const chips = updatedFiles.map(fp =>
+			`<span class="nodal-md-file-chip"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg><span>${escapeHtml(fp)}</span></span>`
+		).join('');
+		htmlParts.push(`<div class="nodal-md-files">${chips}</div>`);
+	}
+
+	let listType: 'ul' | 'ol' | null = null;
+	const closeList = () => {
+		if (listType) {
+			htmlParts.push(`</${listType}>`);
+			listType = null;
+		}
+	};
+
+	for (const rawLine of bodyLines) {
+		const trimmed = rawLine.trim();
+		if (!trimmed) {
+			closeList();
+			continue;
+		}
+
+		const cbMatch = trimmed.match(/^@@CODEBLOCK_(\d+)@@$/);
+		if (cbMatch) {
+			closeList();
+			htmlParts.push(codeBlocks[Number(cbMatch[1])] || '');
+			continue;
+		}
+
+		if (/^---+$/.test(trimmed)) {
+			closeList();
+			htmlParts.push('<hr class="nodal-md-hr" />');
+			continue;
+		}
+
+		const headingMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+		if (headingMatch) {
+			closeList();
+			const level = headingMatch[1].length <= 2 ? 'h3' : 'h4';
+			htmlParts.push(`<${level} class="nodal-md-h">${formatInlineMarkdown(escapeHtml(headingMatch[2]))}</${level}>`);
+			continue;
+		}
+
+		const ulMatch = trimmed.match(/^[-*•]\s+(.+)$/);
+		if (ulMatch) {
+			if (listType !== 'ul') {
+				closeList();
+				htmlParts.push('<ul class="nodal-md-list">');
+				listType = 'ul';
+			}
+			htmlParts.push(`<li>${formatInlineMarkdown(escapeHtml(ulMatch[1]))}</li>`);
+			continue;
+		}
+
+		const olMatch = trimmed.match(/^\d+\.\s+(.+)$/);
+		if (olMatch) {
+			if (listType !== 'ol') {
+				closeList();
+				htmlParts.push('<ol class="nodal-md-list">');
+				listType = 'ol';
+			}
+			htmlParts.push(`<li>${formatInlineMarkdown(escapeHtml(olMatch[1]))}</li>`);
+			continue;
+		}
+
+		if (trimmed.startsWith('> ')) {
+			closeList();
+			htmlParts.push(`<div class="nodal-md-quote">${formatInlineMarkdown(escapeHtml(trimmed.slice(2)))}</div>`);
+			continue;
+		}
+
+		if (/^Modified \d+ files?\.?$/i.test(trimmed)) {
+			closeList();
+			htmlParts.push(`<div class="nodal-md-footer">${escapeHtml(trimmed)}</div>`);
+			continue;
+		}
+
+		closeList();
+		htmlParts.push(`<p class="nodal-md-p">${formatInlineMarkdown(escapeHtml(trimmed))}</p>`);
+	}
+	closeList();
+
+	return `<div class="nodal-md">${htmlParts.join('')}</div>`;
 }
 
 function getPlanUpgradeInfo(rawPlan?: string): { currentName: string; nextName: string | null; nextSlug: string | null; subtitle: string } {
@@ -1310,11 +1456,13 @@ function ensureStyles(): void {
 }
 .nodal-upgrade-link:hover { text-decoration: underline; color: #86EFAC; }
 .nodal-composer:focus-within { border-color: rgba(34,197,94,0.5); }
-.nodal-composer textarea {
-	width: 100%; resize: none; border: none; background: transparent;
+.nodal-composer textarea,
+.nodal-composer textarea:focus,
+.nodal-composer textarea:focus-visible {
+	width: 100%; resize: none; border: none !important; background: transparent;
 	color: var(--vscode-input-foreground, var(--vscode-foreground, #F1F5F9));
 	font-family: inherit; font-size: 13.5px; line-height: 20px; min-height: 22px; max-height: 84px;
-	overflow-y: auto; outline: none; transition: height 110ms ease;
+	overflow-y: auto; outline: none !important; box-shadow: none !important; transition: height 110ms ease;
 }
 .nodal-send-circle {
 	width: 30px; height: 30px; border-radius: 50%; border: none; background: #22C55E; color: #071009;
@@ -1339,11 +1487,14 @@ function ensureStyles(): void {
 	border-color: rgba(34,197,94,0.55);
 	box-shadow: 0 0 0 2px rgba(34,197,94,0.12), 0 8px 24px rgba(0,0,0,0.28);
 }
-.nodal-ide-textarea {
+.nodal-ide-textarea,
+.nodal-ide-textarea:focus,
+.nodal-ide-textarea:focus-visible {
 	width: 100%;
 	background: transparent;
-	border: none;
-	outline: none;
+	border: none !important;
+	outline: none !important;
+	box-shadow: none !important;
 	color: var(--vscode-input-foreground, var(--vscode-foreground, #F8FAFC));
 	font-size: 12.5px;
 	line-height: 20px;
@@ -1355,6 +1506,56 @@ function ensureStyles(): void {
 	font-family: inherit;
 	overflow-y: hidden;
 	transition: height 100ms ease;
+}
+.nodal-voice-banner {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 6px 9px;
+	border-radius: 8px;
+	background: rgba(34, 197, 94, 0.09);
+	border: 1px solid rgba(34, 197, 94, 0.3);
+	font-size: 11px;
+	color: #4ADE80;
+}
+.nodal-voice-banner.recording {
+	background: rgba(239, 68, 68, 0.09);
+	border-color: rgba(239, 68, 68, 0.35);
+	color: #FCA5A5;
+}
+.nodal-voice-banner.speaking {
+	background: rgba(56, 189, 248, 0.1);
+	border-color: rgba(56, 189, 248, 0.35);
+	color: #7DD3FC;
+}
+.nodal-voice-banner.error {
+	background: rgba(245, 158, 11, 0.1);
+	border-color: rgba(245, 158, 11, 0.35);
+	color: #FCD34D;
+}
+.nodal-voice-dot {
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	background: currentColor;
+	flex-shrink: 0;
+	animation: nodalPulseGlow 1.1s ease-in-out infinite;
+}
+.nodal-voice-meter {
+	width: 34px;
+	height: 4px;
+	border-radius: 99px;
+	background: rgba(255, 255, 255, 0.1);
+	overflow: hidden;
+	flex-shrink: 0;
+}
+.nodal-voice-meter-fill {
+	height: 100%;
+	width: 10%;
+	border-radius: 99px;
+	background: currentColor;
+	transition: width 70ms linear;
 }
 .nodal-ide-textarea::placeholder {
 	color: var(--vscode-input-placeholderForeground, #64748B);
@@ -1373,12 +1574,94 @@ function ensureStyles(): void {
 }
 .nodal-ide-ai-body {
 	font-size: 12.5px;
-	line-height: 1.58;
+	line-height: 1.6;
 	color: var(--vscode-foreground, #E2E8F0);
-	white-space: pre-wrap;
 	word-break: break-word;
 	padding: 2px 2px 2px 10px;
 	border-left: 2px solid rgba(34,197,94,0.32);
+}
+.nodal-md {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+.nodal-md-files {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 5px;
+	margin-bottom: 4px;
+}
+.nodal-md-file-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	padding: 2px 8px;
+	border-radius: 999px;
+	background: rgba(34,197,94,0.1);
+	border: 1px solid rgba(34,197,94,0.28);
+	color: #86EFAC;
+	font-size: 11px;
+	font-family: Consolas, "Courier New", monospace;
+	line-height: 1.4;
+}
+.nodal-md-h {
+	margin: 6px 0 1px 0;
+	font-size: 12.5px;
+	font-weight: 600;
+	color: #F8FAFC;
+	letter-spacing: 0.01em;
+}
+.nodal-md-p {
+	margin: 0;
+	line-height: 1.6;
+}
+.nodal-md-list {
+	margin: 2px 0 4px 0;
+	padding-left: 18px;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+.nodal-md-list li {
+	line-height: 1.55;
+}
+.nodal-md-code {
+	font-family: Consolas, "Courier New", monospace;
+	font-size: 11.5px;
+	padding: 1px 5px;
+	border-radius: 5px;
+	background: rgba(148,163,184,0.14);
+	color: #A7F3D0;
+}
+.nodal-md-pre {
+	margin: 4px 0;
+	padding: 9px 11px;
+	border-radius: 8px;
+	background: rgba(6,10,16,0.85);
+	border: 1px solid rgba(255,255,255,0.08);
+	overflow-x: auto;
+	font-family: Consolas, "Courier New", monospace;
+	font-size: 11.5px;
+	line-height: 1.5;
+	color: #E2E8F0;
+}
+.nodal-md-quote {
+	padding: 5px 10px;
+	border-left: 2px solid rgba(148,163,184,0.35);
+	background: rgba(255,255,255,0.03);
+	border-radius: 0 6px 6px 0;
+	font-size: 12px;
+	color: #CBD5E1;
+}
+.nodal-md-hr {
+	border: none;
+	border-top: 1px solid rgba(255,255,255,0.08);
+	margin: 4px 0;
+}
+.nodal-md-footer {
+	font-size: 11px;
+	color: #94A3B8;
+	margin-top: 2px;
 }
 
 .nodal-starter-grid {
@@ -2720,8 +3003,8 @@ function renderOverlay(): void {
 							` : `
 								<div class="nodal-msg-group" style="align-self:flex-start;width:100%;display:flex;flex-direction:column;gap:8px;">
 									${renderWorkingDetails(m, false)}
-									<div style="font-size:13px;line-height:1.6;color:${m.error ? '#FCA5A5' : '#E2E8F0'};white-space:pre-wrap;background:${m.error ? 'rgba(239,68,68,0.08)' : 'transparent'};border:${m.error ? '1px solid rgba(239,68,68,0.28)' : 'none'};border-radius:10px;padding:${m.error ? '10px 12px' : '2px 0'};">${m.text
-										? `${escapeHtml(m.text)}${m.streaming ? '<span class="nodal-spinner" style="width:11px;height:11px;margin-left:6px;vertical-align:middle;"></span>' : ''}`
+									<div style="font-size:13px;line-height:1.6;color:${m.error ? '#FCA5A5' : '#E2E8F0'};background:${m.error ? 'rgba(239,68,68,0.08)' : 'transparent'};border:${m.error ? '1px solid rgba(239,68,68,0.28)' : 'none'};border-radius:10px;padding:${m.error ? '10px 12px' : '2px 0'};">${m.text
+										? `${m.error ? `<div style="white-space:pre-wrap;">${escapeHtml(m.text)}</div>` : renderAssistantMarkdown(m.text)}${m.streaming ? '<span class="nodal-spinner" style="width:11px;height:11px;margin-left:6px;vertical-align:middle;"></span>' : ''}`
 										: (m.streaming ? '<div style="display:inline-flex;align-items:center;gap:10px;"><span class="nodal-spinner" style="width:16px;height:16px;"></span><span class="nodal-loader-dots"><span></span><span></span><span></span></span></div>' : '')
 									}</div>
 									${!m.streaming && m.text ? `
@@ -2884,15 +3167,7 @@ function renderOverlay(): void {
 								<button class="nodal-pill" style="padding:1px 6px;font-size:10px;" data-action="clearHighlightedEl">Clear</button>
 							</div>
 						` : ''}
-						${voiceMode !== 'off' ? `
-							<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 8px;border-radius:7px;background:rgba(34,197,94,0.1);border:1px solid rgba(34,197,94,0.3);font-size:11px;color:#4ADE80;">
-								<span style="display:inline-flex;align-items:center;gap:6px;min-width:0;">
-									<span style="width:7px;height:7px;border-radius:50%;background:#22C55E;flex-shrink:0;"></span>
-									<span id="nodalVoiceInterim" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(voiceInterim || (voiceMode === 'live' ? 'Listening (Live Voice — say "stop" to interrupt)...' : 'Listening (Dictating — zero audio saved)...'))}</span>
-								</span>
-								<button class="nodal-pill" style="padding:2px 7px;font-size:10.5px;border-color:rgba(239,68,68,0.45);color:#FCA5A5;" data-action="stopVoice">Turn Off</button>
-							</div>
-						` : ''}
+						${renderVoiceBannerHtml('data-action')}
 						<textarea id="nodalAmInput" rows="1" placeholder="Ask anything, @ to mention, / for actions"></textarea>
 						<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0;width:100%;">
 							<div style="display:flex;align-items:center;gap:5px;min-width:0;flex:1;">
@@ -3084,26 +3359,454 @@ async function executeTerminalCommand(cmd: string, root: HTMLElement): Promise<v
 	}
 }
 
-function stopVoiceSession(): void {
-	try {
-		activeSpeechRec?.stop();
-	} catch {
-		// Ignore stop error
+function formatVoiceDuration(totalSeconds: number): string {
+	const mins = Math.floor(totalSeconds / 60);
+	const secs = totalSeconds % 60;
+	return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
+}
+
+function cleanTextForSpeech(markdown: string): string {
+	if (!markdown) {
+		return '';
 	}
-	activeSpeechRec = null;
-	voiceMode = 'off';
-	voiceInterim = '';
+	let text = markdown;
+	text = text.replace(/```[\s\S]*?```/g, ' I have included a code snippet in the chat. ');
+	text = text.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1');
+	text = text.replace(/https?:\/\/\S+/g, '');
+	text = text.replace(/`([^`]+)`/g, '$1');
+	text = text.replace(/^#{1,6}\s+/gm, '');
+	text = text.replace(/^\s*[-*+]\s+/gm, '');
+	text = text.replace(/^\s*\d+\.\s+/gm, '');
+	text = text.replace(/^\s*>\s*/gm, '');
+	text = text.replace(/[*_~]{1,3}/g, '');
+	text = text.replace(/\s+/g, ' ').trim();
+	if (text.length > 1400) {
+		const cut = text.slice(0, 1400);
+		const lastStop = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('! '), cut.lastIndexOf('? '));
+		text = lastStop > 200 ? cut.slice(0, lastStop + 1) : `${cut}...`;
+	}
+	return text;
+}
+
+function getActiveComposerInput(): HTMLTextAreaElement | null {
+	const doc = globalThis.document;
+	if (!doc) {
+		return null;
+	}
 	if (overlayVisible) {
-		renderOverlay();
+		return doc.getElementById('nodalAmInput') as HTMLTextAreaElement | null;
+	}
+	return (doc.getElementById('nodalIdeInput') || doc.getElementById('nodalAmInput')) as HTMLTextAreaElement | null;
+}
+
+function resizeComposerInput(input: HTMLTextAreaElement): void {
+	const isIde = input.id === 'nodalIdeInput';
+	const maxPx = isIde ? 120 : 84;
+	const minPx = isIde ? 20 : 22;
+	input.style.height = 'auto';
+	const natural = input.scrollHeight;
+	const clamped = Math.max(minPx, Math.min(natural, maxPx));
+	input.style.height = `${clamped}px`;
+	if (natural > maxPx) {
+		input.style.overflowY = 'auto';
+		input.scrollTop = input.scrollHeight;
+	} else {
+		input.style.overflowY = 'hidden';
 	}
 }
 
-function toggleVoiceSession(mode: 'dictate' | 'live'): void {
-	if (voiceMode === mode) {
-		stopVoiceSession();
+function renderVoiceUiPreservingDraft(): void {
+	const doc = globalThis.document;
+	const amVal = (doc?.getElementById('nodalAmInput') as HTMLTextAreaElement | null)?.value ?? '';
+	const ideVal = (doc?.getElementById('nodalIdeInput') as HTMLTextAreaElement | null)?.value ?? '';
+	const activeId = doc?.activeElement?.id || '';
+
+	if (overlayVisible) {
+		renderOverlay();
+	}
+	renderIdeAgentPanel();
+
+	if (amVal) {
+		const amEl = doc?.getElementById('nodalAmInput') as HTMLTextAreaElement | null;
+		if (amEl) {
+			amEl.value = amVal;
+			resizeComposerInput(amEl);
+			if (activeId === 'nodalAmInput') {
+				amEl.focus();
+			}
+		}
+	}
+	if (ideVal) {
+		const ideEl = doc?.getElementById('nodalIdeInput') as HTMLTextAreaElement | null;
+		if (ideEl) {
+			ideEl.value = ideVal;
+			resizeComposerInput(ideEl);
+			if (activeId === 'nodalIdeInput') {
+				ideEl.focus();
+			}
+		}
+	}
+}
+
+function updateVoiceStatusDom(): void {
+	const doc = globalThis.document;
+	if (!doc) {
 		return;
 	}
-	stopVoiceSession();
+	const labelText = voiceError || voiceInterim || (
+		voiceMode === 'dictate'
+			? (voicePhase === 'transcribing'
+				? 'Transcribing speech...'
+				: `Recording ${formatVoiceDuration(voiceRecordSeconds)} — click Stop to transcribe into text box`)
+			: (voicePhase === 'speaking'
+				? 'Speaking reply — speak or click Interrupt anytime'
+				: voicePhase === 'thinking'
+					? 'Agent replying — speak or click Interrupt anytime'
+					: voicePhase === 'transcribing'
+						? 'Transcribing your voice...'
+						: voicePhase === 'recording'
+							? `Hearing you (${formatVoiceDuration(voiceRecordSeconds)}) — pause to send`
+							: 'Live Voice ready — speak anytime')
+	);
+	for (const id of ['nodalVoiceInterim', 'nodalIdeVoiceInterim']) {
+		const el = doc.getElementById(id);
+		if (el) {
+			el.textContent = labelText;
+		}
+	}
+	const meterPct = `${Math.max(8, Math.min(100, Math.round(voiceLevel)))}%`;
+	for (const id of ['nodalVoiceMeterFill', 'nodalIdeVoiceMeterFill']) {
+		const el = doc.getElementById(id);
+		if (el) {
+			el.style.width = meterPct;
+		}
+	}
+}
+
+function renderVoiceBannerHtml(actionAttr: 'data-action' | 'data-ideact'): string {
+	if (voiceMode === 'off' && !voiceError) {
+		return '';
+	}
+	const isOverlay = actionAttr === 'data-action';
+	const textId = isOverlay ? 'nodalVoiceInterim' : 'nodalIdeVoiceInterim';
+	const meterId = isOverlay ? 'nodalVoiceMeterFill' : 'nodalIdeVoiceMeterFill';
+
+	if (voiceMode === 'off' && voiceError) {
+		return `
+			<div class="nodal-voice-banner error">
+				<span style="display:inline-flex;align-items:center;gap:6px;min-width:0;flex:1;">
+					<span id="${textId}" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(voiceError)}</span>
+				</span>
+				<button class="nodal-pill" style="padding:2px 7px;font-size:10.5px;" ${actionAttr}="dismissVoiceError">Dismiss</button>
+			</div>
+		`;
+	}
+
+	const cls = voicePhase === 'recording'
+		? 'recording'
+		: voicePhase === 'speaking'
+			? 'speaking'
+			: '';
+	const showMeter = voicePhase === 'recording' || voicePhase === 'listening' || voicePhase === 'speaking';
+	const canInterrupt = voiceMode === 'live' && (voicePhase === 'speaking' || voicePhase === 'thinking' || isChatRunning(activeChatId));
+	const labelText = voiceInterim || (
+		voiceMode === 'dictate'
+			? (voicePhase === 'transcribing'
+				? 'Transcribing speech...'
+				: `Recording ${formatVoiceDuration(voiceRecordSeconds)} — click Stop to transcribe into text box`)
+			: (voicePhase === 'speaking'
+				? 'Speaking reply — speak or click Interrupt anytime'
+				: voicePhase === 'thinking'
+					? 'Agent replying — speak or click Interrupt anytime'
+					: voicePhase === 'transcribing'
+						? 'Transcribing your voice...'
+						: voicePhase === 'recording'
+							? `Hearing you (${formatVoiceDuration(voiceRecordSeconds)}) — pause to send`
+							: 'Live Voice ready — speak anytime')
+	);
+
+	return `
+		<div class="nodal-voice-banner ${cls}">
+			<span style="display:inline-flex;align-items:center;gap:6px;min-width:0;flex:1;">
+				<span class="nodal-voice-dot"></span>
+				${showMeter ? `<span class="nodal-voice-meter"><span id="${meterId}" class="nodal-voice-meter-fill" style="width:${Math.max(8, Math.round(voiceLevel))}%;"></span></span>` : ''}
+				<span id="${textId}" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(labelText)}</span>
+			</span>
+			<span style="display:inline-flex;align-items:center;gap:4px;flex-shrink:0;">
+				${voiceMode === 'dictate' && voicePhase === 'recording'
+					? `<button class="nodal-pill" style="padding:2px 8px;font-size:10.5px;border-color:rgba(34,197,94,0.5);background:rgba(34,197,94,0.16);color:#4ADE80;" ${actionAttr}="finishVoiceDictate">Stop &amp; Transcribe</button>`
+					: ''}
+				${voiceMode === 'live' && voicePhase === 'recording'
+					? `<button class="nodal-pill" style="padding:2px 7px;font-size:10.5px;border-color:rgba(34,197,94,0.5);color:#4ADE80;" ${actionAttr}="sendLiveNow">Send</button>`
+					: ''}
+				${canInterrupt
+					? `<button class="nodal-pill" style="padding:2px 8px;font-size:10.5px;border-color:rgba(245,158,11,0.55);background:rgba(245,158,11,0.16);color:#FCD34D;" ${actionAttr}="interruptVoice">Interrupt</button>`
+					: ''}
+				<button class="nodal-pill" style="padding:2px 7px;font-size:10.5px;border-color:rgba(239,68,68,0.45);color:#FCA5A5;" ${actionAttr}="stopVoice">${voiceMode === 'dictate' ? 'Cancel' : 'Turn Off'}</button>
+			</span>
+		</div>
+	`;
+}
+
+function cancelSpeechSynthesis(): void {
+	try {
+		globalThis.speechSynthesis?.cancel();
+	} catch {
+		// Ignore synthesis cancel error
+	}
+	activeTtsUtterance = null;
+}
+
+function speakAgentReply(rawMarkdown: string): void {
+	const synth = globalThis.speechSynthesis;
+	if (!synth || voiceMode !== 'live') {
+		if (voiceMode === 'live') {
+			voicePhase = 'listening';
+			voiceInterim = 'Live Voice ready — speak anytime';
+			renderVoiceUiPreservingDraft();
+		}
+		return;
+	}
+	const spoken = cleanTextForSpeech(rawMarkdown);
+	if (!spoken) {
+		voicePhase = 'listening';
+		voiceInterim = 'Live Voice ready — speak anytime';
+		renderVoiceUiPreservingDraft();
+		return;
+	}
+
+	cancelSpeechSynthesis();
+	const token = voiceSessionToken;
+	const utt = new SpeechSynthesisUtterance(spoken);
+	utt.lang = 'en-US';
+	utt.rate = 1.04;
+	utt.pitch = 1.0;
+
+	try {
+		const voices = synth.getVoices();
+		const preferred = voices.find(v => /en/i.test(v.lang) && /(natural|neural|google|aria|guy|jenny|zira)/i.test(v.name))
+			|| voices.find(v => /en-US/i.test(v.lang))
+			|| voices[0];
+		if (preferred) {
+			utt.voice = preferred;
+		}
+	} catch {
+		// Use default system voice
+	}
+
+	activeTtsUtterance = utt;
+	voicePhase = 'speaking';
+	voiceInterim = 'Speaking reply — speak or click Interrupt anytime';
+	liveBargeInStartedAt = 0;
+	renderVoiceUiPreservingDraft();
+
+	const finishSpeaking = () => {
+		if (activeTtsUtterance === utt) {
+			activeTtsUtterance = null;
+		}
+		if (token === voiceSessionToken && voiceMode === 'live' && voicePhase === 'speaking') {
+			voicePhase = 'listening';
+			voiceInterim = 'Live Voice ready — speak anytime';
+			renderVoiceUiPreservingDraft();
+		}
+	};
+	utt.onend = finishSpeaking;
+	utt.onerror = finishSpeaking;
+
+	try {
+		synth.speak(utt);
+	} catch {
+		finishSpeaking();
+	}
+}
+
+function interruptAgentAndVoice(startListeningImmediately: boolean): void {
+	// 1. Immediately halt any spoken TTS audio
+	cancelSpeechSynthesis();
+
+	// 2. Cancel any in-flight agent run in the active chat
+	const curChat = getActiveChat();
+	if (curChat && isChatRunning(curChat.id)) {
+		clearDemoTimers(curChat.id);
+		void commandServiceRef?.executeCommand('nodal.internal.cancelAgentTurn', curChat.id);
+		const runState = chatRunStates[curChat.id];
+		if (runState && curChat.messages) {
+			const msg = curChat.messages.find(m => m.id === runState.messageId);
+			if (msg && msg.streaming) {
+				msg.streaming = false;
+				msg.text = msg.text ? `${msg.text.trimEnd()}\n\n[Interrupted]` : '[Interrupted]';
+			}
+		}
+		delete chatRunStates[curChat.id];
+		saveProjects();
+	}
+
+	// 3. In live voice mode, resume listening (or start recording the barge-in utterance immediately)
+	if (voiceMode === 'live') {
+		liveBargeInStartedAt = 0;
+		if (startListeningImmediately && activeVoiceStream) {
+			startLiveTurnRecorder(voiceSessionToken);
+		} else {
+			voicePhase = 'listening';
+			voiceInterim = 'Interrupted — listening for your next instruction...';
+			renderVoiceUiPreservingDraft();
+		}
+	} else {
+		renderVoiceUiPreservingDraft();
+	}
+}
+
+function blobToBase64(blob: Blob): Promise<string> {
+	return new Promise((resolve, reject) => {
+		const reader = new FileReader();
+		reader.onloadend = () => {
+			const res = typeof reader.result === 'string' ? reader.result : '';
+			const commaIdx = res.indexOf(',');
+			resolve(commaIdx >= 0 ? res.slice(commaIdx + 1) : res);
+		};
+		reader.onerror = () => reject(reader.error || new Error('Failed to read audio buffer'));
+		reader.readAsDataURL(blob);
+	});
+}
+
+function pickSupportedRecorderMime(): string {
+	const MR = globalThis.MediaRecorder;
+	if (!MR || typeof MR.isTypeSupported !== 'function') {
+		return '';
+	}
+	const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'];
+	for (const mime of candidates) {
+		if (MR.isTypeSupported(mime)) {
+			return mime;
+		}
+	}
+	return '';
+}
+
+function cleanupVoiceResources(): void {
+	if (activeVoiceMonitorTimer !== null) {
+		globalThis.clearInterval(activeVoiceMonitorTimer);
+		activeVoiceMonitorTimer = null;
+	}
+	if (activeVoiceElapsedTimer !== null) {
+		globalThis.clearInterval(activeVoiceElapsedTimer);
+		activeVoiceElapsedTimer = null;
+	}
+	try {
+		activeSpeechRec?.stop();
+	} catch {
+		// Ignore
+	}
+	activeSpeechRec = null;
+
+	if (activeMediaRecorder && activeMediaRecorder.state !== 'inactive') {
+		try {
+			activeMediaRecorder.stop();
+		} catch {
+			// Ignore
+		}
+	}
+	activeMediaRecorder = null;
+	activeVoiceChunks = [];
+
+	if (activeVoiceStream) {
+		for (const track of activeVoiceStream.getTracks()) {
+			try {
+				track.stop();
+			} catch {
+				// Ignore
+			}
+		}
+		activeVoiceStream = null;
+	}
+	if (activeVoiceAudioCtx) {
+		try {
+			void activeVoiceAudioCtx.close();
+		} catch {
+			// Ignore
+		}
+		activeVoiceAudioCtx = null;
+	}
+	liveSpeechActive = false;
+	liveSpeechStartedAt = 0;
+	liveSilenceStartedAt = 0;
+	liveBargeInStartedAt = 0;
+	voiceLevel = 0;
+	voiceRecordSeconds = 0;
+}
+
+function stopVoiceSession(preserveError = false): void {
+	voiceSessionToken += 1;
+	voiceCancelNextRecording = true;
+	cancelSpeechSynthesis();
+	cleanupVoiceResources();
+	voiceMode = 'off';
+	voicePhase = 'idle';
+	voiceInterim = '';
+	activeSpeechFallbackText = '';
+	if (!preserveError) {
+		voiceError = '';
+	}
+	renderVoiceUiPreservingDraft();
+}
+
+async function transcribeRecordedBlob(blob: Blob): Promise<{ ok: boolean; text: string; error?: string }> {
+	if (!commandServiceRef) {
+		return { ok: false, text: '', error: 'Command service unavailable.' };
+	}
+	try {
+		const audioBase64 = await blobToBase64(blob);
+		const res = await commandServiceRef.executeCommand<{ ok: boolean; text: string; provider?: string; error?: string }>(
+			'nodal.internal.transcribeAudio',
+			{
+				audioBase64,
+				mimeType: blob.type || 'audio/webm',
+				language: 'en'
+			}
+		);
+		if (res && res.ok) {
+			return { ok: true, text: (res.text || '').trim() };
+		}
+		return { ok: false, text: '', error: res?.error || 'Could not transcribe audio.' };
+	} catch (err) {
+		return { ok: false, text: '', error: err instanceof Error ? err.message : String(err) };
+	}
+}
+
+function insertTranscribedTextIntoComposer(text: string): void {
+	const cleaned = text.trim();
+	if (!cleaned) {
+		return;
+	}
+	const existingInput = getActiveComposerInput();
+	const targetId = existingInput?.id || (overlayVisible ? 'nodalAmInput' : 'nodalIdeInput');
+	const prevVal = existingInput?.value || '';
+	const combined = prevVal.trim() ? `${prevVal.trimEnd()} ${cleaned}` : cleaned;
+
+	// Reset voice state cleanly first, then restore combined editable text & focus
+	voiceMode = 'off';
+	voicePhase = 'idle';
+	voiceInterim = '';
+	voiceError = '';
+	if (overlayVisible) {
+		renderOverlay();
+	}
+	renderIdeAgentPanel();
+
+	const input = globalThis.document?.getElementById(targetId) as HTMLTextAreaElement | null;
+	if (input) {
+		input.value = combined;
+		resizeComposerInput(input);
+		input.focus();
+		try {
+			input.setSelectionRange(combined.length, combined.length);
+		} catch {
+			// Ignore selection error
+		}
+	}
+}
+
+function startOptionalBrowserSpeechPreview(): void {
 	const w = globalThis as unknown as {
 		SpeechRecognition?: new () => {
 			continuous: boolean;
@@ -3128,84 +3831,413 @@ function toggleVoiceSession(mode: 'dictate' | 'live'): void {
 	};
 	const Ctor = w.SpeechRecognition || w.webkitSpeechRecognition;
 	if (!Ctor) {
-		// Fallback to extension command when Web Speech API is unavailable
-		void commandServiceRef?.executeCommand(mode === 'live' ? 'nodal.liveVoiceChat' : 'nodal.voiceDictate');
 		return;
 	}
-	const rec = new Ctor();
-	rec.continuous = mode === 'live';
-	rec.interimResults = true;
-	rec.lang = 'en-US';
-	voiceMode = mode;
-	voiceInterim = '';
-	activeSpeechRec = rec;
-	renderOverlay();
-
-	rec.onresult = (ev) => {
-		let finalText = '';
-		let interimText = '';
-		for (let i = ev.resultIndex; i < ev.results.length; i++) {
-			const chunk = ev.results[i][0]?.transcript || '';
-			if (ev.results[i].isFinal) {
-				finalText += chunk;
-			} else {
-				interimText += chunk;
-			}
-		}
-		voiceInterim = interimText.trim();
-		const cleaned = finalText.trim();
-		if (cleaned) {
-			const lower = cleaned.toLowerCase();
-			// Spoken interrupt while Nodal Agent is running in the active conversation (Section 3.2)
-			if (isChatRunning(activeChatId) && /^(stop|cancel|wait|hold on|abort|pause)\b/.test(lower)) {
-				void commandServiceRef?.executeCommand('nodal.internal.cancelAgentTurn', activeChatId);
-				delete chatRunStates[activeChatId];
-				voiceInterim = '';
-				renderOverlay();
-				return;
-			}
-			if (mode === 'live') {
-				voiceInterim = '';
-				submitAgentPrompt(cleaned);
-			} else {
-				// Dictate mode appends transcribed text directly into composer without retaining audio
-				const input = globalThis.document?.getElementById('nodalAmInput') as HTMLTextAreaElement | null;
-				if (input) {
-					input.value = input.value ? `${input.value.trim()} ${cleaned}` : cleaned;
-					input.style.height = 'auto';
-					input.style.height = `${Math.min(input.scrollHeight, 84)}px`;
-					input.focus();
-				}
-				voiceInterim = '';
-			}
-		} else if (overlayVisible) {
-			const statusEl = globalThis.document?.getElementById('nodalVoiceInterim');
-			if (statusEl) {
-				statusEl.textContent = voiceInterim || (mode === 'live' ? 'Listening (Live Voice — say "stop" to interrupt)...' : 'Listening (Dictating to composer)...');
-			}
-		}
-	};
-	rec.onerror = () => {
-		stopVoiceSession();
-	};
-	rec.onend = () => {
-		if (voiceMode === 'live' && activeSpeechRec === rec) {
-			try {
-				rec.start();
-				return;
-			} catch {
-				// Fall through to clean stop
-			}
-		}
-		if (activeSpeechRec === rec) {
-			stopVoiceSession();
-		}
-	};
 	try {
+		const rec = new Ctor();
+		rec.continuous = true;
+		rec.interimResults = true;
+		rec.lang = 'en-US';
+		activeSpeechFallbackText = '';
+		rec.onresult = (ev) => {
+			let full = '';
+			for (let i = 0; i < ev.results.length; i++) {
+				full += ev.results[i][0]?.transcript || '';
+			}
+			const trimmed = full.trim();
+			if (trimmed) {
+				activeSpeechFallbackText = trimmed;
+				if (voiceMode === 'dictate' && voicePhase === 'recording') {
+					voiceInterim = trimmed;
+					updateVoiceStatusDom();
+				}
+			}
+		};
+		rec.onerror = () => {
+			// Silently ignore Chromium network/speech errors — MediaRecorder + AI models are primary
+			activeSpeechRec = null;
+		};
+		rec.onend = () => {
+			activeSpeechRec = null;
+		};
+		activeSpeechRec = rec;
 		rec.start();
 	} catch {
+		activeSpeechRec = null;
+	}
+}
+
+function finishDictationRecording(): void {
+	if (voiceMode !== 'dictate' || voicePhase !== 'recording') {
+		return;
+	}
+	voiceCancelNextRecording = false;
+	if (activeVoiceElapsedTimer !== null) {
+		globalThis.clearInterval(activeVoiceElapsedTimer);
+		activeVoiceElapsedTimer = null;
+	}
+	if (activeVoiceMonitorTimer !== null) {
+		globalThis.clearInterval(activeVoiceMonitorTimer);
+		activeVoiceMonitorTimer = null;
+	}
+	try {
+		activeSpeechRec?.stop();
+	} catch {
+		// Ignore
+	}
+	activeSpeechRec = null;
+
+	voicePhase = 'transcribing';
+	voiceInterim = 'Transcribing speech...';
+	renderVoiceUiPreservingDraft();
+
+	if (activeMediaRecorder && activeMediaRecorder.state !== 'inactive') {
+		try {
+			activeMediaRecorder.stop();
+		} catch {
+			stopVoiceSession();
+		}
+	} else {
 		stopVoiceSession();
 	}
+}
+
+function startLiveTurnRecorder(token: number): void {
+	if (!activeVoiceStream || voiceMode !== 'live' || token !== voiceSessionToken) {
+		return;
+	}
+	if (activeMediaRecorder && activeMediaRecorder.state !== 'inactive') {
+		return;
+	}
+	const mime = pickSupportedRecorderMime();
+	const chunks: Blob[] = [];
+	activeVoiceChunks = chunks;
+	voiceCancelNextRecording = false;
+
+	let recorder: MediaRecorder;
+	try {
+		recorder = mime ? new MediaRecorder(activeVoiceStream, { mimeType: mime }) : new MediaRecorder(activeVoiceStream);
+	} catch {
+		return;
+	}
+
+	activeMediaRecorder = recorder;
+	voicePhase = 'recording';
+	voiceRecordSeconds = 0;
+	liveSpeechActive = true;
+	liveSpeechStartedAt = Date.now();
+	liveSilenceStartedAt = 0;
+	voiceInterim = 'Hearing you — pause to send';
+	renderVoiceUiPreservingDraft();
+
+	recorder.ondataavailable = (ev) => {
+		if (ev.data && ev.data.size > 0) {
+			chunks.push(ev.data);
+		}
+	};
+
+	recorder.onstop = async () => {
+		if (activeMediaRecorder === recorder) {
+			activeMediaRecorder = null;
+		}
+		liveSpeechActive = false;
+		if (voiceCancelNextRecording || token !== voiceSessionToken || voiceMode !== 'live') {
+			return;
+		}
+		const blob = new Blob(chunks, { type: recorder.mimeType || mime || 'audio/webm' });
+		if (blob.size < 400) {
+			voicePhase = 'listening';
+			voiceInterim = 'Live Voice ready — speak anytime';
+			renderVoiceUiPreservingDraft();
+			return;
+		}
+
+		voicePhase = 'transcribing';
+		voiceInterim = 'Transcribing your voice...';
+		renderVoiceUiPreservingDraft();
+
+		const res = await transcribeRecordedBlob(blob);
+		if (token !== voiceSessionToken || voiceMode !== 'live') {
+			return;
+		}
+		if (!res.ok) {
+			voiceError = res.error || 'Voice transcription failed.';
+			voicePhase = 'listening';
+			voiceInterim = voiceError;
+			renderVoiceUiPreservingDraft();
+			return;
+		}
+
+		const spoken = res.text.trim();
+		if (!spoken || /^(\.|,+|thank you\.?|thanks\.?)$/i.test(spoken) && blob.size < 3500) {
+			voicePhase = 'listening';
+			voiceInterim = 'Live Voice ready — speak anytime';
+			renderVoiceUiPreservingDraft();
+			return;
+		}
+
+		// Pure stop/interrupt phrase — stay interrupted and keep listening
+		if (/^(stop|cancel|wait|hold on|abort|pause|be quiet|never mind)[.!?]*$/i.test(spoken)) {
+			interruptAgentAndVoice(false);
+			return;
+		}
+
+		voiceError = '';
+		voicePhase = 'thinking';
+		voiceInterim = `You said: "${spoken.slice(0, 60)}${spoken.length > 60 ? '...' : ''}"`;
+		renderVoiceUiPreservingDraft();
+		submitAgentPrompt(spoken);
+	};
+
+	try {
+		recorder.start(200);
+	} catch {
+		activeMediaRecorder = null;
+		voicePhase = 'listening';
+		renderVoiceUiPreservingDraft();
+	}
+}
+
+function finishLiveTurnRecording(): void {
+	if (voiceMode !== 'live' || voicePhase !== 'recording') {
+		return;
+	}
+	if (activeMediaRecorder && activeMediaRecorder.state !== 'inactive') {
+		try {
+			activeMediaRecorder.stop();
+		} catch {
+			// Ignore
+		}
+	}
+}
+
+async function toggleVoiceSession(mode: 'dictate' | 'live'): Promise<void> {
+	// Clicking Mic while already recording -> Stop & Transcribe into the editable text box
+	if (voiceMode === 'dictate' && mode === 'dictate') {
+		if (voicePhase === 'recording') {
+			finishDictationRecording();
+		} else {
+			stopVoiceSession();
+		}
+		return;
+	}
+	if (voiceMode === 'live' && mode === 'live') {
+		stopVoiceSession();
+		return;
+	}
+
+	stopVoiceSession();
+	const token = ++voiceSessionToken;
+	voiceMode = mode;
+	voiceError = '';
+	voiceRecordSeconds = 0;
+	voiceLevel = 0;
+	voiceCancelNextRecording = false;
+	voicePhase = mode === 'dictate' ? 'recording' : 'listening';
+	voiceInterim = mode === 'dictate'
+		? 'Starting microphone...'
+		: 'Starting Live Voice...';
+	renderVoiceUiPreservingDraft();
+
+	const mediaDevices = globalThis.navigator?.mediaDevices;
+	if (!mediaDevices?.getUserMedia || typeof globalThis.MediaRecorder === 'undefined') {
+		voiceError = 'Microphone recording is unavailable in this environment.';
+		stopVoiceSession(true);
+		return;
+	}
+
+	let stream: MediaStream;
+	try {
+		stream = await mediaDevices.getUserMedia({
+			audio: {
+				echoCancellation: true,
+				noiseSuppression: true,
+				autoGainControl: true
+			}
+		});
+	} catch {
+		if (token === voiceSessionToken) {
+			voiceError = 'Microphone permission denied. Please allow microphone access.';
+			stopVoiceSession(true);
+		}
+		return;
+	}
+
+	if (token !== voiceSessionToken || voiceMode !== mode) {
+		stream.getTracks().forEach(t => t.stop());
+		return;
+	}
+
+	activeVoiceStream = stream;
+
+	// Attach AudioContext + AnalyserNode for live mic level meter & Live Voice VAD / Barge-in
+	let analyser: AnalyserNode | null = null;
+	let timeDomainData: Uint8Array<ArrayBuffer> | null = null;
+	try {
+		const AudioCtx = globalThis.AudioContext || (globalThis as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+		if (AudioCtx) {
+			const ctx = new AudioCtx();
+			const src = ctx.createMediaStreamSource(stream);
+			analyser = ctx.createAnalyser();
+			analyser.fftSize = 1024;
+			src.connect(analyser);
+			activeVoiceAudioCtx = ctx;
+			timeDomainData = new Uint8Array(new ArrayBuffer(analyser.fftSize));
+		}
+	} catch {
+		analyser = null;
+	}
+
+	if (mode === 'dictate') {
+		const mime = pickSupportedRecorderMime();
+		const chunks: Blob[] = [];
+		activeVoiceChunks = chunks;
+
+		let recorder: MediaRecorder;
+		try {
+			recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+		} catch {
+			voiceError = 'Could not initialize audio recorder.';
+			stopVoiceSession(true);
+			return;
+		}
+		activeMediaRecorder = recorder;
+		voiceInterim = 'Recording 0:00 — click Stop to transcribe into text box';
+		renderVoiceUiPreservingDraft();
+
+		recorder.ondataavailable = (ev) => {
+			if (ev.data && ev.data.size > 0) {
+				chunks.push(ev.data);
+			}
+		};
+
+		recorder.onstop = async () => {
+			// Release microphone immediately as soon as recording stops
+			if (activeVoiceStream === stream) {
+				stream.getTracks().forEach(t => t.stop());
+				activeVoiceStream = null;
+			}
+			if (activeVoiceAudioCtx) {
+				try { void activeVoiceAudioCtx.close(); } catch { /* ignore */ }
+				activeVoiceAudioCtx = null;
+			}
+			activeMediaRecorder = null;
+
+			if (voiceCancelNextRecording || token !== voiceSessionToken) {
+				return;
+			}
+
+			const blob = new Blob(chunks, { type: recorder.mimeType || mime || 'audio/webm' });
+			const res = await transcribeRecordedBlob(blob);
+			if (token !== voiceSessionToken) {
+				return;
+			}
+
+			const finalTranscript = (res.ok && res.text)
+				? res.text
+				: activeSpeechFallbackText.trim();
+
+			if (finalTranscript) {
+				insertTranscribedTextIntoComposer(finalTranscript);
+			} else {
+				voiceError = res.error || 'No speech detected. Try speaking closer to your microphone.';
+				stopVoiceSession(true);
+			}
+		};
+
+		recorder.start(250);
+		startOptionalBrowserSpeechPreview();
+
+		activeVoiceElapsedTimer = globalThis.setInterval(() => {
+			if (token !== voiceSessionToken || voiceMode !== 'dictate' || voicePhase !== 'recording') {
+				return;
+			}
+			voiceRecordSeconds += 1;
+			if (!activeSpeechFallbackText) {
+				voiceInterim = `Recording ${formatVoiceDuration(voiceRecordSeconds)} — click Stop to transcribe into text box`;
+			}
+			updateVoiceStatusDom();
+		}, 1000) as unknown as number;
+
+		if (analyser && timeDomainData) {
+			activeVoiceMonitorTimer = globalThis.setInterval(() => {
+				if (token !== voiceSessionToken || voicePhase !== 'recording' || !analyser || !timeDomainData) {
+					return;
+				}
+				analyser.getByteTimeDomainData(timeDomainData);
+				let sum = 0;
+				for (let i = 0; i < timeDomainData.length; i++) {
+					const v = (timeDomainData[i] - 128) / 128;
+					sum += v * v;
+				}
+				const rms = Math.sqrt(sum / timeDomainData.length);
+				voiceLevel = Math.min(100, rms * 450);
+				updateVoiceStatusDom();
+			}, 75) as unknown as number;
+		}
+		return;
+	}
+
+	// LIVE VOICE CHAT MODE (Hands-free VAD + Model STT + Agent + TTS + Barge-in Interrupt)
+	voicePhase = 'listening';
+	voiceInterim = 'Live Voice ready — speak anytime';
+	renderVoiceUiPreservingDraft();
+
+	activeVoiceElapsedTimer = globalThis.setInterval(() => {
+		if (token !== voiceSessionToken || voiceMode !== 'live') {
+			return;
+		}
+		if (voicePhase === 'recording') {
+			voiceRecordSeconds += 1;
+			voiceInterim = `Hearing you (${formatVoiceDuration(voiceRecordSeconds)}) — pause to send`;
+			updateVoiceStatusDom();
+		}
+	}, 1000) as unknown as number;
+
+	activeVoiceMonitorTimer = globalThis.setInterval(() => {
+		if (token !== voiceSessionToken || voiceMode !== 'live' || !analyser || !timeDomainData) {
+			return;
+		}
+		analyser.getByteTimeDomainData(timeDomainData);
+		let sum = 0;
+		for (let i = 0; i < timeDomainData.length; i++) {
+			const v = (timeDomainData[i] - 128) / 128;
+			sum += v * v;
+		}
+		const rms = Math.sqrt(sum / timeDomainData.length);
+		voiceLevel = Math.min(100, rms * 450);
+		updateVoiceStatusDom();
+
+		const now = Date.now();
+		if (voicePhase === 'listening') {
+			if (rms > 0.025) {
+				startLiveTurnRecorder(token);
+			}
+		} else if (voicePhase === 'recording' && liveSpeechActive) {
+			if (rms > 0.018) {
+				liveSilenceStartedAt = 0;
+			} else {
+				if (liveSilenceStartedAt === 0) {
+					liveSilenceStartedAt = now;
+				}
+				if (now - liveSilenceStartedAt >= 1250 && now - liveSpeechStartedAt >= 350) {
+					finishLiveTurnRecording();
+				}
+			}
+		} else if (voicePhase === 'speaking' || voicePhase === 'thinking') {
+			// Barge-in: sustained user speech while agent is replying or speaking immediately interrupts!
+			if (rms > 0.058) {
+				if (liveBargeInStartedAt === 0) {
+					liveBargeInStartedAt = now;
+				} else if (now - liveBargeInStartedAt >= 280) {
+					liveBargeInStartedAt = 0;
+					interruptAgentAndVoice(true);
+				}
+			} else {
+				liveBargeInStartedAt = 0;
+			}
+		}
+	}, 65) as unknown as number;
 }
 
 async function refreshReviewDiffs(runId?: string): Promise<void> {
@@ -3341,6 +4373,7 @@ function submitAgentPrompt(text: string): void {
 	const fullPrompt = attachedFiles.length > 0
 		? `${attachedFiles.map(f => `@${f}`).join(' ')}\n\n${trimmed}`
 		: trimmed;
+	cancelSpeechSynthesis();
 	attachedFiles = [];
 	attachMenuOpen = false;
 	pushChatNav(proj.id, chat.id);
@@ -3458,12 +4491,19 @@ export function handleNodalAgentEvent(ev: NodalAgentOverlayEvent): void {
 		}
 		delete chatRunStates[ev.chatId];
 		saveProjects();
+		if (voiceMode === 'live' && ev.chatId === activeChatId && msg.text.trim()) {
+			speakAgentReply(msg.text);
+		}
 	} else if (ev.type === 'error') {
 		msg.streaming = false;
 		msg.error = true;
 		msg.text = ev.message || 'Nodal Agent could not complete this turn.';
 		delete chatRunStates[ev.chatId];
 		saveProjects();
+		if (voiceMode === 'live' && ev.chatId === activeChatId) {
+			voicePhase = 'listening';
+			voiceInterim = 'Live Voice ready — speak anytime';
+		}
 	}
 	if (overlayVisible) {
 		renderOverlay();
@@ -4084,9 +5124,18 @@ function bindOverlayEvents(root: HTMLElement): void {
 			} else if (act === 'refreshFiles') {
 				void loadWorkspaceData(false);
 			} else if (act === 'voiceDictate') {
-				toggleVoiceSession('dictate');
+				void toggleVoiceSession('dictate');
 			} else if (act === 'liveVoice') {
-				toggleVoiceSession('live');
+				void toggleVoiceSession('live');
+			} else if (act === 'finishVoiceDictate') {
+				finishDictationRecording();
+			} else if (act === 'sendLiveNow') {
+				finishLiveTurnRecording();
+			} else if (act === 'interruptVoice') {
+				interruptAgentAndVoice(false);
+			} else if (act === 'dismissVoiceError') {
+				voiceError = '';
+				renderVoiceUiPreservingDraft();
 			} else if (act === 'stopVoice') {
 				stopVoiceSession();
 			} else if (act === 'toggleCanvasInspect') {
@@ -4170,21 +5219,7 @@ function bindOverlayEvents(root: HTMLElement): void {
 				pendingUndoRunId = reviewRunId || '__latest__';
 				renderOverlay();
 			} else if (act === 'cancelTurn') {
-				const curChat = getActiveChat();
-				if (curChat) {
-					clearDemoTimers(curChat.id);
-					void commandServiceRef?.executeCommand('nodal.internal.cancelAgentTurn', curChat.id);
-					const prevRun = chatRunStates[curChat.id];
-					if (prevRun?.messageId) {
-						const msg = curChat.messages?.find(m => m.id === prevRun.messageId);
-						if (msg && msg.streaming) {
-							msg.streaming = false;
-							msg.narration = [...(msg.narration ?? []), 'Stopped by user'];
-						}
-					}
-					delete chatRunStates[curChat.id];
-				}
-				renderOverlay();
+				interruptAgentAndVoice(false);
 			} else if (act === 'sendPrompt') {
 				const input = root.querySelector<HTMLTextAreaElement>('#nodalAmInput');
 				const text = input?.value.trim() || '';
@@ -4749,7 +5784,7 @@ function renderIdeAgentPanel(): void {
 					<div class="nodal-msg-group" style="align-self:flex-start;width:100%;display:flex;flex-direction:column;gap:7px;">
 						${renderWorkingDetails(m, true)}
 						<div class="nodal-ide-ai-body" style="${m.error ? 'color:#FCA5A5;border-left-color:#EF4444;background:rgba(239,68,68,0.08);border-radius:8px;padding:8px 10px;' : ''}">${m.text
-							? escapeHtml(m.text)
+							? (m.error ? `<div style="white-space:pre-wrap;">${escapeHtml(m.text)}</div>` : renderAssistantMarkdown(m.text))
 							: (m.streaming ? '<div style="display:inline-flex;align-items:center;gap:8px;"><span class="nodal-spinner" style="width:14px;height:14px;"></span><span class="nodal-loader-dots"><span></span><span></span><span></span></span></div>' : '')
 						}</div>
 						${!m.streaming && m.text ? `<div class="nodal-msg-meta" style="display:flex;align-items:center;gap:5px;padding-left:10px;"><button class="nodal-icon-btn" style="width:22px;height:22px;color:${copiedMsgId === m.id ? '#4ADE80' : '#94A3B8'};border:1px solid rgba(255,255,255,0.08);background:rgba(255,255,255,0.03);" data-idecopy="${escapeHtml(m.id)}" title="${copiedMsgId === m.id ? 'Copied!' : 'Copy AI reply'}">${copiedMsgId === m.id ? '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="20 6 9 17 4 12"/></svg>' : '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>'}</button><span style="font-size:9.5px;color:var(--vscode-descriptionForeground, #64748B);">${escapeHtml(m.time || '')}</span></div>` : ''}
@@ -4816,6 +5851,7 @@ function renderIdeAgentPanel(): void {
 						</div>
 						`;
 					})() : ''}
+					${renderVoiceBannerHtml('data-ideact')}
 					<textarea id="nodalIdeInput" class="nodal-ide-textarea" rows="1" placeholder="Ask Nodal..."></textarea>
 					<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0;width:100%;">
 						<button class="nodal-pill" style="padding:4px 9px;font-size:11px;gap:6px;min-width:0;white-space:nowrap;" data-ideact="toggleIdeModelMenu">
@@ -4942,17 +5978,22 @@ function renderIdeAgentPanel(): void {
 			} else if (act === 'openFullAgent' && commandServiceRef) {
 				openNodalAgentModeOverlay(commandServiceRef);
 			} else if (act === 'voiceDictate') {
-				toggleVoiceSession('dictate');
+				void toggleVoiceSession('dictate');
 			} else if (act === 'liveVoice') {
-				toggleVoiceSession('live');
+				void toggleVoiceSession('live');
+			} else if (act === 'finishVoiceDictate') {
+				finishDictationRecording();
+			} else if (act === 'sendLiveNow') {
+				finishLiveTurnRecording();
+			} else if (act === 'interruptVoice') {
+				interruptAgentAndVoice(false);
+			} else if (act === 'dismissVoiceError') {
+				voiceError = '';
+				renderVoiceUiPreservingDraft();
+			} else if (act === 'stopVoice') {
+				stopVoiceSession();
 			} else if (act === 'cancelTurn') {
-				const cur = getActiveChat();
-				if (cur) {
-					clearDemoTimers(cur.id);
-					void commandServiceRef?.executeCommand('nodal.internal.cancelAgentTurn', cur.id);
-					delete chatRunStates[cur.id];
-					renderIdeAgentPanel();
-				}
+				interruptAgentAndVoice(false);
 			} else if (act === 'sendIdePrompt') {
 				const txt = ideInput?.value.trim() || '';
 				if (txt) {
