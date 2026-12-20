@@ -189,6 +189,9 @@ export function activate(context: vscode.ExtensionContext): void {
 		vscode.commands.registerCommand('nodal.openSettings', () => openNodalSettingsPicker(context, authService, providerKeyManager)),
 		vscode.commands.registerCommand('nodal.setApiKeys', (provider?: DirectProviderId) => providerKeyManager.promptSetKey(provider)),
 		vscode.commands.registerCommand('nodal.openCanvas', () => NodalCanvasPanel.show(context)),
+		vscode.commands.registerCommand('nodal.openCanvasPreview', (target?: { filePath?: string; url?: string }) =>
+			NodalCanvasPanel.show(context, 'split', target)
+		),
 		vscode.commands.registerCommand('nodal.voiceDictate', () => voiceController.startVoiceDictation()),
 		vscode.commands.registerCommand('nodal.liveVoiceChat', () => voiceController.startLiveVoiceChat()),
 		vscode.commands.registerCommand('nodal.openTemplateStore', async () => {
@@ -748,18 +751,33 @@ export function activate(context: vscode.ExtensionContext): void {
 	);
 
 	const activeOverlayRuns = new Map<string, vscode.CancellationTokenSource>();
+	const activeFollowUpQueues = new Map<string, string[]>();
 	context.subscriptions.push(
+		vscode.commands.registerCommand('nodal.internal.injectUserFollowUp', (chatId: string, prompt: string) => {
+			if (!chatId || !prompt?.trim()) {
+				return false;
+			}
+			if (!activeOverlayRuns.has(chatId)) {
+				return false;
+			}
+			const q = activeFollowUpQueues.get(chatId) ?? [];
+			q.push(prompt.trim());
+			activeFollowUpQueues.set(chatId, q);
+			return true;
+		}),
 		vscode.commands.registerCommand('nodal.internal.cancelAgentTurn', (chatId?: string) => {
 			if (chatId) {
 				const cts = activeOverlayRuns.get(chatId);
 				cts?.cancel();
 				activeOverlayRuns.delete(chatId);
+				activeFollowUpQueues.delete(chatId);
 				return;
 			}
 			for (const cts of activeOverlayRuns.values()) {
 				cts.cancel();
 			}
 			activeOverlayRuns.clear();
+			activeFollowUpQueues.clear();
 		}),
 		vscode.commands.registerCommand('nodal.internal.runAgentTurn', async (payload: {
 			chatId: string;
@@ -847,6 +865,14 @@ export function activate(context: vscode.ExtensionContext): void {
 					safetyWall,
 					tierCoordinator,
 					getHighlightedElement: () => NodalCanvasPanel.getHighlightedElement(),
+					consumeFollowUps: () => {
+						const q = activeFollowUpQueues.get(payload.chatId);
+						if (!q || q.length === 0) {
+							return [];
+						}
+						activeFollowUpQueues.set(payload.chatId, []);
+						return q;
+					},
 					onPreviewRefresh: (relPath) => {
 						emit({ type: 'file_edited', path: relPath });
 						NodalCanvasPanel.refreshPreview();
@@ -867,6 +893,7 @@ export function activate(context: vscode.ExtensionContext): void {
 			} finally {
 				if (activeOverlayRuns.get(payload.chatId) === cts) {
 					activeOverlayRuns.delete(payload.chatId);
+					activeFollowUpQueues.delete(payload.chatId);
 				}
 				cts.dispose();
 			}

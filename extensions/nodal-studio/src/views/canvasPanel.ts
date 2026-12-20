@@ -8,10 +8,16 @@ import * as vscode from 'vscode';
 import { HighlightedElementContext } from '../agent/agentTypes';
 import { resolveElementSource } from '../agent/sourceMapper';
 import { CanvasPreviewProxy } from '../canvas/canvasProxyServer';
+import { DetectedProjectInfo, detectWorkspaceProject, probeLocalServer } from '../canvas/projectDetector';
 import { VisualStylePatch, applyVisualPatchToSource } from '../canvas/canvasStyleWriter';
 
 export type CanvasViewMode = 'code' | 'split' | 'preview';
 export type CanvasViewport = 'desktop' | 'tablet' | 'mobile';
+
+export interface CanvasPreviewTarget {
+	readonly filePath?: string;
+	readonly url?: string;
+}
 
 /**
  * Nodal 3-Mode Visual Canvas WebviewPanel.
@@ -29,7 +35,11 @@ export class NodalCanvasPanel {
 	private viewport: CanvasViewport = 'desktop';
 	private canvasEditEnabled = false;
 	private previewUrl = 'http://localhost:3000';
-	private proxiedUrl = 'http://localhost:3000';
+	private proxiedUrl = '';
+	private activeStaticFile: string | null = null;
+	private detectedProject: DetectedProjectInfo | null = null;
+	private serverReachable = false;
+	private serverStarting = false;
 	private highlightedElement: HighlightedElementContext | null = null;
 	private reloadNonce = 0;
 
@@ -53,10 +63,15 @@ export class NodalCanvasPanel {
 		}
 	}
 
-	public static show(context: vscode.ExtensionContext, initialMode?: CanvasViewMode): NodalCanvasPanel {
+	public static show(context: vscode.ExtensionContext, initialMode?: CanvasViewMode, target?: CanvasPreviewTarget): NodalCanvasPanel {
 		if (NodalCanvasPanel.instance) {
 			if (initialMode) {
 				void NodalCanvasPanel.instance.setViewMode(initialMode);
+			}
+			if (target) {
+				void NodalCanvasPanel.instance.openTarget(target);
+			} else {
+				void NodalCanvasPanel.instance.autoDetectAndRender();
 			}
 			NodalCanvasPanel.instance.panel.reveal(vscode.ViewColumn.Beside);
 			return NodalCanvasPanel.instance;
@@ -73,18 +88,23 @@ export class NodalCanvasPanel {
 			}
 		);
 
-		NodalCanvasPanel.instance = new NodalCanvasPanel(panel, defaultMode, context);
+		NodalCanvasPanel.instance = new NodalCanvasPanel(panel, defaultMode, context, target);
 		return NodalCanvasPanel.instance;
 	}
 
 	private constructor(
 		panel: vscode.WebviewPanel,
 		initialMode: CanvasViewMode,
-		context: vscode.ExtensionContext
+		context: vscode.ExtensionContext,
+		initialTarget?: CanvasPreviewTarget
 	) {
 		this.panel = panel;
 		this.viewMode = initialMode;
-		void this.updateProxyAndRender();
+		if (initialTarget) {
+			void this.openTarget(initialTarget);
+		} else {
+			void this.autoDetectAndRender();
+		}
 
 		this.panel.onDidDispose(() => {
 			this.proxy.dispose();
@@ -111,10 +131,33 @@ export class NodalCanvasPanel {
 					break;
 				case 'setUrl':
 					if (typeof message.url === 'string' && message.url.trim()) {
-						this.previewUrl = message.url.trim();
+						const raw = message.url.trim();
+						if (/^https?:\/\//i.test(raw)) {
+							this.activeStaticFile = null;
+							this.previewUrl = raw;
+						} else {
+							const rel = raw.replace(/^file:\/\//i, '').replace(/^\/+/, '');
+							this.activeStaticFile = rel;
+							this.previewUrl = rel;
+						}
 						this.reloadNonce += 1;
 						await this.updateProxyAndRender();
 					}
+					break;
+				case 'selectHtmlFile':
+					if (typeof message.filePath === 'string' && message.filePath.trim()) {
+						const rel = message.filePath.trim();
+						this.activeStaticFile = rel;
+						this.previewUrl = rel;
+						this.reloadNonce += 1;
+						await this.updateProxyAndRender();
+					}
+					break;
+				case 'detectProject':
+					await this.autoDetectAndRender();
+					break;
+				case 'runDevServer':
+					await this.launchDetectedDevServer();
 					break;
 				case 'reload':
 					this.reloadNonce += 1;
@@ -233,11 +276,118 @@ export class NodalCanvasPanel {
 		this.postUiSync();
 	}
 
+	public async openTarget(target: CanvasPreviewTarget): Promise<void> {
+		const wsRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? '';
+		this.detectedProject = wsRoot ? detectWorkspaceProject(wsRoot, target.filePath) : null;
+		if (target.filePath) {
+			const rel = wsRoot && path.isAbsolute(target.filePath)
+				? path.relative(wsRoot, target.filePath).replace(/\\/g, '/')
+				: target.filePath.replace(/\\/g, '/');
+			this.activeStaticFile = rel;
+			this.previewUrl = rel;
+		} else if (target.url) {
+			this.activeStaticFile = null;
+			this.previewUrl = target.url;
+		}
+		this.reloadNonce += 1;
+		await this.updateProxyAndRender();
+	}
+
+	private async autoDetectAndRender(): Promise<void> {
+		const wsRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? '';
+		const activeFile = vscode.window.activeTextEditor?.document.uri.fsPath;
+		const info = detectWorkspaceProject(wsRoot, activeFile);
+		this.detectedProject = info;
+
+		if (info.kind === 'static-html' && info.entryHtmlFile) {
+			this.activeStaticFile = info.entryHtmlFile;
+			this.previewUrl = info.entryHtmlFile;
+		} else if (info.kind === 'dev-server' && info.previewUrl) {
+			this.activeStaticFile = null;
+			this.previewUrl = info.previewUrl;
+		} else {
+			this.activeStaticFile = null;
+			this.previewUrl = info.previewUrl || '';
+		}
+		this.reloadNonce += 1;
+		await this.updateProxyAndRender();
+	}
+
+	private async launchDetectedDevServer(): Promise<void> {
+		const info = this.detectedProject;
+		const wsRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+		if (!info?.devCommand || !wsRoot) {
+			return;
+		}
+		const terminal = vscode.window.createTerminal({
+			name: `Nodal Preview (${info.framework})`,
+			cwd: wsRoot
+		});
+		terminal.show(true);
+		terminal.sendText(info.devCommand, true);
+
+		if (info.kind !== 'dev-server' || !info.previewUrl) {
+			return;
+		}
+
+		this.serverStarting = true;
+		this.render();
+
+		const targetUrl = info.previewUrl;
+		for (let attempt = 0; attempt < 25; attempt++) {
+			await new Promise(r => setTimeout(r, 1000));
+			if (!NodalCanvasPanel.instance) {
+				return;
+			}
+			const ready = await probeLocalServer(targetUrl, 900);
+			if (ready) {
+				this.serverStarting = false;
+				this.serverReachable = true;
+				this.previewUrl = targetUrl;
+				this.activeStaticFile = null;
+				this.reloadNonce += 1;
+				await this.updateProxyAndRender();
+				return;
+			}
+		}
+
+		this.serverStarting = false;
+		this.render();
+	}
+
 	private async updateProxyAndRender(): Promise<void> {
-		try {
-			this.proxiedUrl = await this.proxy.start(this.previewUrl);
-		} catch {
-			this.proxiedUrl = this.previewUrl;
+		const wsRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? '';
+		if (!this.detectedProject && wsRoot) {
+			this.detectedProject = detectWorkspaceProject(wsRoot, vscode.window.activeTextEditor?.document.uri.fsPath);
+		}
+
+		if (this.activeStaticFile && wsRoot) {
+			try {
+				this.proxiedUrl = await this.proxy.startStaticWorkspace(wsRoot, this.activeStaticFile);
+				this.serverReachable = true;
+			} catch {
+				this.proxiedUrl = '';
+				this.serverReachable = false;
+			}
+			this.render();
+			return;
+		}
+
+		if (this.previewUrl && /^https?:\/\//i.test(this.previewUrl)) {
+			const isLocal = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])/i.test(this.previewUrl);
+			this.serverReachable = isLocal ? await probeLocalServer(this.previewUrl, 1000) : true;
+			if (this.serverReachable) {
+				try {
+					this.proxiedUrl = await this.proxy.start(this.previewUrl);
+				} catch {
+					this.proxiedUrl = this.previewUrl;
+				}
+			} else {
+				this.proxiedUrl = '';
+			}
+		} else {
+			this.serverReachable = false;
+			this.proxiedUrl = '';
 		}
 		this.render();
 	}
@@ -253,10 +403,47 @@ export class NodalCanvasPanel {
 	}
 
 	private render(): void {
-		const safeDisplayUrl = escapeHtml(this.previewUrl);
-		const iframeSrc = escapeHtml(
-			this.proxiedUrl + (this.proxiedUrl.includes('?') ? '&' : '?') + `_nodal_r=${this.reloadNonce}`
-		);
+		const info = this.detectedProject;
+		const safeDisplayUrl = escapeHtml(this.previewUrl || (info?.previewUrl ?? ''));
+		const showIframe = Boolean(this.serverReachable && this.proxiedUrl);
+		const iframeSrc = showIframe
+			? escapeHtml(this.proxiedUrl + (this.proxiedUrl.includes('?') ? '&' : '?') + `_nodal_r=${this.reloadNonce}`)
+			: '';
+		const htmlFiles = info?.htmlFiles ?? [];
+		const frameworkBadge = info ? `${info.framework}${info.language && info.language !== info.framework ? ` · ${info.language}` : ''}` : 'Auto-Detect';
+		const emptyStateHtml = !showIframe ? (() => {
+			if (this.serverStarting && info?.devCommand) {
+				return `
+					<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;padding:32px;text-align:center;background:#090D0B;color:#E6EDE8;gap:12px;">
+						<span class="badge">${escapeHtml(frameworkBadge)}</span>
+						<h3 style="margin:0;font-size:16px;font-weight:600;">Starting ${escapeHtml(info.framework)} Dev Server...</h3>
+						<p style="margin:0;font-size:12.5px;color:#8FA396;max-width:420px;line-height:1.5;">Running <code>${escapeHtml(info.devCommand)}</code> in your terminal. Nodal Visual Canvas will connect automatically as soon as <code>${escapeHtml(info.previewUrl || this.previewUrl)}</code> is ready.</p>
+					</div>
+				`;
+			}
+			if (info?.kind === 'dev-server') {
+				return `
+					<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;padding:32px;text-align:center;background:#090D0B;color:#E6EDE8;gap:12px;">
+						<span class="badge">${escapeHtml(frameworkBadge)}</span>
+						<h3 style="margin:0;font-size:16px;font-weight:600;">${escapeHtml(info.framework)} Server Not Running Yet</h3>
+						<p style="margin:0;font-size:12.5px;color:#8FA396;max-width:440px;line-height:1.5;">Start your project dev server first so Nodal Visual Canvas can preview <code>${escapeHtml(info.previewUrl || this.previewUrl)}</code>.</p>
+						${info.devCommand ? `<div style="padding:7px 14px;border-radius:7px;background:#111813;border:1px solid #223026;font-family:Consolas,monospace;font-size:12px;color:#4ADE80;">${escapeHtml(info.devCommand)}</div>` : ''}
+						<div style="display:flex;gap:8px;margin-top:4px;flex-wrap:wrap;justify-content:center;">
+							${info.devCommand ? `<button class="primary-btn" onclick="runDevServer()">Run Dev Server &amp; Preview</button>` : ''}
+							<button class="secondary-btn" onclick="reloadPreview()">Retry Connection</button>
+						</div>
+					</div>
+				`;
+			}
+			return `
+				<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;padding:32px;text-align:center;background:#090D0B;color:#E6EDE8;gap:12px;">
+					<span class="badge">${escapeHtml(frameworkBadge)}</span>
+					<h3 style="margin:0;font-size:16px;font-weight:600;">${escapeHtml(info?.framework || 'Project')} Detected</h3>
+					<p style="margin:0;font-size:12.5px;color:#8FA396;max-width:440px;line-height:1.5;">${escapeHtml(info?.runHint || 'Open an HTML file or enter a localhost URL above to preview.')}</p>
+					${info?.devCommand ? `<button class="primary-btn" onclick="runDevServer()">Run in Terminal (${escapeHtml(info.devCommand)})</button>` : ''}
+				</div>
+			`;
+		})() : '';
 		const initialStateJson = JSON.stringify({
 			viewMode: this.viewMode,
 			viewport: this.viewport,
@@ -342,7 +529,16 @@ export class NodalCanvasPanel {
 			Canvas Edit
 		</button>
 
-		<input id="url" class="url-input" value="${safeDisplayUrl}" onkeydown="if(event.key==='Enter') applyUrl()" />
+		<span class="badge" title="Detected workspace project">${escapeHtml(frameworkBadge)}</span>
+		${htmlFiles.length > 1 ? `
+			<select class="secondary-btn" style="max-width:150px;" onchange="selectHtmlFile(this.value)" title="Switch HTML file">
+				${htmlFiles.map(f => `<option value="${escapeHtml(f)}" ${f === this.activeStaticFile ? 'selected' : ''}>${escapeHtml(f)}</option>`).join('')}
+			</select>
+		` : ''}
+		<input id="url" class="url-input" value="${safeDisplayUrl}" placeholder="index.html or http://localhost:3000" onkeydown="if(event.key==='Enter') applyUrl()" />
+		<button class="icon-btn" onclick="detectProject()" title="Auto-Detect Project">
+			<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+		</button>
 		<button class="icon-btn" onclick="reloadPreview()" title="Reload Preview">
 			<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
 		</button>
@@ -351,7 +547,9 @@ export class NodalCanvasPanel {
 	<div class="workspace">
 		<div class="stage">
 			<div id="frameShell" class="frame-shell">
-				<iframe id="previewFrame" src="${iframeSrc}" sandbox="allow-scripts allow-same-origin allow-forms allow-popups"></iframe>
+				${showIframe
+					? `<iframe id="previewFrame" src="${iframeSrc}" sandbox="allow-scripts allow-same-origin allow-forms allow-popups"></iframe>`
+					: emptyStateHtml}
 			</div>
 		</div>
 
@@ -518,9 +716,22 @@ export class NodalCanvasPanel {
 			syncIframeEditMode();
 		}
 
-		document.getElementById('previewFrame').addEventListener('load', () => {
-			syncIframeEditMode();
-		});
+		function selectHtmlFile(filePath) {
+			if (filePath) vscode.postMessage({ type: 'selectHtmlFile', filePath });
+		}
+		function detectProject() {
+			vscode.postMessage({ type: 'detectProject' });
+		}
+		function runDevServer() {
+			vscode.postMessage({ type: 'runDevServer' });
+		}
+
+		const previewFrameEl = document.getElementById('previewFrame');
+		if (previewFrameEl) {
+			previewFrameEl.addEventListener('load', () => {
+				syncIframeEditMode();
+			});
+		}
 
 		window.addEventListener('message', event => {
 			const msg = event.data;

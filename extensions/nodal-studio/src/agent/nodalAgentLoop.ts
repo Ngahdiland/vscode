@@ -17,6 +17,39 @@ import { NodalLocalToolRunner } from './localToolRunner';
 import { NodalSafetyWall } from './safetyWall';
 import { NodalSnapshotManager } from './snapshotManager';
 import { DiagnosisOption, NodalTierCoordinator, ProposedPlanStep, TIER_CLASSIFICATION_PROMPT } from './tierCoordinator';
+import { detectWorkspaceProject } from '../canvas/projectDetector';
+
+const UI_FILE_EXT_RE = /\.(html?|css|scss|sass|jsx|tsx|vue|svelte)$/i;
+
+export function hasUiFiles(files: Iterable<string>): boolean {
+	for (const f of files) {
+		if (UI_FILE_EXT_RE.test(f)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+export const STRICT_UI_QUALITY_POLICY = [
+	'Strict UI Design & Craft Policy (MANDATORY for all web/UI tasks):',
+	'1. Authentic "Clone / Replica" Rule: When the user asks to build a "clone of X" (e.g. "Netflix homepage clone", "Spotify clone", "YouTube clone"), NEVER put the word "Clone", "Mock", "Demo", "Fake", or "Placeholder" anywhere in the logo, page title, header, hero, or visible UI copy. Recreate the authentic visual identity, exact brand aesthetic, layout structure, color palette, typography, hero banner, content rows/cards, and realistic domain titles so it looks indistinguishable from a real production app.',
+	'2. Complete Visual Hierarchy: Every page must include a polished navigation header, compelling above-the-fold hero section, structured multi-row/grid content sections, interactive controls (hover states, carousel/row scrolling, search/filter or detail modal where fitting), and a clean footer.',
+	'3. Vivid Visuals — Zero Broken Images or Empty Boxes: Never leave broken <img> tags, dead external links, or blank grey rectangles. Use crisp inline SVG wordmarks/icons and rich CSS artwork/posters/gradients or data-URI SVGs so every card and hero looks sharp immediately offline or online.',
+	'4. Responsive & Micro-Animations: Include smooth hover transitions, card elevation/zoom, subtle entrance animations, and responsive CSS breakpoints for desktop, tablet, and mobile.',
+	'5. Verified Wiring: Ensure every <link rel="stylesheet">, <script src="...">, CSS class name, and JS DOM selector matches the exact files you created.'
+].join('\n');
+
+export function buildUiSelfReviewPrompt(modifiedUiFiles: string[]): string {
+	return [
+		'INTERNAL QUALITY GATE — STRICT UI SELF-REVIEW CHECKLIST:',
+		`You just created/edited: ${modifiedUiFiles.join(', ')}.`,
+		'Before presenting your final answer to the user, rigorously audit your own code against every item below:',
+		'1. Authentic Copy Check: Did you accidentally include the word "Clone", "Demo", "Sample", or "Lorem ipsum" in the visible title, logo, header, or cards? If yes, remove/replace it immediately.',
+		'2. Visual & Interactive Polish Check: Does the layout look genuinely production-grade with rich cards/posters/artwork (no empty boxes or broken images), smooth hover animations, interactive controls (e.g. modal/scroll/filter/tabs), and responsive breakpoints?',
+		'3. Wiring Check: Do all HTML/CSS/JS file references, IDs, classes, and event listeners match cleanly with zero runtime errors?',
+		'If ANY item can be improved so the user does not have to make manual edits, use `read_file` / `edit_file` right now to refine the files. Once every item passes, present your final organized summary.'
+	].join('\n');
+}
 
 export interface NodalAgentRunParams {
 	readonly prompt: string;
@@ -34,6 +67,7 @@ export interface NodalAgentRunParams {
 	readonly getHighlightedElement?: () => HighlightedElementContext | null;
 	readonly onPreviewRefresh?: (relPath: string) => void;
 	readonly shouldInterrupt?: () => boolean;
+	readonly consumeFollowUps?: () => string[];
 }
 
 export interface NodalAgentRunResult {
@@ -123,6 +157,8 @@ function buildCoreSystemPrompt(workspaceRoot: string, highlighted: HighlightedEl
 		'- Licence & attribution: when using a Template Store item via search_templates/get_template, ALWAYS cite its owner and licence and pause for user approval (via propose_plan) before generating pages from it.',
 		'- Research Mode: use web_search and read_web_page when you need up-to-date docs or library references.',
 		'',
+		STRICT_UI_QUALITY_POLICY,
+		'',
 		TIER_CLASSIFICATION_PROMPT
 	].join('\n');
 
@@ -157,6 +193,7 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 	let creditsSpent = 0;
 	let creditsRemaining: number | undefined;
 	let interrupted = false;
+	let uiSelfReviewDone = false;
 
 	const toolRunner = new NodalLocalToolRunner({
 		workspaceRoot: params.workspaceRoot,
@@ -221,6 +258,30 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 		});
 
 		if (turn.toolCalls.length === 0 || turn.stopReason !== 'tool_use') {
+			const pendingFollowUps = params.consumeFollowUps?.() ?? [];
+			if (pendingFollowUps.length > 0) {
+				params.stream.progress('Integrating your follow-up request...');
+				messages.push({
+					role: 'user',
+					content: `USER FOLLOW-UP (priority — address this now and integrate it seamlessly with what you just built):\n${pendingFollowUps.join('\n')}`
+				});
+				continue;
+			}
+			// Automatic 1-pass UI Quality Checklist & Self-Review refinement loop
+			const uiFiles = Array.from(modifiedFilesSet).filter(f => UI_FILE_EXT_RE.test(f));
+			if (
+				!uiSelfReviewDone &&
+				uiFiles.length > 0 &&
+				stepIndex < params.safetyWall.limits.maxSteps - 2
+			) {
+				uiSelfReviewDone = true;
+				params.stream.progress('Running UI quality checklist & refinement pass...');
+				messages.push({
+					role: 'user',
+					content: buildUiSelfReviewPrompt(uiFiles)
+				});
+				continue;
+			}
 			break;
 		}
 
@@ -311,17 +372,40 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 			content: '',
 			toolResults
 		});
+
+		const midRunFollowUps = params.consumeFollowUps?.() ?? [];
+		if (midRunFollowUps.length > 0) {
+			params.stream.progress('Received your follow-up — integrating into active task...');
+			messages.push({
+				role: 'user',
+				content: `USER FOLLOW-UP (priority — handle this immediately and combine it smoothly with your current task, then continue and finish everything):\n${midRunFollowUps.join('\n')}`
+			});
+		}
 	}
 
 	const modifiedFiles = Array.from(modifiedFilesSet);
 	if (modifiedFiles.length > 0) {
 		params.snapshots.persistRunSnapshots(params.workspaceRoot, runId);
-		params.stream.markdown(`\n\n---\nModified ${modifiedFiles.length} file${modifiedFiles.length === 1 ? '' : 's'}. `);
-		params.stream.button({
-			command: 'nodal.undoLastRun',
-			title: 'Undo Last Run',
-			arguments: [runId]
-		});
+
+		// Emit a clickable inbuilt Visual Canvas preview button tailored to the project type
+		if (!interrupted) {
+			const detected = detectWorkspaceProject(params.workspaceRoot);
+			const modifiedHtml = modifiedFiles.find(f => /\.html?$/i.test(f));
+			if (modifiedHtml || (detected.kind === 'static-html' && detected.entryHtmlFile)) {
+				const targetHtml = modifiedHtml || detected.entryHtmlFile!;
+				params.stream.button({
+					command: 'nodal.openCanvasPreview',
+					title: `Open ${targetHtml} in Nodal Browser Preview`,
+					arguments: [{ filePath: targetHtml }]
+				});
+			} else if (detected.kind === 'dev-server' && detected.previewUrl) {
+				params.stream.button({
+					command: 'nodal.openCanvasPreview',
+					title: `Open ${detected.framework} Preview (${detected.previewUrl})`,
+					arguments: [{ url: detected.previewUrl }]
+				});
+			}
+		}
 	}
 
 	return {

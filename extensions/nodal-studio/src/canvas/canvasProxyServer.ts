@@ -3,7 +3,9 @@
  *  Licensed under the MIT License.
  *--------------------------------------------------------------------------------------------*/
 
+import * as fs from 'fs';
 import * as http from 'http';
+import * as path from 'path';
 import { URL } from 'url';
 
 const INSPECTOR_SCRIPT = `
@@ -132,22 +134,42 @@ export function injectInspectorScript(html: string): string {
 	return `${html}\n${INSPECTOR_SCRIPT}`;
 }
 
+const STATIC_MIME_TYPES: Record<string, string> = {
+	'.html': 'text/html; charset=utf-8',
+	'.htm': 'text/html; charset=utf-8',
+	'.css': 'text/css; charset=utf-8',
+	'.js': 'application/javascript; charset=utf-8',
+	'.mjs': 'application/javascript; charset=utf-8',
+	'.json': 'application/json; charset=utf-8',
+	'.svg': 'image/svg+xml',
+	'.png': 'image/png',
+	'.jpg': 'image/jpeg',
+	'.jpeg': 'image/jpeg',
+	'.gif': 'image/gif',
+	'.webp': 'image/webp',
+	'.ico': 'image/x-icon',
+	'.woff': 'font/woff',
+	'.woff2': 'font/woff2',
+	'.ttf': 'font/ttf',
+	'.mp4': 'video/mp4',
+	'.webm': 'video/webm',
+	'.txt': 'text/plain; charset=utf-8'
+};
+
 /**
- * Local-only HTTP proxy (127.0.0.1) that proxies localhost dev servers into
- * Nodal Visual Canvas and injects the live hover/click element inspector script.
+ * Local-only HTTP server/proxy (127.0.0.1) that either:
+ * 1. Proxies localhost dev servers (Next.js, Vite, Flask, etc.) into Nodal Visual Canvas, OR
+ * 2. Serves static HTML/CSS/JS workspace files directly without requiring any external dev server,
+ * injecting the live hover/click element inspector script into HTML responses in both modes.
  */
 export class CanvasPreviewProxy {
 	private server: http.Server | null = null;
 	private port = 0;
+	private mode: 'proxy' | 'static' = 'proxy';
 	private targetOrigin = 'http://localhost:3000';
+	private staticRoot = '';
 
-	public async start(targetUrl: string): Promise<string> {
-		if (!isLocalhostUrl(targetUrl)) {
-			return targetUrl;
-		}
-		const parsed = new URL(targetUrl);
-		this.targetOrigin = parsed.origin;
-
+	private async ensureServer(): Promise<void> {
 		if (!this.server) {
 			this.server = http.createServer((req, res) => this.handleRequest(req, res));
 			await new Promise<void>((resolve, reject) => {
@@ -161,11 +183,33 @@ export class CanvasPreviewProxy {
 				});
 			});
 		}
+	}
 
+	public async start(targetUrl: string): Promise<string> {
+		if (!isLocalhostUrl(targetUrl)) {
+			return targetUrl;
+		}
+		const parsed = new URL(targetUrl);
+		this.mode = 'proxy';
+		this.targetOrigin = parsed.origin;
+		await this.ensureServer();
 		return `http://127.0.0.1:${this.port}${parsed.pathname}${parsed.search}${parsed.hash}`;
 	}
 
+	public async startStaticWorkspace(workspaceRoot: string, entryRelPath: string): Promise<string> {
+		this.mode = 'static';
+		this.staticRoot = path.resolve(workspaceRoot);
+		await this.ensureServer();
+		const normalized = entryRelPath.replace(/\\/g, '/').replace(/^\/+/, '');
+		const encodedPath = normalized.split('/').map(encodeURIComponent).join('/');
+		return `http://127.0.0.1:${this.port}/${encodedPath}`;
+	}
+
 	private handleRequest(req: http.IncomingMessage, res: http.ServerResponse): void {
+		if (this.mode === 'static' && this.staticRoot) {
+			this.handleStaticRequest(req, res);
+			return;
+		}
 		const upstreamUrl = new URL(req.url || '/', this.targetOrigin);
 		const headers: Record<string, string | string[] | undefined> = { ...req.headers };
 		headers.host = upstreamUrl.host;
@@ -215,6 +259,56 @@ export class CanvasPreviewProxy {
 		});
 
 		req.pipe(proxyReq);
+	}
+
+	private handleStaticRequest(req: http.IncomingMessage, res: http.ServerResponse): void {
+		try {
+			const parsed = new URL(req.url || '/', `http://127.0.0.1:${this.port}`);
+			let relPath = decodeURIComponent(parsed.pathname).replace(/^\/+/, '');
+			if (!relPath) {
+				relPath = 'index.html';
+			}
+			const resolved = path.resolve(this.staticRoot, relPath);
+			const relCheck = path.relative(this.staticRoot, resolved);
+			if (relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
+				res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+				res.end('Forbidden');
+				return;
+			}
+			let targetFile = resolved;
+			if (fs.existsSync(targetFile) && fs.statSync(targetFile).isDirectory()) {
+				targetFile = path.join(targetFile, 'index.html');
+			}
+			if (!fs.existsSync(targetFile) || !fs.statSync(targetFile).isFile()) {
+				res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+				res.end(`Not found: ${relPath}`);
+				return;
+			}
+			const ext = path.extname(targetFile).toLowerCase();
+			const mime = STATIC_MIME_TYPES[ext] || 'application/octet-stream';
+			if (ext === '.html' || ext === '.htm') {
+				const rawHtml = fs.readFileSync(targetFile, 'utf8');
+				const injected = injectInspectorScript(rawHtml);
+				const buf = Buffer.from(injected, 'utf8');
+				res.writeHead(200, {
+					'Content-Type': mime,
+					'Content-Length': String(buf.length),
+					'Cache-Control': 'no-store'
+				});
+				res.end(buf);
+				return;
+			}
+			const data = fs.readFileSync(targetFile);
+			res.writeHead(200, {
+				'Content-Type': mime,
+				'Content-Length': String(data.length),
+				'Cache-Control': 'no-store'
+			});
+			res.end(data);
+		} catch (err) {
+			res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+			res.end(err instanceof Error ? err.message : 'Static server error');
+		}
 	}
 
 	public dispose(): void {
