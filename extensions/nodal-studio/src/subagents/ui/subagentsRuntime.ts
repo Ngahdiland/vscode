@@ -15,7 +15,9 @@ import { RunStore } from '../store/runStore';
 import { ContextInspectorEntry, ModelGateway, ModelProviderAdapter } from '../gateway/modelGateway';
 import { SecretRedactor } from '../tools/redactor';
 import { ToolExecutor } from '../tools/toolExecutor';
-import { SubagentOrchestrator } from '../runtime/orchestrator';
+import { AppConcurrencyPool } from '../runtime/concurrencyPool';
+import { RunNotification, SubagentOrchestrator } from '../runtime/orchestrator';
+import { WorkspaceManager } from '../workspace/workspaceManager';
 import { SubagentCommandRouter } from './commandRouter';
 import { SubagentStore } from './subagentStore';
 
@@ -25,6 +27,9 @@ export interface SubagentsRuntimeOptions {
 	readonly batchIntervalMs?: number;
 	readonly modelProvider?: ModelProviderAdapter;
 	readonly getKnownSecrets?: () => readonly string[];
+	readonly isolateWorkspaces?: boolean;
+	readonly maxConcurrentAgentsAppWide?: number;
+	readonly onNotification?: (note: RunNotification) => void;
 }
 
 /**
@@ -37,6 +42,8 @@ export class SubagentsFoundationRuntime {
 	public readonly store: SubagentStore;
 	public readonly fakeGenerator: FakeEventGenerator;
 	public readonly redactor: SecretRedactor;
+	public readonly concurrencyPool: AppConcurrencyPool;
+	public readonly workspaceManager: WorkspaceManager;
 	public readonly gateway?: ModelGateway;
 	public readonly toolExecutor?: ToolExecutor;
 	public readonly orchestrator?: SubagentOrchestrator;
@@ -46,6 +53,8 @@ export class SubagentsFoundationRuntime {
 	constructor(options: SubagentsRuntimeOptions) {
 		this.runStore = new RunStore({ storageDir: options.storageDir });
 		this.redactor = new SecretRedactor();
+		this.concurrencyPool = new AppConcurrencyPool(options.maxConcurrentAgentsAppWide ?? 6);
+		this.workspaceManager = new WorkspaceManager(options.storageDir);
 		this.eventBus = new EventBus({
 			runStore: this.runStore,
 			batchIntervalMs: options.batchIntervalMs ?? 50,
@@ -81,7 +90,11 @@ export class SubagentsFoundationRuntime {
 				toolExecutor: this.toolExecutor,
 				eventBus: this.eventBus,
 				runStore: this.runStore,
-				store: this.store
+				store: this.store,
+				concurrencyPool: this.concurrencyPool,
+				workspaceManager: this.workspaceManager,
+				isolateWorkspaces: options.isolateWorkspaces ?? false,
+				onNotification: options.onNotification
 			});
 		}
 

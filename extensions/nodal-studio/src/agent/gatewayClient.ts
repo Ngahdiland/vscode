@@ -5,6 +5,8 @@
 
 import * as vscode from 'vscode';
 import { NodalConversationMessage, NodalToolCall, NodalToolDefinition } from './agentTypes';
+import { streamDirectProviderTurn } from './directProviders';
+import { DIRECT_PROVIDERS, getProviderKeyManager, resolveDirectModelRoute } from './providerKeys';
 
 export interface GatewayTurnRequest {
 	readonly gatewayUrl: string;
@@ -30,6 +32,28 @@ export interface GatewayTurnResponse {
  * Milestone A1: Word-by-word streaming SSE client for the DACdraft AI Gateway.
  */
 export async function streamGatewayTurn(request: GatewayTurnRequest): Promise<GatewayTurnResponse> {
+	// Route directly to Gemini, Mistral, Groq, or OpenRouter when a local API key is configured
+	const directRoute = resolveDirectModelRoute(request.model);
+	const keyManager = getProviderKeyManager();
+	if (directRoute && keyManager) {
+		const resolvedKey = await keyManager.resolveKey(directRoute.provider);
+		if (resolvedKey?.key) {
+			return streamDirectProviderTurn({
+				provider: directRoute.provider,
+				apiModelId: directRoute.apiModelId,
+				apiKey: resolvedKey.key,
+				request
+			});
+		}
+		if (!request.token || request.token === 'dev-local-session') {
+			const info = DIRECT_PROVIDERS.find(p => p.id === directRoute.provider);
+			const envName = info?.envVars[0] ?? 'API_KEY';
+			throw new Error(
+				`No API key configured for ${info?.label ?? directRoute.provider}. Run "Nodal: Set Provider API Keys" or add ${envName} to .env.local.`
+			);
+		}
+	}
+
 	const controller = new AbortController();
 	const cancelSub = request.cancellationToken.onCancellationRequested(() => controller.abort());
 	const timeoutId = setTimeout(() => controller.abort(), 45000);

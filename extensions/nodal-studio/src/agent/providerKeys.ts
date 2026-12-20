@@ -1,0 +1,379 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) DACdraft Inc. All rights reserved.
+ *  Licensed under the MIT License.
+ *--------------------------------------------------------------------------------------------*/
+
+import * as fs from 'fs';
+import * as path from 'path';
+import * as vscode from 'vscode';
+
+export type DirectProviderId = 'gemini' | 'mistral' | 'groq' | 'openrouter';
+
+export interface DirectProviderInfo {
+	readonly id: DirectProviderId;
+	readonly label: string;
+	readonly envVars: readonly string[];
+	readonly secretKey: string;
+	readonly placeholder: string;
+	readonly defaultModel: string;
+}
+
+export const DIRECT_PROVIDERS: readonly DirectProviderInfo[] = [
+	{
+		id: 'gemini',
+		label: 'Google Gemini',
+		envVars: ['GEMINI_API_KEY', 'GOOGLE_API_KEY'],
+		secretKey: 'nodal.apiKey.gemini',
+		placeholder: 'AIza...',
+		defaultModel: 'gemini-2.5-flash'
+	},
+	{
+		id: 'mistral',
+		label: 'Mistral AI',
+		envVars: ['MISTRAL_API_KEY'],
+		secretKey: 'nodal.apiKey.mistral',
+		placeholder: 'Your Mistral API key',
+		defaultModel: 'mistral-large-latest'
+	},
+	{
+		id: 'groq',
+		label: 'Groq',
+		envVars: ['GROQ_API_KEY'],
+		secretKey: 'nodal.apiKey.groq',
+		placeholder: 'gsk_...',
+		defaultModel: 'groq/llama-3.3-70b-versatile'
+	},
+	{
+		id: 'openrouter',
+		label: 'OpenRouter',
+		envVars: ['OPENROUTER_API_KEY'],
+		secretKey: 'nodal.apiKey.openrouter',
+		placeholder: 'sk-or-v1-...',
+		defaultModel: 'openrouter/anthropic/claude-sonnet-4'
+	}
+] as const;
+
+export interface ResolvedModelRoute {
+	readonly provider: DirectProviderId;
+	readonly apiModelId: string;
+}
+
+export type KeySource = 'secretStorage' | 'env' | 'envFile' | 'none';
+
+export interface ProviderKeyStatus {
+	readonly id: DirectProviderId;
+	readonly label: string;
+	readonly envVar: string;
+	readonly configured: boolean;
+	readonly source: KeySource;
+}
+
+/**
+ * Maps a Nodal model ID to a direct provider and the upstream model ID expected by that API.
+ */
+export function resolveDirectModelRoute(modelId: string): ResolvedModelRoute | null {
+	const trimmed = (modelId || '').trim();
+	if (!trimmed) {
+		return null;
+	}
+	const lower = trimmed.toLowerCase();
+
+	if (lower.startsWith('gemini-')) {
+		return { provider: 'gemini', apiModelId: trimmed };
+	}
+	if (
+		lower.startsWith('mistral-') ||
+		lower.startsWith('codestral-') ||
+		lower.startsWith('devstral-') ||
+		lower.startsWith('ministral-') ||
+		lower.startsWith('pixtral-')
+	) {
+		return { provider: 'mistral', apiModelId: trimmed };
+	}
+	if (lower.startsWith('groq/')) {
+		return { provider: 'groq', apiModelId: trimmed.slice('groq/'.length) };
+	}
+	if (lower.startsWith('openrouter/')) {
+		return { provider: 'openrouter', apiModelId: trimmed.slice('openrouter/'.length) };
+	}
+
+	return null;
+}
+
+/**
+ * Parses a standard .env / .env.local file into key-value pairs.
+ */
+export function parseDotEnv(content: string): Record<string, string> {
+	const out: Record<string, string> = {};
+	for (const rawLine of content.split(/\r?\n/)) {
+		const line = rawLine.trim();
+		if (!line || line.startsWith('#')) {
+			continue;
+		}
+		const withoutExport = line.startsWith('export ') ? line.slice(7).trim() : line;
+		const eqIdx = withoutExport.indexOf('=');
+		if (eqIdx <= 0) {
+			continue;
+		}
+		const key = withoutExport.slice(0, eqIdx).trim();
+		let value = withoutExport.slice(eqIdx + 1).trim();
+		if (
+			(value.startsWith('"') && value.endsWith('"') && value.length >= 2) ||
+			(value.startsWith("'") && value.endsWith("'") && value.length >= 2)
+		) {
+			value = value.slice(1, -1);
+		}
+		if (key && value) {
+			out[key] = value;
+		}
+	}
+	return out;
+}
+
+export class NodalProviderKeyManager implements vscode.Disposable {
+	private readonly cachedSecretValues = new Map<DirectProviderId, string>();
+	private readonly _onDidChange = new vscode.EventEmitter<void>();
+	public readonly onDidChange = this._onDidChange.event;
+	private readonly secretChangeSub?: vscode.Disposable;
+
+	constructor(
+		private readonly secrets?: vscode.SecretStorage,
+		private readonly extensionPath?: string
+	) {
+		if (this.secrets) {
+			this.secretChangeSub = this.secrets.onDidChange(e => {
+				if (DIRECT_PROVIDERS.some(p => p.secretKey === e.key)) {
+					void this.refreshCache();
+				}
+			});
+			void this.refreshCache();
+		}
+	}
+
+	public dispose(): void {
+		this.secretChangeSub?.dispose();
+		this._onDidChange.dispose();
+	}
+
+	public async refreshCache(): Promise<void> {
+		if (!this.secrets) {
+			return;
+		}
+		for (const info of DIRECT_PROVIDERS) {
+			const val = (await this.secrets.get(info.secretKey))?.trim();
+			if (val) {
+				this.cachedSecretValues.set(info.id, val);
+			} else {
+				this.cachedSecretValues.delete(info.id);
+			}
+		}
+		this._onDidChange.fire();
+	}
+
+	public async setKey(provider: DirectProviderId, rawKey: string): Promise<void> {
+		const info = DIRECT_PROVIDERS.find(p => p.id === provider);
+		if (!info || !this.secrets) {
+			return;
+		}
+		const trimmed = rawKey.trim();
+		if (!trimmed) {
+			await this.deleteKey(provider);
+			return;
+		}
+		await this.secrets.store(info.secretKey, trimmed);
+		this.cachedSecretValues.set(provider, trimmed);
+		this._onDidChange.fire();
+	}
+
+	public async deleteKey(provider: DirectProviderId): Promise<void> {
+		const info = DIRECT_PROVIDERS.find(p => p.id === provider);
+		if (!info || !this.secrets) {
+			return;
+		}
+		await this.secrets.delete(info.secretKey);
+		this.cachedSecretValues.delete(provider);
+		this._onDidChange.fire();
+	}
+
+	private getCandidateEnvFiles(): string[] {
+		const files: string[] = [];
+		const workspaceRoot = vscode.workspace?.workspaceFolders?.[0]?.uri.fsPath;
+		if (workspaceRoot) {
+			files.push(path.join(workspaceRoot, '.env.local'));
+			files.push(path.join(workspaceRoot, '.env'));
+		}
+		if (this.extensionPath) {
+			files.push(path.join(this.extensionPath, '.env.local'));
+			files.push(path.join(this.extensionPath, '.env'));
+			const repoRoot = path.resolve(this.extensionPath, '..', '..');
+			files.push(path.join(repoRoot, '.env.local'));
+		}
+		return Array.from(new Set(files));
+	}
+
+	private readEnvFileKey(envVars: readonly string[]): string | null {
+		for (const filePath of this.getCandidateEnvFiles()) {
+			try {
+				if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
+					continue;
+				}
+				const parsed = parseDotEnv(fs.readFileSync(filePath, 'utf8'));
+				for (const envVar of envVars) {
+					const val = parsed[envVar]?.trim();
+					if (val) {
+						return val;
+					}
+				}
+			} catch {
+				// Ignore unreadable env file
+			}
+		}
+		return null;
+	}
+
+	public async resolveKey(provider: DirectProviderId): Promise<{ key: string; source: Exclude<KeySource, 'none'> } | null> {
+		const info = DIRECT_PROVIDERS.find(p => p.id === provider);
+		if (!info) {
+			return null;
+		}
+
+		// 1. VS Code SecretStorage (encrypted OS keychain)
+		if (this.secrets) {
+			const stored = (await this.secrets.get(info.secretKey))?.trim();
+			if (stored) {
+				this.cachedSecretValues.set(provider, stored);
+				return { key: stored, source: 'secretStorage' };
+			}
+		} else {
+			const cached = this.cachedSecretValues.get(provider);
+			if (cached) {
+				return { key: cached, source: 'secretStorage' };
+			}
+		}
+
+		// 2. Process environment variables
+		for (const envVar of info.envVars) {
+			const envVal = process.env[envVar]?.trim();
+			if (envVal) {
+				return { key: envVal, source: 'env' };
+			}
+		}
+
+		// 3. Local gitignored .env.local / .env files
+		const fileVal = this.readEnvFileKey(info.envVars);
+		if (fileVal) {
+			return { key: fileVal, source: 'envFile' };
+		}
+
+		return null;
+	}
+
+	public async hasKeyForModel(modelId: string): Promise<boolean> {
+		const route = resolveDirectModelRoute(modelId);
+		if (!route) {
+			return false;
+		}
+		const resolved = await this.resolveKey(route.provider);
+		return Boolean(resolved?.key);
+	}
+
+	public async getStatus(): Promise<ProviderKeyStatus[]> {
+		const statuses: ProviderKeyStatus[] = [];
+		for (const info of DIRECT_PROVIDERS) {
+			const resolved = await this.resolveKey(info.id);
+			statuses.push({
+				id: info.id,
+				label: info.label,
+				envVar: info.envVars[0],
+				configured: Boolean(resolved),
+				source: resolved?.source ?? 'none'
+			});
+		}
+		return statuses;
+	}
+
+	/**
+	 * Synchronous list of all currently known API keys so ModelGateway/EventBus
+	 * SecretRedactor can guarantee they never leak into logs or outbound prompts.
+	 */
+	public getKnownSecrets(): string[] {
+		const secrets = new Set<string>();
+		for (const val of this.cachedSecretValues.values()) {
+			if (val) {
+				secrets.add(val);
+			}
+		}
+		for (const info of DIRECT_PROVIDERS) {
+			for (const envVar of info.envVars) {
+				const envVal = process.env[envVar]?.trim();
+				if (envVal) {
+					secrets.add(envVal);
+				}
+			}
+			const fileVal = this.readEnvFileKey(info.envVars);
+			if (fileVal) {
+				secrets.add(fileVal);
+			}
+		}
+		return Array.from(secrets);
+	}
+
+	public async promptSetKey(provider?: DirectProviderId): Promise<void> {
+		let target = provider;
+		if (!target) {
+			const statuses = await this.getStatus();
+			const picked = await vscode.window.showQuickPick(
+				statuses.map(s => ({
+					label: s.label,
+					description: s.configured ? `Configured (${s.source})` : 'Not set',
+					detail: `Env var: ${s.envVar}`,
+					id: s.id
+				})),
+				{
+					title: 'Nodal: Set Provider API Key',
+					placeHolder: 'Choose an AI provider to configure securely in VS Code SecretStorage'
+				}
+			);
+			if (!picked) {
+				return;
+			}
+			target = picked.id;
+		}
+
+		const info = DIRECT_PROVIDERS.find(p => p.id === target);
+		if (!info) {
+			return;
+		}
+
+		const entered = await vscode.window.showInputBox({
+			title: `Set ${info.label} API Key`,
+			prompt: `Stored encrypted in VS Code SecretStorage (leave empty to clear).`,
+			placeHolder: info.placeholder,
+			password: true,
+			ignoreFocusOut: true
+		});
+
+		if (entered === undefined) {
+			return;
+		}
+
+		if (!entered.trim()) {
+			await this.deleteKey(info.id);
+			void vscode.window.showInformationMessage(`Cleared ${info.label} API key from SecretStorage.`);
+			return;
+		}
+
+		await this.setKey(info.id, entered);
+		void vscode.window.showInformationMessage(`Saved ${info.label} API key securely in VS Code SecretStorage.`);
+	}
+}
+
+let activeKeyManager: NodalProviderKeyManager | null = null;
+
+export function registerProviderKeyManager(manager: NodalProviderKeyManager): void {
+	activeKeyManager = manager;
+}
+
+export function getProviderKeyManager(): NodalProviderKeyManager | null {
+	return activeKeyManager;
+}

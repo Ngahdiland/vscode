@@ -3,7 +3,7 @@
  *  Licensed under the MIT License.
  *--------------------------------------------------------------------------------------------*/
 
-export type NodalModelProvider = 'anthropic' | 'google';
+export type NodalModelProvider = 'anthropic' | 'google' | 'mistral' | 'groq' | 'openrouter';
 
 export interface NodalModelDefinition {
 	readonly id: string;
@@ -15,11 +15,82 @@ export interface NodalModelDefinition {
 }
 
 /**
- * Curated 5-model roster for Nodal v2 (2 Claude + 3 Gemini), covering
- * full-stack coding, Image-to-Design vision, record-to-text, live voice chat,
- * and multimodal video planning.
+ * Curated model roster for Nodal v2 covering DACdraft Gateway models and
+ * direct BYOK testing providers (Gemini, Mistral, Groq, OpenRouter).
  */
 export const NODAL_MODELS: readonly NodalModelDefinition[] = [
+	{
+		id: 'gemini-2.5-flash',
+		provider: 'google',
+		label: 'Gemini 2.5 Flash',
+		badge: 'Gemini',
+		bestFor: 'Fast multimodal edits, instant image/screenshot analysis, and daily coding via Gemini API.',
+		capabilities: ['coding', 'vision', 'video', 'audioToText']
+	},
+	{
+		id: 'gemini-2.5-pro',
+		provider: 'google',
+		label: 'Gemini 2.5 Pro',
+		badge: 'Gemini',
+		bestFor: 'Long-context codebases, visual screenshot comparison, and architecture planning via Gemini API.',
+		capabilities: ['coding', 'planning', 'vision', 'video']
+	},
+	{
+		id: 'mistral-large-latest',
+		provider: 'mistral',
+		label: 'Mistral Large',
+		badge: 'Mistral',
+		bestFor: 'Strong reasoning, function calling, and full-stack coding via Mistral API.',
+		capabilities: ['coding', 'planning']
+	},
+	{
+		id: 'codestral-latest',
+		provider: 'mistral',
+		label: 'Codestral',
+		badge: 'Mistral',
+		bestFor: 'Fast code generation, refactors, and targeted edits via Mistral API.',
+		capabilities: ['coding']
+	},
+	{
+		id: 'groq/llama-3.3-70b-versatile',
+		provider: 'groq',
+		label: 'Llama 3.3 70B',
+		badge: 'Groq',
+		bestFor: 'Ultra-low-latency streaming and rapid tool calling via Groq.',
+		capabilities: ['coding', 'planning']
+	},
+	{
+		id: 'groq/qwen/qwen3-32b',
+		provider: 'groq',
+		label: 'Qwen3 32B',
+		badge: 'Groq',
+		bestFor: 'Fast reasoning and structured code edits via Groq.',
+		capabilities: ['coding', 'planning']
+	},
+	{
+		id: 'openrouter/anthropic/claude-sonnet-4',
+		provider: 'openrouter',
+		label: 'Claude Sonnet 4 (OpenRouter)',
+		badge: 'OpenRouter',
+		bestFor: 'Daily full-stack coding and multi-file edits routed through OpenRouter.',
+		capabilities: ['coding', 'planning', 'vision']
+	},
+	{
+		id: 'openrouter/google/gemini-2.5-flash',
+		provider: 'openrouter',
+		label: 'Gemini 2.5 Flash (OpenRouter)',
+		badge: 'OpenRouter',
+		bestFor: 'Fast coding and multimodal tasks routed through OpenRouter.',
+		capabilities: ['coding', 'vision']
+	},
+	{
+		id: 'openrouter/auto',
+		provider: 'openrouter',
+		label: 'OpenRouter Auto',
+		badge: 'OpenRouter',
+		bestFor: 'Automatic model routing via OpenRouter.',
+		capabilities: ['coding', 'planning']
+	},
 	{
 		id: 'claude-sonnet-4-6',
 		provider: 'anthropic',
@@ -37,22 +108,6 @@ export const NODAL_MODELS: readonly NodalModelDefinition[] = [
 		capabilities: ['coding', 'planning', 'vision']
 	},
 	{
-		id: 'gemini-2.5-pro',
-		provider: 'google',
-		label: 'Gemini 2.5 Pro',
-		badge: 'Gemini',
-		bestFor: 'Long-context codebases, visual screenshot comparison, and multi-clip Video Storyboard planning.',
-		capabilities: ['coding', 'planning', 'vision', 'video']
-	},
-	{
-		id: 'gemini-2.5-flash',
-		provider: 'google',
-		label: 'Gemini 2.5 Flash',
-		badge: 'Gemini',
-		bestFor: 'Fast multimodal edits, instant image/screenshot analysis, and high-speed voice recording to text.',
-		capabilities: ['coding', 'vision', 'video', 'audioToText']
-	},
-	{
 		id: 'gemini-2.5-flash-live',
 		provider: 'google',
 		label: 'Gemini 2.5 Flash Live',
@@ -62,7 +117,7 @@ export const NODAL_MODELS: readonly NodalModelDefinition[] = [
 	}
 ] as const;
 
-export const DEFAULT_NODAL_MODEL_ID = 'claude-sonnet-4-6';
+export const DEFAULT_NODAL_MODEL_ID = 'gemini-2.5-flash';
 
 export function getNodalModelById(id: string | undefined): NodalModelDefinition {
 	return NODAL_MODELS.find(m => m.id === id) ?? NODAL_MODELS[0];

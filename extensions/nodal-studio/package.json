@@ -28,6 +28,7 @@
 		"onStartupFinished",
 		"onCommand:nodal.signOut",
 		"onCommand:nodal.openSettings",
+		"onCommand:nodal.setApiKeys",
 		"onCommand:nodal.openSubagents",
 		"onCommand:nodal.openCanvas",
 		"onCommand:nodal.openTemplateStore",
@@ -88,6 +89,12 @@
 				"title": "Open Settings",
 				"category": "Nodal",
 				"icon": "$(settings-gear)"
+			},
+			{
+				"command": "nodal.setApiKeys",
+				"title": "Set Provider API Keys",
+				"category": "Nodal",
+				"icon": "$(key)"
 			},
 			{
 				"command": "nodal.openCanvas",
@@ -194,21 +201,35 @@
 					"nodal.agent.model": {
 						"type": "string",
 						"enum": [
+							"gemini-2.5-flash",
+							"gemini-2.5-pro",
+							"mistral-large-latest",
+							"codestral-latest",
+							"groq/llama-3.3-70b-versatile",
+							"groq/qwen/qwen3-32b",
+							"openrouter/anthropic/claude-sonnet-4",
+							"openrouter/google/gemini-2.5-flash",
+							"openrouter/auto",
 							"claude-sonnet-4-6",
 							"claude-opus-4-6",
-							"gemini-2.5-pro",
-							"gemini-2.5-flash",
 							"gemini-2.5-flash-live"
 						],
 						"enumDescriptions": [
-							"Claude Sonnet 4.6 — Daily full-stack coding, Canvas AST edits, and Image-to-Design generation.",
-							"Claude Opus 4.6 — Deep reasoning and Large Mode multi-step architecture planning.",
-							"Gemini 2.5 Pro — Long-context codebases, visual screenshot comparison, and Video Storyboard planning.",
-							"Gemini 2.5 Flash — Fast multimodal edits, image inspection, and voice recording to text.",
+							"Gemini 2.5 Flash — Fast multimodal edits and daily coding via Google Gemini API.",
+							"Gemini 2.5 Pro — Long-context codebases and planning via Google Gemini API.",
+							"Mistral Large — Strong reasoning and tool calling via Mistral API.",
+							"Codestral — Fast code generation and refactors via Mistral API.",
+							"Llama 3.3 70B — Ultra-fast streaming and tool calling via Groq.",
+							"Qwen3 32B — Fast reasoning and code edits via Groq.",
+							"Claude Sonnet 4 — Full-stack coding routed via OpenRouter.",
+							"Gemini 2.5 Flash — Fast coding routed via OpenRouter.",
+							"OpenRouter Auto — Automatic model selection via OpenRouter.",
+							"Claude Sonnet 4.6 — Daily full-stack coding via DACdraft Gateway.",
+							"Claude Opus 4.6 — Deep reasoning and Large Mode planning via DACdraft Gateway.",
 							"Gemini 2.5 Flash Live — Low-latency native audio for Live Voice Chat."
 						],
-						"default": "claude-sonnet-4-6",
-						"description": "Default AI model (2 Claude + 3 Gemini) routed through the DACdraft AI gateway."
+						"default": "gemini-2.5-flash",
+						"description": "Default AI model for Nodal Agent and Subagents (direct provider API keys or DACdraft Gateway)."
 					},
 					"nodal.canvas.defaultViewMode": {
 						"type": "string",

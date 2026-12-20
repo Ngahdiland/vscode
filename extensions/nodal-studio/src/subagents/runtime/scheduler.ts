@@ -13,6 +13,7 @@ import {
 } from '../types';
 import { EventBus } from '../store/eventBus';
 import { doOwnedPathsOverlap } from '../tools/fileOwnership';
+import { AppConcurrencyPool } from './concurrencyPool';
 import { SubagentRunner } from './subagentRunner';
 
 export interface DagSchedulerOptions {
@@ -20,6 +21,7 @@ export interface DagSchedulerOptions {
 	readonly eventBus: EventBus;
 	readonly resolveModelForRole: (role: AgentRole, taskOverride?: string) => string;
 	readonly onPersistRun: (run: Run) => void;
+	readonly concurrencyPool?: AppConcurrencyPool;
 }
 
 export type SequentialSchedulerOptions = DagSchedulerOptions;
@@ -166,72 +168,86 @@ export class DagScheduler {
 		};
 
 		const runSingleTaskWithRetry = async (task: Task): Promise<void> => {
-			const depHandoffs: Handoff[] = task.dependsOn
-				.map(depId => run.tasks[depId]?.handoff)
-				.filter((h): h is Handoff => Boolean(h));
-
-			let lastFailure: string | undefined;
-			let succeeded = false;
-
-			while (task.attempts < task.maxAttempts) {
-				if (token.isCancellationRequested) {
+			let releaseAppSlot: (() => void) | undefined;
+			if (this.options.concurrencyPool) {
+				try {
+					releaseAppSlot = await this.options.concurrencyPool.acquire(token);
+				} catch {
 					this.updateTaskStatus(run, task, 'cancelled');
-					return;
-				}
-
-				task.attempts += 1;
-				this.updateTaskStatus(run, task, 'running', []);
-
-				const model = this.options.resolveModelForRole(task.role, task.modelOverride);
-				const result = await this.options.runner.runTask({
-					runId: run.id,
-					task,
-					model,
-					workspaceRoot,
-					workspaceName,
-					budget: run.budget,
-					contract: run.contract,
-					dependencyHandoffs: depHandoffs,
-					previousFailure: lastFailure,
-					cancellationToken: token
-				});
-
-				task.assignedAgentId = result.agentId;
-
-				if (token.isCancellationRequested) {
-					this.updateTaskStatus(run, task, 'cancelled');
-					return;
-				}
-
-				if (result.ok && result.handoff) {
-					task.handoff = result.handoff;
-					this.options.eventBus.emit({
-						type: 'handoff.created',
-						runId: run.id,
-						taskId: task.id,
-						handoff: result.handoff,
-						at: Date.now()
-					});
-					this.updateTaskStatus(run, task, 'done', []);
-					succeeded = true;
-					break;
-				}
-
-				lastFailure = result.error ?? 'Unknown task failure';
-				if (result.blockedReason) {
-					this.updateTaskStatus(run, task, 'blocked', undefined, result.blockedReason);
-					if (!firstFailure) {
-						firstFailure = { taskId: task.id, error: lastFailure };
-					}
 					return;
 				}
 			}
 
-			if (!succeeded) {
-				this.updateTaskStatus(run, task, 'failed', undefined, lastFailure);
-				if (!firstFailure) {
-					firstFailure = { taskId: task.id, error: lastFailure ?? 'Task failed' };
+			try {
+				const depHandoffs: Handoff[] = task.dependsOn
+					.map(depId => run.tasks[depId]?.handoff)
+					.filter((h): h is Handoff => Boolean(h));
+
+				let lastFailure: string | undefined;
+				let succeeded = false;
+
+				while (task.attempts < task.maxAttempts) {
+					if (token.isCancellationRequested) {
+						this.updateTaskStatus(run, task, 'cancelled');
+						return;
+					}
+
+					task.attempts += 1;
+					this.updateTaskStatus(run, task, 'running', []);
+
+					const model = this.options.resolveModelForRole(task.role, task.modelOverride);
+					const result = await this.options.runner.runTask({
+						runId: run.id,
+						task,
+						model,
+						workspaceRoot,
+						workspaceName,
+						budget: run.budget,
+						contract: run.contract,
+						dependencyHandoffs: depHandoffs,
+						previousFailure: lastFailure,
+						cancellationToken: token
+					});
+
+					task.assignedAgentId = result.agentId;
+
+					if (token.isCancellationRequested) {
+						this.updateTaskStatus(run, task, 'cancelled');
+						return;
+					}
+
+					if (result.ok && result.handoff) {
+						task.handoff = result.handoff;
+						this.options.eventBus.emit({
+							type: 'handoff.created',
+							runId: run.id,
+							taskId: task.id,
+							handoff: result.handoff,
+							at: Date.now()
+						});
+						this.updateTaskStatus(run, task, 'done', []);
+						succeeded = true;
+						break;
+					}
+
+					lastFailure = result.error ?? 'Unknown task failure';
+					if (result.blockedReason) {
+						this.updateTaskStatus(run, task, 'blocked', undefined, result.blockedReason);
+						if (!firstFailure) {
+							firstFailure = { taskId: task.id, error: lastFailure };
+						}
+						return;
+					}
 				}
+
+				if (!succeeded) {
+					this.updateTaskStatus(run, task, 'failed', undefined, lastFailure);
+					if (!firstFailure) {
+						firstFailure = { taskId: task.id, error: lastFailure ?? 'Task failed' };
+					}
+				}
+			} finally {
+				releaseAppSlot?.();
 			}
 		};
 

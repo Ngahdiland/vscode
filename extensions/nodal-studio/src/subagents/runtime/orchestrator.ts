@@ -21,7 +21,8 @@ import {
 	SimpleCancellationTokenSource,
 	Task,
 	TaskEdit,
-	TaskId
+	TaskId,
+	WorkspaceRef
 } from '../types';
 import { EventBus } from '../store/eventBus';
 import { RunStore } from '../store/runStore';
@@ -29,6 +30,8 @@ import { SubagentStore } from '../ui/subagentStore';
 import { ModelGateway } from '../gateway/modelGateway';
 import { ToolExecutor } from '../tools/toolExecutor';
 import { doOwnedPathsOverlap, isSharedProtectedFile } from '../tools/fileOwnership';
+import { MergeWorkspaceResult, WorkspaceManager } from '../workspace/workspaceManager';
+import { AppConcurrencyPool } from './concurrencyPool';
 import { SubagentRunner } from './subagentRunner';
 import { DagScheduler } from './scheduler';
 
@@ -177,22 +180,35 @@ interface ActiveRunControl {
 	completionPromise: Promise<void>;
 }
 
+export interface RunNotification {
+	readonly sessionId: string;
+	readonly runId: RunId;
+	readonly kind: 'approval_needed' | 'completed' | 'failed';
+	readonly message: string;
+	readonly isBackgroundSession: boolean;
+}
+
 export interface OrchestratorOptions {
 	readonly gateway: ModelGateway;
 	readonly toolExecutor: ToolExecutor;
 	readonly eventBus: EventBus;
 	readonly runStore: RunStore;
 	readonly store: SubagentStore;
+	readonly concurrencyPool?: AppConcurrencyPool;
+	readonly workspaceManager?: WorkspaceManager;
+	readonly isolateWorkspaces?: boolean;
+	readonly onNotification?: (note: RunNotification) => void;
 	readonly defaultModel?: string;
 }
 
 /**
- * Milestone S1 Orchestrator (Section 5).
- * Plans and coordinates subagents; never writes feature code itself.
+ * Milestone S1-S5 Orchestrator (Section 5 & 9).
+ * Plans and coordinates subagents across multiple concurrent sessions; never writes feature code itself.
  */
 export class SubagentOrchestrator {
 	private readonly runner: SubagentRunner;
 	private readonly activeRuns = new Map<RunId, ActiveRunControl>();
+	private readonly runWorkspaces = new Map<RunId, { ref: WorkspaceRef; baseRoot: string }>();
 	private readonly defaultModel: string;
 
 	constructor(private readonly options: OrchestratorOptions) {
@@ -248,7 +264,8 @@ export class SubagentOrchestrator {
 			runner: this.runner,
 			eventBus: this.options.eventBus,
 			resolveModelForRole: (role, override) => this.resolveModelForRole(role, override),
-			onPersistRun: r => this.persistRun(r)
+			onPersistRun: r => this.persistRun(r),
+			concurrencyPool: this.options.concurrencyPool
 		});
 
 		this.options.eventBus.emit({
@@ -431,15 +448,127 @@ export class SubagentOrchestrator {
 		return true;
 	}
 
+	public getRunWorkspace(runId: RunId): WorkspaceRef | undefined {
+		return this.runWorkspaces.get(runId)?.ref;
+	}
+
+	public async applyRunWorkspace(runId: RunId): Promise<MergeWorkspaceResult> {
+		const entry = this.runWorkspaces.get(runId);
+		if (!entry || !this.options.workspaceManager) {
+			return { ok: true, mergedFiles: [] };
+		}
+		return this.options.workspaceManager.applyRunWorkspace(entry.ref, entry.baseRoot);
+	}
+
+	public async cleanupRunWorkspace(runId: RunId): Promise<void> {
+		const entry = this.runWorkspaces.get(runId);
+		if (!entry || !this.options.workspaceManager) {
+			return;
+		}
+		await this.options.workspaceManager.cleanupRunWorkspace(entry.ref, entry.baseRoot);
+		this.runWorkspaces.delete(runId);
+	}
+
+	/**
+	 * Resumes a persisted `paused` run recovered after an app restart (Section 10).
+	 * Completed (`done`) tasks are never redone; only remaining `ready`/`queued` tasks execute.
+	 */
+	public resumePersistedRun(runId: RunId): { ok: boolean; completion?: Promise<void>; error?: string } {
+		if (this.activeRuns.has(runId)) {
+			this.resumeRun(runId);
+			return { ok: true, completion: this.activeRuns.get(runId)?.completionPromise };
+		}
+		const saved = this.options.store.getState().runs[runId] ?? this.options.runStore.loadRun(runId);
+		if (!saved) {
+			return { ok: false, error: `Run not found: ${runId}` };
+		}
+		const session = this.options.store.getState().sessions[saved.sessionId];
+		if (!session) {
+			return { ok: false, error: `Session not found: ${saved.sessionId}` };
+		}
+
+		// Deep-clone run so scheduler mutates cleanly
+		const run: Run = JSON.parse(JSON.stringify(saved)) as Run;
+		this.options.gateway.seedUsage(run.id, run.usage);
+
+		const cts = new SimpleCancellationTokenSource();
+		const scheduler = new DagScheduler({
+			runner: this.runner,
+			eventBus: this.options.eventBus,
+			resolveModelForRole: (role, override) => this.resolveModelForRole(role, override),
+			onPersistRun: r => this.persistRun(r),
+			concurrencyPool: this.options.concurrencyPool
+		});
+
+		const control: ActiveRunControl = {
+			run,
+			cts,
+			scheduler,
+			completionPromise: Promise.resolve()
+		};
+		this.activeRuns.set(run.id, control);
+
+		control.completionPromise = (async () => {
+			try {
+				this.setRunStatus(run, 'running');
+				const workspaceRoot = this.runWorkspaces.get(run.id)?.ref.rootPath ?? session.workspace.rootPath;
+				const workspaceName = path.basename(session.workspace.rootPath) || 'Workspace';
+				const execRes = await scheduler.executeRun(run, workspaceRoot, workspaceName, cts.token);
+				if (cts.token.isCancellationRequested) {
+					this.setRunStatus(run, 'cancelled', 'Cancelled by user');
+					return;
+				}
+				if (!execRes.ok) {
+					this.setRunStatus(run, 'failed', execRes.error ?? 'Task execution failed');
+					this.notify(run, 'failed', execRes.error ?? 'Run failed');
+					return;
+				}
+				const summary = this.composeFinalSummary(run);
+				run.summary = summary;
+				run.usage = this.options.gateway.getUsage(run.id);
+				this.options.eventBus.emit({ type: 'run.summary', runId: run.id, summary, at: Date.now() });
+				this.setRunStatus(run, 'completed');
+				this.notify(run, 'completed', `Run completed in session "${session.title}".`);
+			} finally {
+				this.options.eventBus.flush();
+				this.persistRun(run);
+				cts.dispose();
+				this.activeRuns.delete(run.id);
+			}
+		})();
+
+		return { ok: true, completion: control.completionPromise };
+	}
+
+	private notify(run: Run, kind: RunNotification['kind'], message: string): void {
+		if (!this.options.onNotification) {
+			return;
+		}
+		const activeSessionId = this.options.store.getState().activeSessionId;
+		this.options.onNotification({
+			sessionId: run.sessionId,
+			runId: run.id,
+			kind,
+			message,
+			isBackgroundSession: activeSessionId !== run.sessionId
+		});
+	}
+
 	private async executeLifecycle(
 		control: ActiveRunControl,
-		workspaceRoot: string,
+		baseWorkspaceRoot: string,
 		autoApprove: boolean
 	): Promise<void> {
 		const { run, cts, scheduler } = control;
-		const workspaceName = path.basename(workspaceRoot) || 'Workspace';
+		const workspaceName = path.basename(baseWorkspaceRoot) || 'Workspace';
+		let executionRoot = baseWorkspaceRoot;
 
 		try {
+			if (this.options.isolateWorkspaces && this.options.workspaceManager) {
+				const ref = await this.options.workspaceManager.prepareRunWorkspace(run.id, baseWorkspaceRoot);
+				this.runWorkspaces.set(run.id, { ref, baseRoot: baseWorkspaceRoot });
+				executionRoot = ref.rootPath;
+			}
 			// Step 1: Plan with 1 automatic repair + fallback to direct 1-task run
 			const planned = await this.generateValidatedPlan(run, workspaceName, cts.token);
 			if (cts.token.isCancellationRequested) {
@@ -515,6 +644,7 @@ export class SubagentOrchestrator {
 					at: Date.now()
 				});
 				this.options.eventBus.flush();
+				this.notify(run, 'approval_needed', `Plan ready for approval (${planned.tasks.length} tasks).`);
 
 				const decision = await new Promise<{ approved: boolean; edits?: TaskEdit[]; feedback?: string }>(resolve => {
 					control.approvalResolver = resolve;
@@ -564,13 +694,14 @@ export class SubagentOrchestrator {
 			}
 
 			// Step 3: Parallel DAG execution with concurrency cap and 1 automatic retry per failed task
-			const execRes = await scheduler.executeRun(run, workspaceRoot, workspaceName, cts.token);
+			const execRes = await scheduler.executeRun(run, executionRoot, workspaceName, cts.token);
 			if (cts.token.isCancellationRequested) {
 				this.setRunStatus(run, 'cancelled', 'Cancelled by user');
 				return;
 			}
 			if (!execRes.ok) {
 				this.setRunStatus(run, 'failed', execRes.error ?? 'Task execution failed');
+				this.notify(run, 'failed', execRes.error ?? 'Run failed');
 				return;
 			}
 
@@ -585,6 +716,7 @@ export class SubagentOrchestrator {
 				at: Date.now()
 			});
 			this.setRunStatus(run, 'completed');
+			this.notify(run, 'completed', `Run completed (${run.mode} mode).`);
 		} catch (err) {
 			const msg = err instanceof Error ? err.message : String(err);
 			this.setRunStatus(run, 'failed', msg);

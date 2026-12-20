@@ -6,13 +6,14 @@
 import * as vscode from 'vscode';
 import { NodalConversationMessage, NodalToolDefinition, NodalToolName } from '../../agent/agentTypes';
 import { streamGatewayTurn } from '../../agent/gatewayClient';
+import { getProviderKeyManager } from '../../agent/providerKeys';
 import { DacdraftAuthService } from '../../auth/dacdraftAuth';
 import { getDacdraftCloudEndpoints } from '../../cloudConfig';
 import { ModelCallRequest, ModelCallResponse, ModelProviderAdapter } from './modelGateway';
 
 /**
- * Production ModelProviderAdapter routing through the existing DACdraft AI Gateway.
- * Uses the user's VS Code SecretStorage session token (never hard-coded keys).
+ * Production ModelProviderAdapter routing through direct provider keys (when configured)
+ * or the existing DACdraft AI Gateway via VS Code SecretStorage (never hard-coded keys).
  */
 export class DacdraftGatewayAdapter implements ModelProviderAdapter {
 	public readonly id = 'dacdraft-gateway';
@@ -21,8 +22,9 @@ export class DacdraftGatewayAdapter implements ModelProviderAdapter {
 
 	public async call(request: ModelCallRequest): Promise<ModelCallResponse> {
 		const session = this.authService.getSession();
-		if (!session?.token) {
-			throw new Error('Not signed in to Nodal. Sign in via Settings to run subagents.');
+		const hasDirectKey = await getProviderKeyManager()?.hasKeyForModel(request.model);
+		if (!session?.token && !hasDirectKey) {
+			throw new Error('Not signed in to Nodal and no direct API key is configured for this model. Set a provider key via "Nodal: Set Provider API Keys" or sign in via Settings.');
 		}
 
 		const endpoints = getDacdraftCloudEndpoints();
@@ -51,7 +53,7 @@ export class DacdraftGatewayAdapter implements ModelProviderAdapter {
 
 			const res = await streamGatewayTurn({
 				gatewayUrl: endpoints.agentGatewayUrl,
-				token: session.token,
+				token: session?.token ?? '',
 				model: request.model,
 				systemPrompt: request.systemPrompt,
 				messages,

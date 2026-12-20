@@ -14,6 +14,7 @@ import {
 	NodalToolResult
 } from '../agent/agentTypes';
 import { streamGatewayTurn } from '../agent/gatewayClient';
+import { getProviderKeyManager } from '../agent/providerKeys';
 import { NodalLocalToolRunner } from '../agent/localToolRunner';
 import { NodalSafetyWall } from '../agent/safetyWall';
 import { NodalSnapshotManager } from '../agent/snapshotManager';
@@ -414,9 +415,12 @@ export class NodalAgentUiController {
 	}
 
 	private async runPrompt(rawPrompt: string): Promise<void> {
+		const config = vscode.workspace.getConfiguration('nodal');
+		const model = config.get<string>('agent.model', DEFAULT_NODAL_MODEL_ID);
 		const session = this.authService.getSession();
-		if (!session) {
-			await vscode.commands.executeCommand('nodal.openSetupWizard');
+		const hasDirectKey = await getProviderKeyManager()?.hasKeyForModel(model);
+		if (!session && !hasDirectKey) {
+			await vscode.commands.executeCommand('nodal.setApiKeys');
 			return;
 		}
 
@@ -459,8 +463,6 @@ export class NodalAgentUiController {
 		this.broadcastState();
 
 		const folder = vscode.workspace.workspaceFolders?.[0];
-		const config = vscode.workspace.getConfiguration('nodal');
-		const model = config.get<string>('agent.model', DEFAULT_NODAL_MODEL_ID);
 		const endpoints = getDacdraftCloudEndpoints();
 		const runId = `run_${Date.now().toString(36)}`;
 		const modifiedSet = new Set<string>();
@@ -515,7 +517,7 @@ export class NodalAgentUiController {
 
 				const turn = await streamGatewayTurn({
 					gatewayUrl: endpoints.agentGatewayUrl,
-					token: session.token,
+					token: session?.token ?? '',
 					model,
 					systemPrompt,
 					messages: history,

@@ -14,6 +14,7 @@ const execFileAsync = promisify(execFile);
 import { NodalLocalToolRunner } from './agent/localToolRunner';
 import { NodalConversationMessage, HighlightedElementContext } from './agent/agentTypes';
 import { runNodalAgentLoop } from './agent/nodalAgentLoop';
+import { DirectProviderId, NodalProviderKeyManager, registerProviderKeyManager } from './agent/providerKeys';
 import { resolveElementSource } from './agent/sourceMapper';
 import { NodalSafetyWall } from './agent/safetyWall';
 import { NodalSnapshotManager } from './agent/snapshotManager';
@@ -35,6 +36,8 @@ import { DacdraftGatewayAdapter } from './subagents/gateway/dacdraftAdapter';
 
 export function activate(context: vscode.ExtensionContext): void {
 	const authService = new DacdraftAuthService(context);
+	const providerKeyManager = new NodalProviderKeyManager(context.secrets, context.extensionPath);
+	registerProviderKeyManager(providerKeyManager);
 	const updaterService = new NodalUpdaterService(context);
 	const voiceController = new NodalVoiceController(context);
 	const snapshotManager = new NodalSnapshotManager();
@@ -52,13 +55,30 @@ export function activate(context: vscode.ExtensionContext): void {
 	const subagentsRuntime = new SubagentsFoundationRuntime({
 		storageDir: subagentsStorageDir,
 		defaultWorkspaceRoot,
-		modelProvider: new DacdraftGatewayAdapter(authService)
+		modelProvider: new DacdraftGatewayAdapter(authService),
+		getKnownSecrets: () => providerKeyManager.getKnownSecrets(),
+		isolateWorkspaces: true,
+		onNotification: note => {
+			if (!note.isBackgroundSession && note.kind === 'completed') {
+				return;
+			}
+			const show = note.kind === 'failed'
+				? vscode.window.showWarningMessage
+				: vscode.window.showInformationMessage;
+			void show(`Nodal Subagents: ${note.message}`, 'View Pipeline').then(choice => {
+				if (choice === 'View Pipeline') {
+					void subagentsRuntime.router.dispatch({ command: 'session.switch', sessionId: note.sessionId });
+					NodalSubagentsPanel.show(subagentsRuntime);
+				}
+			});
+		}
 	});
 
 	const subagentsFileDecorations = new SubagentFileDecorationProvider(subagentsRuntime.store);
 
 	context.subscriptions.push(
 		authService,
+		providerKeyManager,
 		updaterService,
 		voiceController,
 		subagentsFileDecorations,
@@ -147,7 +167,8 @@ export function activate(context: vscode.ExtensionContext): void {
 		vscode.commands.registerCommand('nodal.enterAgentMode', () => NodalAgentModePanel.enter(context, agentUiController)),
 		vscode.commands.registerCommand('nodal.enterIdeMode', () => NodalAgentModePanel.exitToIde()),
 
-		vscode.commands.registerCommand('nodal.openSettings', () => openNodalSettingsPicker(context, authService)),
+		vscode.commands.registerCommand('nodal.openSettings', () => openNodalSettingsPicker(context, authService, providerKeyManager)),
+		vscode.commands.registerCommand('nodal.setApiKeys', (provider?: DirectProviderId) => providerKeyManager.promptSetKey(provider)),
 		vscode.commands.registerCommand('nodal.openCanvas', () => NodalCanvasPanel.show(context)),
 		vscode.commands.registerCommand('nodal.voiceDictate', () => voiceController.startVoiceDictation()),
 		vscode.commands.registerCommand('nodal.liveVoiceChat', () => voiceController.startLiveVoiceChat()),
