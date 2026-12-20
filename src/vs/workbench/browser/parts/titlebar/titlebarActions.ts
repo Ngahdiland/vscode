@@ -7,7 +7,10 @@ import { ILocalizedString, localize, localize2 } from '../../../../nls.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { registerWorkbenchContribution2, WorkbenchPhase, type IWorkbenchContribution } from '../../../common/contributions.js';
-import { handleNodalAgentEvent, openNodalAgentModeOverlay, setNodalAuthOverlayState, submitNodalPromptExternal, syncNodalWorkspaceFromIde, syncSidebarSignedOutSplash, type NodalAgentOverlayEvent, type NodalAuthOverlayState } from './nodalAgentModeOverlay.js';
+import { handleNodalAgentEvent, initNodalWindowSync, openNodalAgentModeOverlay, setNodalAuthOverlayState, submitNodalPromptExternal, syncNodalWorkspaceFromIde, syncSidebarSignedOutSplash, type NodalAgentOverlayEvent, type NodalAuthOverlayState } from './nodalAgentModeOverlay.js';
+import { mainWindow } from '../../../../base/browser/window.js';
+import { FocusMode } from '../../../../platform/native/common/native.js';
+import { IHostService } from '../../../services/host/browser/host.js';
 import { hookTemplateStoreActivityBarIcon, openNodalStoreOverlay } from './nodalStoreOverlay.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
@@ -320,6 +323,10 @@ registerAction2(class NodalTitleBarAgentModeAction extends Action2 {
 
 	async run(accessor: ServicesAccessor): Promise<void> {
 		const commandService = accessor.get(ICommandService);
+		const hostService = accessor.get(IHostService);
+		initNodalWindowSync(commandService, () => {
+			void hostService.focus(mainWindow, { mode: FocusMode.Force });
+		});
 		openNodalAgentModeOverlay(commandService);
 	}
 });
@@ -425,7 +432,13 @@ registerAction2(class NodalAgentEventOverlayAction extends Action2 {
 
 class NodalWorkbenchBootstrapContribution implements IWorkbenchContribution {
 	static readonly ID = 'workbench.contrib.nodalBootstrap';
-	constructor(@ICommandService commandService: ICommandService) {
+	constructor(
+		@ICommandService commandService: ICommandService,
+		@IHostService hostService: IHostService
+	) {
+		initNodalWindowSync(commandService, () => {
+			void hostService.focus(mainWindow, { mode: FocusMode.Force });
+		});
 		syncSidebarSignedOutSplash(commandService);
 		hookTemplateStoreActivityBarIcon(commandService);
 	}

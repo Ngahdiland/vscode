@@ -3325,10 +3325,8 @@ function bindOverlayEvents(root: HTMLElement): void {
 			openTopMenu = null;
 			openProjectMenuId = null;
 			if (act === 'close') {
-				overlayVisible = false;
 				overviewPopupOpen = false;
-				savePersistedMode('ide');
-				renderOverlay();
+				switchToIdeWindow();
 			} else if (act === 'signIn') {
 				void commandServiceRef?.executeCommand('nodal.openSetupWizard');
 			} else if (act === 'signOut') {
@@ -4420,10 +4418,104 @@ export function submitNodalPromptExternal(prompt: string, commandService?: IComm
 let windowSyncInitialized = false;
 let windowSyncChannel: BroadcastChannel | null = null;
 let isDedicatedAgentWindow = false;
-const PENDING_WIN_ROLE_KEY = 'nodal.pendingWindowRole';
+let focusWindowRef: (() => void) | null = null;
+const WINDOW_INSTANCE_ID = `win_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+const PENDING_WIN_ROLE_KEY = 'nodal.pendingWindowRole.v2';
 const PENDING_WIN_PROJ_KEY = 'nodal.pendingWindowProject';
-const AGENT_WIN_HB_KEY = 'nodal.agentWindowHeartbeat';
-const IDE_WIN_HB_KEY = 'nodal.ideWindowHeartbeat';
+const OPEN_WINDOWS_KEY = 'nodal.openWindows.v1';
+const WINDOW_HEARTBEAT_TTL_MS = 5000;
+
+interface OpenWindowEntry {
+	role: 'agent' | 'ide';
+	lastSeen: number;
+}
+
+function readOpenWindows(): Record<string, OpenWindowEntry> {
+	try {
+		const raw = globalThis.localStorage?.getItem(OPEN_WINDOWS_KEY);
+		if (!raw) {
+			return {};
+		}
+		const parsed = JSON.parse(raw) as Record<string, OpenWindowEntry>;
+		const now = Date.now();
+		const live: Record<string, OpenWindowEntry> = {};
+		for (const [id, entry] of Object.entries(parsed)) {
+			if (entry && (entry.role === 'agent' || entry.role === 'ide') && now - entry.lastSeen < WINDOW_HEARTBEAT_TTL_MS) {
+				live[id] = entry;
+			}
+		}
+		return live;
+	} catch {
+		return {};
+	}
+}
+
+function writeWindowHeartbeat(): void {
+	try {
+		const live = readOpenWindows();
+		live[WINDOW_INSTANCE_ID] = {
+			role: isDedicatedAgentWindow ? 'agent' : 'ide',
+			lastSeen: Date.now()
+		};
+		globalThis.localStorage?.setItem(OPEN_WINDOWS_KEY, JSON.stringify(live));
+	} catch {
+		// ignore storage errors
+	}
+}
+
+function unregisterWindowHeartbeat(): void {
+	try {
+		const live = readOpenWindows();
+		delete live[WINDOW_INSTANCE_ID];
+		globalThis.localStorage?.setItem(OPEN_WINDOWS_KEY, JSON.stringify(live));
+	} catch {
+		// ignore storage errors
+	}
+}
+
+function hasOtherLiveWindow(role: 'agent' | 'ide'): boolean {
+	const live = readOpenWindows();
+	return Object.entries(live).some(([id, entry]) => id !== WINDOW_INSTANCE_ID && entry.role === role);
+}
+
+function focusThisWindow(): void {
+	if (focusWindowRef) {
+		focusWindowRef();
+	} else {
+		globalThis.window?.focus?.();
+	}
+}
+
+function switchToIdeWindow(): void {
+	ensureWindowSync();
+	if (isDedicatedAgentWindow && globalThis.location?.protocol === 'vscode-file:') {
+		if (hasOtherLiveWindow('ide')) {
+			windowSyncChannel?.postMessage({ type: 'focus-ide' });
+			return;
+		}
+		try {
+			globalThis.localStorage?.setItem(
+				PENDING_WIN_ROLE_KEY,
+				JSON.stringify({ role: 'ide', ts: Date.now() })
+			);
+			void commandServiceRef?.executeCommand('workbench.action.newWindow');
+			return;
+		} catch {
+			// Fall back to closing overlay in current window
+		}
+	}
+	overlayVisible = false;
+	savePersistedMode('ide');
+	renderOverlay();
+}
+
+export function initNodalWindowSync(commandService: ICommandService, focusWindow?: () => void): void {
+	commandServiceRef = commandService;
+	if (focusWindow) {
+		focusWindowRef = focusWindow;
+	}
+	ensureWindowSync();
+}
 
 function ensureWindowSync(): void {
 	if (windowSyncInitialized) {
@@ -4432,12 +4524,22 @@ function ensureWindowSync(): void {
 	windowSyncInitialized = true;
 	try {
 		const params = new URLSearchParams(globalThis.location?.search || '');
-		const pendingRole = globalThis.localStorage?.getItem(PENDING_WIN_ROLE_KEY);
+		let pendingRole: 'agent' | 'ide' | null = null;
+		const pendingRaw = globalThis.localStorage?.getItem(PENDING_WIN_ROLE_KEY);
+		if (pendingRaw) {
+			globalThis.localStorage?.removeItem(PENDING_WIN_ROLE_KEY);
+			try {
+				const parsed = JSON.parse(pendingRaw) as { role?: string; ts?: number };
+				if ((parsed.role === 'agent' || parsed.role === 'ide') && Date.now() - (parsed.ts ?? 0) < 15000) {
+					pendingRole = parsed.role;
+				}
+			} catch {
+				// Ignore malformed pending role
+			}
+		}
+
 		if (params.get('nodalWindow') === 'agent' || pendingRole === 'agent') {
 			isDedicatedAgentWindow = true;
-			if (pendingRole === 'agent') {
-				globalThis.localStorage?.removeItem(PENDING_WIN_ROLE_KEY);
-			}
 			const pendingProjRaw = globalThis.localStorage?.getItem(PENDING_WIN_PROJ_KEY);
 			if (pendingProjRaw) {
 				globalThis.localStorage?.removeItem(PENDING_WIN_PROJ_KEY);
@@ -4450,36 +4552,33 @@ function ensureWindowSync(): void {
 			renderOverlay();
 			void loadWorkspaceData();
 		} else if (pendingRole === 'ide') {
-			globalThis.localStorage?.removeItem(PENDING_WIN_ROLE_KEY);
 			isDedicatedAgentWindow = false;
 			overlayVisible = false;
 		}
+
+		writeWindowHeartbeat();
+		globalThis.window?.addEventListener?.('beforeunload', () => unregisterWindowHeartbeat());
+
 		if (typeof BroadcastChannel !== 'undefined') {
 			windowSyncChannel = new BroadcastChannel('nodal-window-sync');
 			windowSyncChannel.onmessage = (ev: MessageEvent) => {
 				const data = ev.data as { type?: string; name?: string; path?: string };
-				if (data?.type === 'focus-agent' && (isDedicatedAgentWindow || overlayVisible)) {
+				if (data?.type === 'focus-agent' && isDedicatedAgentWindow) {
 					if (data.name && data.path) {
 						syncWorkspaceProject(data.name, data.path);
 						void loadWorkspaceData(false);
 					}
 					overlayVisible = true;
 					renderOverlay();
-					globalThis.window?.focus?.();
-				} else if (data?.type === 'focus-ide' && !isDedicatedAgentWindow && !overlayVisible) {
-					globalThis.window?.focus?.();
+					focusThisWindow();
+				} else if (data?.type === 'focus-ide' && !isDedicatedAgentWindow) {
+					focusThisWindow();
 				}
 			};
 		}
 		globalThis.setInterval(() => {
-			try {
-				if (isDedicatedAgentWindow || overlayVisible) {
-					globalThis.localStorage?.setItem(AGENT_WIN_HB_KEY, String(Date.now()));
-				} else {
-					globalThis.localStorage?.setItem(IDE_WIN_HB_KEY, String(Date.now()));
-				}
-			} catch { /* ignore */ }
-		}, 2000);
+			writeWindowHeartbeat();
+		}, 1500);
 	} catch {
 		// ignore
 	}
@@ -4493,22 +4592,23 @@ export function openNodalAgentModeOverlay(commandService: ICommandService): void
 	const activeProj = getActiveProject();
 	const projPayload = { name: activeProj?.name || workspaceInfo.name, path: activeProj?.path || workspaceInfo.path };
 
-	// If another dedicated Agent Window is already open (heartbeat within 6s), focus it & jump to this project
-	try {
-		const lastAgentHb = Number(globalThis.localStorage?.getItem(AGENT_WIN_HB_KEY) || '0');
-		if (!isDedicatedAgentWindow && !overlayVisible && Date.now() - lastAgentHb < 6000) {
+	// If we are in an IDE window on Electron Desktop, either focus the open Agent window or spawn a new Agent window
+	if (!isDedicatedAgentWindow && globalThis.location?.protocol === 'vscode-file:') {
+		if (hasOtherLiveWindow('agent')) {
 			windowSyncChannel?.postMessage({ type: 'focus-agent', ...projPayload });
 			return;
 		}
-		// In Electron Desktop (vscode-file:), spawn a dedicated Agent Window if currently in IDE window
-		if (!isDedicatedAgentWindow && !overlayVisible && globalThis.location?.protocol === 'vscode-file:') {
-			globalThis.localStorage?.setItem(PENDING_WIN_ROLE_KEY, 'agent');
+		try {
+			globalThis.localStorage?.setItem(
+				PENDING_WIN_ROLE_KEY,
+				JSON.stringify({ role: 'agent', ts: Date.now() })
+			);
 			globalThis.localStorage?.setItem(PENDING_WIN_PROJ_KEY, JSON.stringify(projPayload));
 			void commandService.executeCommand('workbench.action.newWindow');
 			return;
+		} catch {
+			// Fall back to in-window overlay
 		}
-	} catch {
-		// Fall back to in-window overlay
 	}
 
 	overlayVisible = true;
@@ -4525,7 +4625,7 @@ export function setNodalAuthOverlayState(state: NodalAuthOverlayState, commandSe
 	ensureWindowSync();
 	authState = { ...state };
 	consumeLocalAuthHandoff();
-	if (!overlayVisible && (isDedicatedAgentWindow || getPersistedWorkspaceMode() === 'agent')) {
+	if (!overlayVisible && isDedicatedAgentWindow) {
 		overlayVisible = true;
 		void loadWorkspaceData();
 	}
