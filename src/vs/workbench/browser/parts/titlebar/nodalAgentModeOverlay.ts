@@ -1079,26 +1079,39 @@ function ensureStyles(): void {
 /* Top-level Workspace/View/Window Menu Strip */
 .nodal-top-menubar {
 	height: 30px; min-height: 30px; padding: 0 10px;
-	background: #070B0E; border-bottom: 1px solid rgba(255,255,255,0.06);
+	background: var(--vscode-titleBar-activeBackground, #070B0E);
+	border-bottom: 1px solid var(--vscode-panel-border, rgba(255,255,255,0.06));
+	color: var(--vscode-titleBar-activeForeground, var(--vscode-foreground, #E6EFE9));
 	display: flex; align-items: center; gap: 4px; position: relative; z-index: 70;
 }
 .nodal-menu-trigger {
 	padding: 3px 9px; border-radius: 5px; border: none; background: transparent;
-	color: #94A3B8; font-size: 12px; cursor: pointer; transition: background 120ms ease, color 120ms ease;
+	color: var(--vscode-descriptionForeground, #94A3B8); font-size: 12px; cursor: pointer; transition: background 120ms ease, color 120ms ease;
 }
-.nodal-menu-trigger:hover, .nodal-menu-trigger.open { background: rgba(255,255,255,0.07); color: #F8FAFC; }
+.nodal-menu-trigger:hover, .nodal-menu-trigger.open {
+	background: var(--vscode-list-hoverBackground, rgba(255,255,255,0.07));
+	color: var(--vscode-foreground, #F8FAFC);
+}
 .nodal-menu-dropdown {
 	position: absolute; top: 30px; min-width: 210px; padding: 5px;
-	border-radius: 9px; border: 1px solid rgba(255,255,255,0.12); background: #0D131D;
-	box-shadow: 0 16px 40px rgba(0,0,0,0.65); display: flex; flex-direction: column; gap: 2px;
+	border-radius: 9px; border: 1px solid var(--vscode-menu-border, var(--vscode-panel-border, rgba(255,255,255,0.12)));
+	background: var(--vscode-menu-background, var(--vscode-editorWidget-background, #0D131D));
+	color: var(--vscode-menu-foreground, var(--vscode-foreground, #E6EFE9));
+	box-shadow: 0 16px 40px rgba(0,0,0,0.45); display: flex; flex-direction: column; gap: 2px;
 	animation: nodalModalIn 120ms ease; z-index: 80;
 }
 
-.nodal-am-shell { display: flex; flex: 1; min-height: 0; width: 100%; overflow: hidden; position: relative; }
+.nodal-am-shell {
+	display: flex; flex: 1; min-height: 0; width: 100%; overflow: hidden; position: relative;
+	color: var(--vscode-foreground, #E6EFE9);
+	font-family: var(--vscode-font-family, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+}
 
 /* Smooth Sliding Left & Right Sidebars */
 .nodal-am-left {
-	background: #0B1016; border-right: 1px solid rgba(255,255,255,0.07);
+	background: var(--vscode-sideBar-background, #0B1016);
+	color: var(--vscode-sideBar-foreground, var(--vscode-foreground, #E6EFE9));
+	border-right: 1px solid var(--vscode-sideBar-border, var(--vscode-panel-border, rgba(255,255,255,0.07)));
 	display: flex; flex-direction: column; padding: 10px; gap: 6px; flex-shrink: 0; overflow: hidden;
 	transform: translateX(0);
 	transition: width 260ms cubic-bezier(0.16, 1, 0.3, 1), transform 260ms cubic-bezier(0.16, 1, 0.3, 1), padding 220ms ease, opacity 200ms ease, border-color 180ms ease;
@@ -1108,7 +1121,9 @@ function ensureStyles(): void {
 	opacity: 0; transform: translateX(-16px); border-right-color: transparent; pointer-events: none;
 }
 .nodal-am-right-drawer {
-	border-left: 1px solid rgba(255,255,255,0.08); background: #0B1016;
+	border-left: 1px solid var(--vscode-sideBar-border, var(--vscode-panel-border, rgba(255,255,255,0.08)));
+	background: var(--vscode-sideBar-background, #0B1016);
+	color: var(--vscode-sideBar-foreground, var(--vscode-foreground, #E6EFE9));
 	display: flex; flex-direction: column; flex-shrink: 0; overflow: hidden;
 	max-width: 60vw;
 	transform: translateX(0);
@@ -1118,19 +1133,25 @@ function ensureStyles(): void {
 	width: 0 !important; opacity: 0; transform: translateX(24px); border-left-color: transparent; pointer-events: none;
 }
 .nodal-am-center {
-	flex: 1; min-width: 380px; display: flex; flex-direction: column; background: #090D12; position: relative; overflow: hidden;
+	flex: 1; min-width: 380px; display: flex; flex-direction: column;
+	background: var(--vscode-editor-background, #090D12);
+	color: var(--vscode-editor-foreground, var(--vscode-foreground, #E6EFE9));
+	position: relative; overflow: hidden;
 }
 .nodal-launcher-item {
 	display: flex; align-items: center; gap: 12px; width: 100%;
 	padding: 9px 14px; border: none; background: transparent; border-radius: 8px;
-	color: #CBD5E1; font-size: 13px; font-weight: 500; cursor: pointer; text-align: left;
+	color: var(--vscode-foreground, #CBD5E1); font-size: 13px; font-weight: 500; cursor: pointer; text-align: left;
 	transition: background 150ms ease, color 150ms ease, transform 150ms ease;
 }
 .nodal-launcher-item:hover {
-	background: rgba(255, 255, 255, 0.06); color: #F8FAFC; transform: translateX(3px);
+	background: var(--vscode-list-hoverBackground, rgba(255, 255, 255, 0.06));
+	color: var(--vscode-list-hoverForeground, var(--vscode-foreground, #F8FAFC));
+	transform: translateX(3px);
 }
 .nodal-launcher-item .nodal-li-icon {
-	display: inline-flex; align-items: center; justify-content: center; color: #64748B;
+	display: inline-flex; align-items: center; justify-content: center;
+	color: var(--vscode-descriptionForeground, #64748B);
 	transition: color 150ms ease;
 }
 .nodal-launcher-item:hover .nodal-li-icon { color: #4ADE80; }
@@ -1138,10 +1159,10 @@ function ensureStyles(): void {
 @keyframes nodalSplashPulse { 0%, 100% { transform: scale(0.96); opacity: 0.72; } 50% { transform: scale(1.04); opacity: 1; } }
 #nodal-transition-loader {
 	position: fixed; inset: 0; z-index: 2147483647;
-	background: #090D12; display: flex; flex-direction: column;
+	background: var(--vscode-editor-background, #090D12); display: flex; flex-direction: column;
 	align-items: center; justify-content: center; gap: 18px;
-	opacity: 1; transition: opacity 240ms ease;
-	font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+	opacity: 1; transition: opacity 220ms ease;
+	font-family: var(--vscode-font-family, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
 }
 #nodal-transition-loader.hiding { opacity: 0; pointer-events: none; }
 .nodal-splash-ring-wrap {
@@ -1169,8 +1190,10 @@ function ensureStyles(): void {
 /* Overview popup capped at max-height: 270px */
 .nodal-overview-popup {
 	position: absolute; top: 48px; right: 12px; width: 240px; max-height: 270px; overflow-y: auto;
-	z-index: 60; border-radius: 11px; border: 1px solid rgba(255,255,255,0.12);
-	background: #0D131D; box-shadow: 0 18px 48px rgba(0,0,0,0.65); padding: 8px;
+	z-index: 60; border-radius: 11px; border: 1px solid var(--vscode-menu-border, var(--vscode-panel-border, rgba(255,255,255,0.12)));
+	background: var(--vscode-menu-background, var(--vscode-editorWidget-background, #0D131D));
+	color: var(--vscode-menu-foreground, var(--vscode-foreground, #E6EFE9));
+	box-shadow: 0 18px 48px rgba(0,0,0,0.45); padding: 8px;
 	display: flex; flex-direction: column; gap: 3px; animation: nodalModalIn 130ms ease;
 }
 
@@ -1182,32 +1205,35 @@ function ensureStyles(): void {
 .nodal-resizer:hover, .nodal-resizer.dragging { background: rgba(34,197,94,0.55); }
 
 .nodal-am-header {
-	height: 44px; min-height: 44px; padding: 0 12px; border-bottom: 1px solid rgba(255,255,255,0.07);
+	height: 44px; min-height: 44px; padding: 0 12px; border-bottom: 1px solid var(--vscode-panel-border, rgba(255,255,255,0.07));
 	display: flex; align-items: center; justify-content: space-between; gap: 8px;
 }
 .nodal-icon-btn {
 	display: inline-flex; align-items: center; justify-content: center;
 	width: 28px; height: 28px; border-radius: 7px; border: 1px solid transparent;
-	background: transparent; color: #94A3B8; cursor: pointer;
+	background: transparent; color: var(--vscode-descriptionForeground, #94A3B8); cursor: pointer;
 	transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
 }
-.nodal-icon-btn:hover { background: rgba(255,255,255,0.07); color: #F8FAFC; }
+.nodal-icon-btn:hover { background: var(--vscode-list-hoverBackground, rgba(255,255,255,0.07)); color: var(--vscode-foreground, #F8FAFC); }
 .nodal-icon-btn.active { background: rgba(34,197,94,0.14); color: #4ADE80; border-color: rgba(34,197,94,0.3); }
 
 .nodal-pill {
 	display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 7px;
-	border: 1px solid rgba(255,255,255,0.09); background: rgba(255,255,255,0.03); color: #E2E8F0;
+	border: 1px solid var(--vscode-panel-border, rgba(255,255,255,0.09));
+	background: var(--vscode-editorWidget-background, rgba(255,255,255,0.03));
+	color: var(--vscode-foreground, #E2E8F0);
 	font-size: 12px; font-weight: 500; cursor: pointer; transition: all 140ms ease;
 }
-.nodal-pill:hover { border-color: rgba(34,197,94,0.5); background: rgba(255,255,255,0.06); }
+.nodal-pill:hover { border-color: rgba(34,197,94,0.5); background: var(--vscode-list-hoverBackground, rgba(255,255,255,0.06)); }
 
 .nodal-nav-btn {
 	display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 10px;
-	border-radius: 8px; border: 1px solid transparent; background: transparent; color: #CBD5E1;
+	border-radius: 8px; border: 1px solid transparent; background: transparent;
+	color: var(--vscode-sideBar-foreground, var(--vscode-foreground, #CBD5E1));
 	font-size: 12.5px; text-align: left; cursor: pointer; transition: background 140ms ease, color 140ms ease;
 }
-.nodal-nav-btn:hover { background: rgba(255,255,255,0.05); color: #FFFFFF; }
-.nodal-nav-btn.primary { background: rgba(255,255,255,0.05); border-color: rgba(255,255,255,0.08); color: #FFFFFF; }
+.nodal-nav-btn:hover { background: var(--vscode-list-hoverBackground, rgba(255,255,255,0.05)); color: var(--vscode-foreground, #FFFFFF); }
+.nodal-nav-btn.primary { background: var(--vscode-list-hoverBackground, rgba(255,255,255,0.05)); border-color: var(--vscode-panel-border, rgba(255,255,255,0.08)); color: var(--vscode-foreground, #FFFFFF); }
 
 .nodal-proj-row {
 	position: relative; display: flex; align-items: center; justify-content: space-between;
@@ -1247,21 +1273,27 @@ function ensureStyles(): void {
 /* Composer: 1 row default, auto-expands up to 4 rows (84px) */
 .nodal-composer {
 	position: relative;
-	width: 100%; max-width: 680px; border: 1px solid rgba(255,255,255,0.1); background: #0E141D;
+	width: 100%; max-width: 680px;
+	border: 1px solid var(--vscode-input-border, var(--vscode-panel-border, rgba(255,255,255,0.1)));
+	background: var(--vscode-input-background, var(--vscode-editorWidget-background, #0E141D));
 	border-radius: 14px; padding: 10px 14px; display: flex; flex-direction: column; gap: 8px;
-	box-shadow: 0 12px 32px rgba(0,0,0,0.35); transition: border-color 150ms ease;
+	box-shadow: 0 12px 32px rgba(0,0,0,0.28); transition: border-color 150ms ease;
 }
 .nodal-model-menu {
 	position: absolute; left: 8px; bottom: 44px; width: 248px; z-index: 90;
-	border-radius: 10px; border: 1px solid rgba(255,255,255,0.11); background: #0D1219;
-	box-shadow: 0 18px 48px rgba(0,0,0,0.75); padding: 5px; display: flex; flex-direction: column; gap: 2px;
+	border-radius: 10px; border: 1px solid var(--vscode-menu-border, var(--vscode-panel-border, rgba(255,255,255,0.11)));
+	background: var(--vscode-menu-background, var(--vscode-editorWidget-background, #0D1219));
+	color: var(--vscode-menu-foreground, var(--vscode-foreground, #E6EFE9));
+	box-shadow: 0 18px 48px rgba(0,0,0,0.55); padding: 5px; display: flex; flex-direction: column; gap: 2px;
 	animation: nodalModalIn 110ms ease;
 }
 .nodal-usage-side-flyout {
 	position: absolute; left: calc(100% + 6px); bottom: 0; width: 224px; z-index: 95;
 	padding: 10px 11px; border-radius: 10px;
-	border: 1px solid rgba(255,255,255,0.11); background: #0D1219;
-	box-shadow: 0 18px 48px rgba(0,0,0,0.75);
+	border: 1px solid var(--vscode-menu-border, var(--vscode-panel-border, rgba(255,255,255,0.11)));
+	background: var(--vscode-menu-background, var(--vscode-editorWidget-background, #0D1219));
+	color: var(--vscode-menu-foreground, var(--vscode-foreground, #E6EFE9));
+	box-shadow: 0 18px 48px rgba(0,0,0,0.55);
 	display: flex; flex-direction: column; gap: 8px; font-size: 11px;
 	animation: nodalFadeIn 110ms ease;
 }
@@ -1272,7 +1304,8 @@ function ensureStyles(): void {
 .nodal-upgrade-link:hover { text-decoration: underline; color: #86EFAC; }
 .nodal-composer:focus-within { border-color: rgba(34,197,94,0.5); }
 .nodal-composer textarea {
-	width: 100%; resize: none; border: none; background: transparent; color: #F1F5F9;
+	width: 100%; resize: none; border: none; background: transparent;
+	color: var(--vscode-input-foreground, var(--vscode-foreground, #F1F5F9));
 	font-family: inherit; font-size: 13.5px; line-height: 20px; min-height: 22px; max-height: 84px;
 	overflow-y: auto; outline: none; transition: height 110ms ease;
 }
@@ -5062,7 +5095,7 @@ function hideNodalTransitionLoader(): void {
 function switchToIdeWindow(): void {
 	ensureWindowSync();
 	if (isDedicatedAgentWindow && globalThis.location?.protocol === 'vscode-file:') {
-		showNodalTransitionLoader('Switching to Nodal IDE...', 900);
+		showNodalTransitionLoader('Switching to Nodal IDE...', 300);
 		if (hasOtherLiveWindow('ide')) {
 			windowSyncChannel?.postMessage({ type: 'focus-ide' });
 			return;
@@ -5096,16 +5129,18 @@ let pendingSpawnRole: { role: 'agent' | 'ide'; ts: number; proj?: { name: string
 
 function activateDedicatedAgentWindow(proj?: { name?: string; path?: string }): void {
 	isDedicatedAgentWindow = true;
-	showNodalTransitionLoader('Loading Nodal Agent...', 2400);
+	showNodalTransitionLoader('Loading Nodal Agent...', 380);
 	if (proj?.name && proj?.path) {
 		syncWorkspaceProject(proj.name, proj.path);
 	}
 	overlayVisible = true;
 	writeWindowHeartbeat();
 	renderOverlay();
-	void loadWorkspaceData().finally(() => {
-		globalThis.setTimeout(() => hideNodalTransitionLoader(), 220);
+	// Dismiss loader right after first paint; loadWorkspaceData runs non-blocking in the background
+	globalThis.requestAnimationFrame(() => {
+		globalThis.setTimeout(() => hideNodalTransitionLoader(), 180);
 	});
+	void loadWorkspaceData();
 }
 
 function ensureWindowSync(): void {
@@ -5198,11 +5233,12 @@ export function openNodalAgentModeOverlay(commandService: ICommandService): void
 
 	// If we are in an IDE window on Electron Desktop, either focus the open Agent window or spawn a new Agent window
 	if (!isDedicatedAgentWindow && globalThis.location?.protocol === 'vscode-file:') {
-		showNodalTransitionLoader('Opening Nodal Agent...', 900);
 		if (hasOtherLiveWindow('agent')) {
+			showNodalTransitionLoader('Opening Nodal Agent...', 260);
 			windowSyncChannel?.postMessage({ type: 'focus-agent', ...projPayload });
 			return;
 		}
+		showNodalTransitionLoader('Opening Nodal Agent...', 450);
 		try {
 			pendingSpawnRole = { role: 'agent', ts: Date.now(), proj: projPayload };
 			globalThis.localStorage?.setItem(
@@ -5217,13 +5253,14 @@ export function openNodalAgentModeOverlay(commandService: ICommandService): void
 		}
 	}
 
-	showNodalTransitionLoader('Loading Nodal Agent...', 1500);
+	showNodalTransitionLoader('Loading Nodal Agent...', 320);
 	overlayVisible = true;
 	savePersistedMode('agent');
 	renderOverlay();
-	void loadWorkspaceData().finally(() => {
-		globalThis.setTimeout(() => hideNodalTransitionLoader(), 200);
+	globalThis.requestAnimationFrame(() => {
+		globalThis.setTimeout(() => hideNodalTransitionLoader(), 160);
 	});
+	void loadWorkspaceData();
 }
 
 export function setNodalAuthOverlayState(state: NodalAuthOverlayState, commandService?: ICommandService): void {

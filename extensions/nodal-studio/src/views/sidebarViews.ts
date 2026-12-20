@@ -454,6 +454,7 @@ export class NodalStoreEditorPanel {
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: http: data:; style-src 'unsafe-inline'; script-src 'unsafe-inline';" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <style>
   * { box-sizing: border-box; }
@@ -463,30 +464,86 @@ export class NodalStoreEditorPanel {
     color: #E6EFE9;
     font-family: var(--vscode-font-family, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
     font-size: 13px;
-    padding: 22px 28px;
+    padding: 22px 26px;
   }
-  .wrap { max-width: 1120px; margin: 0 auto; display: flex; flex-direction: column; gap: 18px; }
+  .wrap { max-width: 1320px; margin: 0 auto; display: flex; flex-direction: column; gap: 18px; }
   .header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-  .title { font-size: 20px; font-weight: 700; color: #F8FAFC; }
+  .title { font-size: 20px; font-weight: 700; color: #F8FAFC; letter-spacing: -0.02em; }
   .sub { font-size: 12px; color: #8EA396; margin-top: 2px; }
   .badge { padding: 3px 9px; border-radius: 99px; background: rgba(34,197,94,0.14); color: #4ADE80; font-size: 11px; font-weight: 600; }
-  .search { width: 260px; background: #101714; border: 1px solid #223029; color: #F1F5F9; border-radius: 8px; padding: 7px 11px; font-size: 12px; outline: none; }
-  .btn { background: #141D18; color: #E6EFE9; border: 1px solid #24332B; border-radius: 7px; padding: 6px 12px; font-size: 12px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+  .search { width: 260px; background: #101714; border: 1px solid #223029; color: #F1F5F9; border-radius: 99px; padding: 7px 14px; font-size: 12px; outline: none; }
+  .search:focus { border-color: rgba(34,197,94,0.55); }
+  .btn { background: #141D18; color: #E6EFE9; border: 1px solid #24332B; border-radius: 8px; padding: 6px 12px; font-size: 12px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
   .btn:hover { border-color: #365042; }
   .btn.primary { background: #22C55E; color: #051109; border-color: #22C55E; font-weight: 600; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; }
-  .card { background: #101613; border: 1px solid #1E2B24; border-radius: 11px; overflow: hidden; cursor: pointer; transition: border-color 140ms ease, transform 140ms ease; display: flex; flex-direction: column; }
-  .card:hover { border-color: rgba(34,197,94,0.5); transform: translateY(-1px); }
-  .thumb { height: 158px; background: #0B100D; position: relative; overflow: hidden; }
-  .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
-  .cat-pill { position: absolute; top: 8px; left: 8px; padding: 2px 8px; border-radius: 99px; background: rgba(9,13,11,0.82); color: #E2E8F0; font-size: 10.5px; }
-  .meta { padding: 11px 12px; display: flex; flex-direction: column; gap: 7px; }
+
+  /* True Pinterest-style Masonry Layout: natural image heights, uniform 14px gap */
+  .masonry {
+    column-count: 4;
+    column-gap: 14px;
+  }
+  @media (max-width: 1180px) { .masonry { column-count: 3; } }
+  @media (max-width: 820px) { .masonry { column-count: 2; } }
+  @media (max-width: 520px) { .masonry { column-count: 1; } }
+
+  .pin {
+    break-inside: avoid;
+    margin-bottom: 14px;
+    background: #101613;
+    border: 1px solid #1E2B24;
+    border-radius: 14px;
+    overflow: hidden;
+    cursor: pointer;
+    transition: border-color 160ms ease, transform 160ms ease, box-shadow 160ms ease;
+    display: inline-block;
+    width: 100%;
+  }
+  .pin:hover {
+    border-color: rgba(34,197,94,0.5);
+    transform: translateY(-2px);
+    box-shadow: 0 10px 26px rgba(0,0,0,0.42);
+  }
+  .pin-media {
+    position: relative;
+    width: 100%;
+    background: #0C120F;
+    overflow: hidden;
+  }
+  .pin-media img {
+    width: 100%;
+    height: auto;
+    display: block;
+    transition: transform 260ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .pin:hover .pin-media img {
+    transform: scale(1.03);
+  }
+  .pin-overlay {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(to top, rgba(6,10,8,0.82) 0%, rgba(6,10,8,0.12) 45%, transparent 100%);
+    opacity: 0;
+    transition: opacity 180ms ease;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 10px;
+  }
+  .pin:hover .pin-overlay { opacity: 1; }
+  .pin-top-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .cat-pill { padding: 3px 8px; border-radius: 99px; background: rgba(9,13,11,0.82); color: #E2E8F0; font-size: 10px; backdrop-filter: blur(6px); }
+  .use-mini { border: none; background: #22C55E; color: #051109; border-radius: 99px; padding: 4px 10px; font-size: 11px; font-weight: 600; cursor: pointer; }
+  .pin-meta { padding: 10px 12px; display: flex; flex-direction: column; gap: 5px; }
   .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .dots { display: flex; gap: 4px; }
-  .dot { width: 12px; height: 12px; border-radius: 50%; border: 1px solid rgba(255,255,255,0.22); }
-  .detail-hero { border-radius: 12px; overflow: hidden; border: 1px solid #1E2B24; background: #0B100D; max-height: 420px; }
-  .detail-hero img { width: 100%; max-height: 420px; object-fit: cover; display: block; }
-  .info-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; padding: 16px; border-radius: 11px; background: #101613; border: 1px solid #1E2B24; }
+  .dot { width: 11px; height: 11px; border-radius: 50%; border: 1px solid rgba(255,255,255,0.22); }
+  .fallback-box {
+    min-height: 180px; display: flex; align-items: center; justify-content: center;
+    padding: 16px; text-align: center; font-weight: 600; font-size: 13px; color: #E2E8F0;
+  }
+  .detail-hero { border-radius: 14px; overflow: hidden; border: 1px solid #1E2B24; background: #0B100D; display: flex; justify-content: center; }
+  .detail-hero img { width: 100%; max-height: 540px; object-fit: contain; display: block; }
+  .info-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; padding: 16px; border-radius: 12px; background: #101613; border: 1px solid #1E2B24; }
   .label { font-size: 11px; color: #7C9486; text-transform: uppercase; letter-spacing: 0.05em; }
   .val { font-size: 13px; color: #F8FAFC; font-weight: 600; margin-top: 4px; }
 </style>
@@ -503,6 +560,17 @@ export class NodalStoreEditorPanel {
     return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
   }
 
+  function onImgErr(img, name, c1, c2) {
+    const parent = img.parentElement;
+    if (!parent) return;
+    img.remove();
+    const div = document.createElement('div');
+    div.className = 'fallback-box';
+    div.style.background = 'linear-gradient(135deg,' + c1 + ',' + c2 + ')';
+    div.textContent = name;
+    parent.prepend(div);
+  }
+
   function render() {
     const app = document.getElementById('app');
     if (state.mode === 'detail') {
@@ -511,6 +579,8 @@ export class NodalStoreEditorPanel {
         app.innerHTML = '<div>Template not found.</div>';
         return;
       }
+      const c1 = (t.palette && t.palette[0]) || '#0B101B';
+      const c2 = (t.palette && t.palette[1]) || '#14241B';
       app.innerHTML =
         '<div class="header">' +
           '<div style="display:flex;align-items:center;gap:10px;">' +
@@ -521,11 +591,11 @@ export class NodalStoreEditorPanel {
         '</div>' +
         '<div>' +
           '<div class="title">' + esc(t.name) + '</div>' +
-          '<div class="sub">Category: ' + esc(t.category) + ' · Owner: ' + esc(t.owner) + ' · Licence: ' + esc(t.licence) + '</div>' +
+          '<div class="sub">' + esc(t.category) + ' · ' + esc(t.owner) + ' · ' + esc(t.licence) + '</div>' +
         '</div>' +
-        '<div class="detail-hero"><img src="' + esc(t.imageUrl) + '" alt="' + esc(t.name) + '" /></div>' +
+        '<div class="detail-hero"><img src="' + esc(t.imageUrl) + '" alt="' + esc(t.name) + '" onerror="onImgErr(this, \\'' + esc(t.name).replace(/'/g,"\\\\'") + '\\', \\'' + esc(c1) + '\\', \\'' + esc(c2) + '\\')" /></div>' +
         '<div class="info-grid">' +
-          '<div><div class="label">System Type</div><div class="val">' + esc(t.category) + '</div></div>' +
+          '<div><div class="label">Software Type</div><div class="val">' + esc(t.category) + '</div></div>' +
           '<div><div class="label">Typography</div><div class="val">' + esc(t.fonts) + '</div></div>' +
           '<div><div class="label">Attribution</div><div class="val">' + esc(t.owner) + ' (' + esc(t.licence) + ')</div></div>' +
           '<div><div class="label">Colour Palette</div><div class="dots" style="margin-top:6px;">' +
@@ -548,27 +618,38 @@ export class NodalStoreEditorPanel {
         '<div>' +
           '<div style="display:flex;align-items:center;gap:10px;">' +
             '<span class="title">' + (activeCat ? esc(activeCat) : 'All Templates') + '</span>' +
-            '<span class="badge">' + filtered.length + ' templates</span>' +
+            '<span class="badge">' + filtered.length + '</span>' +
           '</div>' +
-          '<div class="sub">Select a system category in the Nodal Store sidebar or click any template to inspect details.</div>' +
+          '<div class="sub">Click any software type in the sidebar to filter, or click a shot to inspect and customize.</div>' +
         '</div>' +
         '<div style="display:flex;align-items:center;gap:8px;">' +
-          (activeCat ? '<button class="btn" onclick="showAll()">Show All</button>' : '') +
-          '<input class="search" placeholder="Filter templates..." value="' + esc(query) + '" oninput="setQuery(this.value)" />' +
+          (activeCat ? '<button class="btn" onclick="showAll()">All Templates</button>' : '') +
+          '<input class="search" placeholder="Search templates..." value="' + esc(query) + '" oninput="setQuery(this.value)" />' +
         '</div>' +
       '</div>' +
-      '<div class="grid">' +
-        filtered.map(t =>
-          '<div class="card" onclick="showDetail(\\'' + esc(t.id) + '\\')">' +
-            '<div class="thumb"><img src="' + esc(t.imageUrl) + '" alt="' + esc(t.name) + '" loading="lazy" /><span class="cat-pill">' + esc(t.category) + '</span></div>' +
-            '<div class="meta">' +
-              '<div class="row"><strong style="color:#F8FAFC;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(t.name) + '</strong></div>' +
+      '<div class="masonry">' +
+        filtered.map(t => {
+          const c1 = (t.palette && t.palette[0]) || '#0B101B';
+          const c2 = (t.palette && t.palette[1]) || '#14241B';
+          const safeName = esc(t.name).replace(/'/g, "\\\\'");
+          return '<div class="pin" onclick="showDetail(\\'' + esc(t.id) + '\\')">' +
+            '<div class="pin-media" style="background:linear-gradient(135deg,' + esc(c1) + ',' + esc(c2) + ');">' +
+              '<img src="' + esc(t.imageUrl) + '" alt="' + esc(t.name) + '" loading="lazy" onerror="onImgErr(this, \\'' + safeName + '\\', \\'' + esc(c1) + '\\', \\'' + esc(c2) + '\\')" />' +
+              '<div class="pin-overlay">' +
+                '<div class="pin-top-row">' +
+                  '<span class="cat-pill">' + esc(t.category) + '</span>' +
+                  '<button class="use-mini" onclick="event.stopPropagation();useTpl(\\'' + esc(t.id) + '\\')">Use</button>' +
+                '</div>' +
+              '</div>' +
+            '</div>' +
+            '<div class="pin-meta">' +
+              '<div class="row"><strong style="color:#F8FAFC;font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(t.name) + '</strong></div>' +
               '<div class="row" style="font-size:11px;color:#7C9486;"><span>' + esc(t.owner) + ' · ' + esc(t.licence) + '</span><span class="dots">' +
                 (t.palette || []).slice(0,4).map(c => '<span class="dot" style="background:' + esc(c) + '"></span>').join('') +
               '</span></div>' +
             '</div>' +
-          '</div>'
-        ).join('') +
+          '</div>';
+        }).join('') +
       '</div>';
   }
 
@@ -585,9 +666,9 @@ export class NodalStoreEditorPanel {
 }
 
 /**
- * Explorer-style Nodal Store sidebar view.
- * Lists "All Templates" and expandable system categories; clicking any category or template
- * opens/refreshes the single reusable "Nodal Store" tab in the main editor area.
+ * Clean, names-only Nodal Store sidebar view.
+ * Lists "All Templates" and collapsible software-type names (no file/folder icons),
+ * with a search filter and Collapse All control for large 50+ template categories.
  */
 export class NodalTemplateStoreViewProvider implements vscode.WebviewViewProvider {
 	public static readonly viewId = 'nodal.templateStoreView';
@@ -599,82 +680,97 @@ export class NodalTemplateStoreViewProvider implements vscode.WebviewViewProvide
 <html lang="en">
 <head><meta charset="UTF-8"><style>
 * { box-sizing: border-box; }
-body { font-family: var(--vscode-font-family); color: #CBD5E1; background: transparent; padding: 6px 4px; margin: 0; font-size: 12px; user-select: none; }
-.section-hdr { padding: 4px 10px 6px; font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.06em; color: #7C9486; display: flex; align-items: center; justify-content: space-between; }
-.row { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 5px 10px; border-radius: 5px; cursor: pointer; }
+body { font-family: var(--vscode-font-family); color: #CBD5E1; background: transparent; padding: 8px 6px; margin: 0; font-size: 12px; user-select: none; }
+.top-bar { display: flex; align-items: center; justify-content: space-between; padding: 2px 6px 8px; gap: 6px; }
+.top-title { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.06em; color: #7C9486; font-weight: 600; }
+.collapse-btn { background: transparent; border: none; color: #7C9486; font-size: 10.5px; cursor: pointer; padding: 2px 6px; border-radius: 4px; }
+.collapse-btn:hover { color: #F8FAFC; background: rgba(255,255,255,0.06); }
+.filter-box { width: 100%; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08); color: #F1F5F9; border-radius: 6px; padding: 5px 8px; font-size: 11.5px; outline: none; margin-bottom: 8px; }
+.filter-box:focus { border-color: rgba(34,197,94,0.45); }
+.row { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 6px 8px; border-radius: 6px; cursor: pointer; transition: background 120ms ease, color 120ms ease; }
 .row:hover { background: rgba(255,255,255,0.05); color: #F8FAFC; }
 .row.active { background: rgba(34,197,94,0.14); color: #4ADE80; font-weight: 600; }
-.row-left { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.row-left { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
 .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .count { font-size: 10px; padding: 1px 6px; border-radius: 99px; background: rgba(255,255,255,0.06); color: #94A3B8; flex-shrink: 0; }
-.children { margin-left: 16px; padding-left: 8px; border-left: 1px solid rgba(255,255,255,0.08); display: flex; flex-direction: column; gap: 1px; margin-top: 2px; margin-bottom: 4px; }
-.tpl-row { padding: 4px 8px; border-radius: 4px; cursor: pointer; font-size: 11.5px; color: #94A3B8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tpl-row:hover { background: rgba(255,255,255,0.05); color: #F8FAFC; }
-.tpl-row.active { background: rgba(34,197,94,0.14); color: #4ADE80; }
-.chev { display: inline-flex; transition: transform 140ms ease; color: #64748B; }
+.chev-btn { background: transparent; border: none; padding: 2px; margin: 0; color: #64748B; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; border-radius: 4px; flex-shrink: 0; }
+.chev-btn:hover { color: #F8FAFC; background: rgba(255,255,255,0.08); }
+.chev { display: inline-flex; transition: transform 140ms ease; }
 .chev.open { transform: rotate(90deg); }
+.children { margin-left: 14px; padding-left: 8px; border-left: 1px solid rgba(255,255,255,0.08); display: flex; flex-direction: column; gap: 1px; margin-top: 2px; margin-bottom: 6px; max-height: 240px; overflow-y: auto; }
+.tpl-row { padding: 4px 8px; border-radius: 5px; cursor: pointer; font-size: 11.5px; color: #94A3B8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tpl-row:hover { background: rgba(255,255,255,0.05); color: #F8FAFC; }
+.tpl-row.active { background: rgba(34,197,94,0.14); color: #4ADE80; font-weight: 500; }
 </style></head>
 <body>
-	<div class="section-hdr">
-		<span>Systems &amp; Templates</span>
-		<span style="color:#4ADE80;font-weight:600;">FREE</span>
+	<div class="top-bar">
+		<span class="top-title">Software Types</span>
+		<button class="collapse-btn" onclick="collapseAll()" title="Collapse all expanded categories">Collapse All</button>
 	</div>
-	<div id="tree"></div>
+	<input id="filterInput" class="filter-box" placeholder="Filter software types or templates..." oninput="setFilter(this.value)" />
+	<div id="list"></div>
 	<script>
 		const vscode = acquireVsCodeApi();
 		const templates = ${cardsJson};
 		const categories = Array.from(new Set(templates.map(t => t.category)));
 		const expanded = new Set();
 		let selectedKey = 'all';
+		let filterText = '';
 
 		const chevSvg = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="9 18 15 12 9 6"/></svg>';
-		const gridSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>';
-		const folderSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>';
-
 		function esc(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
 
 		function render() {
+			const q = filterText.trim().toLowerCase();
 			let html =
 				'<div class="row ' + (selectedKey === 'all' ? 'active' : '') + '" onclick="openAll()">' +
-					'<span class="row-left">' + gridSvg + '<span class="label">All Templates</span></span>' +
+					'<span class="row-left"><span class="label">All Templates</span></span>' +
 					'<span class="count">' + templates.length + '</span>' +
 				'</div>';
 
 			for (const cat of categories) {
-				const items = templates.filter(t => t.category === cat);
-				const isOpen = expanded.has(cat);
+				const allItems = templates.filter(t => t.category === cat);
+				const matchingItems = q
+					? allItems.filter(t => t.name.toLowerCase().includes(q) || cat.toLowerCase().includes(q))
+					: allItems;
+				if (q && matchingItems.length === 0) continue;
+
+				const isOpen = q ? true : expanded.has(cat);
 				const safeCat = cat.replace(/'/g, "\\\\'");
 				html +=
 					'<div class="row ' + (selectedKey === 'cat:' + cat ? 'active' : '') + '" onclick="openCat(\\'' + safeCat + '\\')">' +
 						'<span class="row-left">' +
-							'<span class="chev ' + (isOpen ? 'open' : '') + '">' + chevSvg + '</span>' +
-							folderSvg +
+							'<button class="chev-btn" title="' + (isOpen ? 'Collapse' : 'Expand') + '" onclick="event.stopPropagation();toggleExpand(\\'' + safeCat + '\\')">' +
+								'<span class="chev ' + (isOpen ? 'open' : '') + '">' + chevSvg + '</span>' +
+							'</button>' +
 							'<span class="label">' + esc(cat) + '</span>' +
 						'</span>' +
-						'<span class="count">' + items.length + '</span>' +
+						'<span class="count">' + matchingItems.length + '</span>' +
 					'</div>';
 				if (isOpen) {
 					html += '<div class="children">' +
-						items.map(t =>
+						matchingItems.map(t =>
 							'<div class="tpl-row ' + (selectedKey === 'tpl:' + t.id ? 'active' : '') + '" title="' + esc(t.name) + '" onclick="openTpl(\\'' + esc(t.id) + '\\')">' + esc(t.name) + '</div>'
 						).join('') +
 					'</div>';
 				}
 			}
-			document.getElementById('tree').innerHTML = html;
+			document.getElementById('list').innerHTML = html;
 		}
 
+		function setFilter(v) { filterText = v; render(); }
+		function collapseAll() { expanded.clear(); render(); }
+		function toggleExpand(cat) {
+			if (expanded.has(cat)) expanded.delete(cat);
+			else expanded.add(cat);
+			render();
+		}
 		function openAll() {
 			selectedKey = 'all';
 			render();
 			vscode.postMessage({ mode: 'all' });
 		}
 		function openCat(cat) {
-			if (expanded.has(cat) && selectedKey === 'cat:' + cat) {
-				expanded.delete(cat);
-			} else {
-				expanded.add(cat);
-			}
 			selectedKey = 'cat:' + cat;
 			render();
 			vscode.postMessage({ mode: 'category', category: cat });
