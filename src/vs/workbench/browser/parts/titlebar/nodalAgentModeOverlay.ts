@@ -433,7 +433,7 @@ function syncWorkspaceProject(name: string, folderPath: string): ProjectItem {
 }
 
 const SMALL_VIEWPORT_BREAKPOINT = 1000;
-const MIN_CENTER_SAFE_WIDTH = 360;
+const MIN_CENTER_SAFE_WIDTH = 420;
 
 function isSmallViewport(): boolean {
 	return (globalThis.innerWidth || 1280) <= SMALL_VIEWPORT_BREAKPOINT;
@@ -1118,7 +1118,7 @@ function ensureStyles(): void {
 	width: 0 !important; opacity: 0; transform: translateX(24px); border-left-color: transparent; pointer-events: none;
 }
 .nodal-am-center {
-	flex: 1; min-width: 340px; display: flex; flex-direction: column; background: #090D12; position: relative; overflow: hidden;
+	flex: 1; min-width: 380px; display: flex; flex-direction: column; background: #090D12; position: relative; overflow: hidden;
 }
 .nodal-launcher-item {
 	display: flex; align-items: center; gap: 12px; width: 100%;
@@ -2758,22 +2758,22 @@ function renderOverlay(): void {
 							</div>
 						` : ''}
 						<textarea id="nodalAmInput" rows="1" placeholder="Ask anything, @ to mention, / for actions"></textarea>
-						<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-							<div style="display:flex;align-items:center;gap:6px;">
-								<button class="nodal-icon-btn ${attachMenuOpen ? 'active' : ''}" title="Attach project file context" data-action="toggleAttachMenu">${ICONS.plus}</button>
-								<button class="nodal-pill" style="padding:4px 9px;font-size:11.5px;gap:6px;" data-action="toggleModelMenu">
-									<span style="display:inline-flex;">${getModelLogo(MODELS.find(m => m.id === activeModel)?.provider || 'claude')}</span>
-									<span>${escapeHtml(MODELS.find(m => m.id === activeModel)?.label || 'Claude Sonnet 4.6')}</span>
-									<span style="display:inline-flex;transform:rotate(90deg);opacity:0.65;">${ICONS.chevron}</span>
+						<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0;width:100%;">
+							<div style="display:flex;align-items:center;gap:5px;min-width:0;flex:1;">
+								<button class="nodal-icon-btn ${attachMenuOpen ? 'active' : ''}" style="flex-shrink:0;" title="Attach project file context" data-action="toggleAttachMenu">${ICONS.plus}</button>
+								<button class="nodal-pill" style="padding:4px 9px;font-size:11.5px;gap:6px;min-width:0;max-width:100%;white-space:nowrap;" data-action="toggleModelMenu">
+									<span style="display:inline-flex;flex-shrink:0;">${getModelLogo(MODELS.find(m => m.id === activeModel)?.provider || 'claude')}</span>
+									<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(MODELS.find(m => m.id === activeModel)?.label || 'Claude Sonnet 4.6')}</span>
+									<span style="display:inline-flex;flex-shrink:0;transform:rotate(90deg);opacity:0.65;">${ICONS.chevron}</span>
 								</button>
 							</div>
-							<div style="display:flex;align-items:center;gap:6px;">
-								<button class="nodal-icon-btn" style="width:34px;height:34px;" title="Execution Permissions" data-action="openSettings">${ICONS.shield}</button>
-								<button class="nodal-icon-btn ${voiceMode === 'dictate' ? 'active' : ''}" style="width:34px;height:34px;" title="${voiceMode === 'dictate' ? 'Stop Voice Dictation' : 'Voice Record to Text'}" data-action="voiceDictate">${ICONS.mic}</button>
-								<button class="nodal-icon-btn ${voiceMode === 'live' ? 'active' : ''}" style="width:34px;height:34px;" title="${voiceMode === 'live' ? 'Turn Off Live Voice' : 'Live Voice Chat'}" data-action="liveVoice">${ICONS.live}</button>
+							<div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
+								<button class="nodal-icon-btn" style="width:32px;height:32px;flex-shrink:0;" title="Execution Permissions" data-action="openSettings">${ICONS.shield}</button>
+								<button class="nodal-icon-btn ${voiceMode === 'dictate' ? 'active' : ''}" style="width:32px;height:32px;flex-shrink:0;" title="${voiceMode === 'dictate' ? 'Stop Voice Dictation' : 'Voice Record to Text'}" data-action="voiceDictate">${ICONS.mic}</button>
+								<button class="nodal-icon-btn ${voiceMode === 'live' ? 'active' : ''}" style="width:32px;height:32px;flex-shrink:0;" title="${voiceMode === 'live' ? 'Turn Off Live Voice' : 'Live Voice Chat'}" data-action="liveVoice">${ICONS.live}</button>
 								${isChatRunning(activeChat?.id)
-									? `<button class="nodal-send-circle" style="width:36px;height:36px;background:#EF4444;color:#fff;" title="Stop Agent Run" data-action="cancelTurn"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2"/></svg></button>`
-									: `<button class="nodal-send-circle" style="width:36px;height:36px;" title="Send" data-action="sendPrompt">${ICONS.send}</button>`
+									? `<button class="nodal-send-circle" style="width:34px;height:34px;flex-shrink:0;background:#EF4444;color:#fff;" title="Stop Agent Run" data-action="cancelTurn"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2"/></svg></button>`
+									: `<button class="nodal-send-circle" style="width:34px;height:34px;flex-shrink:0;" title="Send" data-action="sendPrompt">${ICONS.send}</button>`
 								}
 							</div>
 						</div>
