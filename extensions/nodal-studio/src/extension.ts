@@ -766,7 +766,7 @@ export function activate(context: vscode.ExtensionContext): void {
 			const workspaceName = workspaceRoot ? path.basename(workspaceRoot) : 'Nodal Workspace';
 			const session = authService.getSession();
 			const endpoints = getDacdraftCloudEndpoints();
-			const model = payload.model || 'claude-sonnet-4-6';
+			const model = payload.model || 'nodal';
 
 			const emit = (ev: Record<string, unknown>) => {
 				void vscode.commands.executeCommand('nodal.workbench.agentEvent', {
@@ -783,7 +783,7 @@ export function activate(context: vscode.ExtensionContext): void {
 				return;
 			}
 
-			emit({ type: 'status', status: 'thinking', text: `Connecting to ${model}...` });
+			emit({ type: 'status', status: 'thinking', text: model === 'nodal' ? 'Connecting to Nodal...' : `Connecting to ${model}...` });
 
 			const overlayStream = {
 				markdown(value: string | vscode.MarkdownString) {

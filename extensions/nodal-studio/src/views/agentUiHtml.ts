@@ -1047,9 +1047,10 @@ function render() {
 						<textarea id="promptInput" class="composer-input" rows="2" placeholder="Ask anything, @ to mention, / for actions" onkeydown="handleComposerKey(event)"></textarea>
 						<div class="composer-toolbar">
 							<div class="composer-left">
-								<select class="model-select" onchange="post({type:'setModel',model:this.value})">
-									\${state.models.map(m => \`<option value="\${esc(m.id)}" \${state.model===m.id?'selected':''}>\${esc(m.label)}</option>\`).join('')}
-								</select>
+								<span class="model-select" style="display:inline-flex;align-items:center;gap:6px;font-weight:600;cursor:default;" title="Nodal automatically routes and switches across available providers (Gemini, Groq, Mistral, OpenRouter)">
+									<span style="width:7px;height:7px;border-radius:50%;background:#22C55E;display:inline-block;"></span>
+									Nodal
+								</span>
 							</div>
 							<div class="composer-right">
 								<button class="icon-btn" title="Voice Record to Text" onclick="post({type:'voiceDictate'})">

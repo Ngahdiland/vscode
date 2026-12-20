@@ -201,6 +201,7 @@
 					"nodal.agent.model": {
 						"type": "string",
 						"enum": [
+							"nodal",
 							"gemini-2.5-flash",
 							"gemini-2.5-pro",
 							"mistral-large-latest",
@@ -215,6 +216,7 @@
 							"gemini-2.5-flash-live"
 						],
 						"enumDescriptions": [
+							"Nodal — Automatic routing & failover across available providers (Gemini, Groq, Mistral, OpenRouter).",
 							"Gemini 2.5 Flash — Fast multimodal edits and daily coding via Google Gemini API.",
 							"Gemini 2.5 Pro — Long-context codebases and planning via Google Gemini API.",
 							"Mistral Large — Strong reasoning and tool calling via Mistral API.",
@@ -228,8 +230,8 @@
 							"Claude Opus 4.6 — Deep reasoning and Large Mode planning via DACdraft Gateway.",
 							"Gemini 2.5 Flash Live — Low-latency native audio for Live Voice Chat."
 						],
-						"default": "gemini-2.5-flash",
-						"description": "Default AI model for Nodal Agent and Subagents (direct provider API keys or DACdraft Gateway)."
+						"default": "nodal",
+						"description": "Default AI agent routing mode (Nodal auto-switches across all available providers)."
 					},
 					"nodal.canvas.defaultViewMode": {
 						"type": "string",

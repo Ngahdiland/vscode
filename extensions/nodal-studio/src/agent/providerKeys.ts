@@ -9,6 +9,31 @@ import * as vscode from 'vscode';
 
 export type DirectProviderId = 'gemini' | 'mistral' | 'groq' | 'openrouter';
 
+export const NODAL_AUTO_MODEL_ID = 'nodal';
+
+export interface AutoRouteCandidate {
+	readonly provider: DirectProviderId;
+	readonly apiModelId: string;
+	readonly label: string;
+}
+
+/**
+ * Default provider failover order when model is "nodal" (auto-switching).
+ * Nodal tries healthy configured providers in order and automatically fails over
+ * if a provider is rate-limited, offline, or unavailable.
+ */
+export const NODAL_AUTO_CANDIDATES: readonly AutoRouteCandidate[] = [
+	{ provider: 'gemini', apiModelId: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash' },
+	{ provider: 'groq', apiModelId: 'llama-3.3-70b-versatile', label: 'Groq Llama 3.3 70B' },
+	{ provider: 'mistral', apiModelId: 'mistral-large-latest', label: 'Mistral Large' },
+	{ provider: 'openrouter', apiModelId: 'openrouter/auto', label: 'OpenRouter Auto' }
+] as const;
+
+export function isNodalAutoModel(modelId: string | undefined): boolean {
+	const m = (modelId || '').trim().toLowerCase();
+	return !m || m === 'nodal' || m === 'auto' || m === 'nodal-auto';
+}
+
 export interface DirectProviderInfo {
 	readonly id: DirectProviderId;
 	readonly label: string;
@@ -132,6 +157,7 @@ export function parseDotEnv(content: string): Record<string, string> {
 
 export class NodalProviderKeyManager implements vscode.Disposable {
 	private readonly cachedSecretValues = new Map<DirectProviderId, string>();
+	private readonly providerCooldownUntil = new Map<DirectProviderId, number>();
 	private readonly _onDidChange = new vscode.EventEmitter<void>();
 	public readonly onDidChange = this._onDidChange.event;
 	private readonly secretChangeSub?: vscode.Disposable;
@@ -268,7 +294,46 @@ export class NodalProviderKeyManager implements vscode.Disposable {
 		return null;
 	}
 
+	public markProviderFailed(provider: DirectProviderId, cooldownMs = 60_000): void {
+		this.providerCooldownUntil.set(provider, Date.now() + cooldownMs);
+	}
+
+	public markProviderHealthy(provider: DirectProviderId): void {
+		this.providerCooldownUntil.delete(provider);
+	}
+
+	/**
+	 * Returns all configured direct providers ordered with healthy providers first
+	 * and recently failed/rate-limited providers last as a fallback.
+	 */
+	public async getAvailableAutoRoutes(): Promise<Array<AutoRouteCandidate & { readonly apiKey: string }>> {
+		const now = Date.now();
+		const healthy: Array<AutoRouteCandidate & { readonly apiKey: string }> = [];
+		const coolingDown: Array<{ item: AutoRouteCandidate & { readonly apiKey: string }; until: number }> = [];
+
+		for (const candidate of NODAL_AUTO_CANDIDATES) {
+			const resolved = await this.resolveKey(candidate.provider);
+			if (!resolved?.key) {
+				continue;
+			}
+			const item = { ...candidate, apiKey: resolved.key };
+			const until = this.providerCooldownUntil.get(candidate.provider) ?? 0;
+			if (until > now) {
+				coolingDown.push({ item, until });
+			} else {
+				healthy.push(item);
+			}
+		}
+
+		coolingDown.sort((a, b) => a.until - b.until);
+		return [...healthy, ...coolingDown.map(c => c.item)];
+	}
+
 	public async hasKeyForModel(modelId: string): Promise<boolean> {
+		if (isNodalAutoModel(modelId)) {
+			const routes = await this.getAvailableAutoRoutes();
+			return routes.length > 0;
+		}
 		const route = resolveDirectModelRoute(modelId);
 		if (!route) {
 			return false;

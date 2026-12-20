@@ -204,7 +204,7 @@ let newProjectGithubUrl = '';
 let newProjectCloning = false;
 let newProjectError = '';
 let settingsTab: SettingsTabId = 'themes';
-let activeModel = 'gemini-2.5-flash';
+let activeModel = 'nodal';
 let modelMenuOpen = false;
 let ideModelMenuOpen = false;
 let ideShowUsagePreview = false;
@@ -696,6 +696,7 @@ function saveNumber(key: string, val: number): void {
 	}
 }
 
+const NODAL_LOGO_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="4" fill="#22C55E"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4M4.9 4.9l2.8 2.8M16.3 16.3l2.8 2.8M19.1 4.9l-2.8 2.8M7.7 16.3l-2.8 2.8" stroke="#4ADE80" stroke-width="2.1" stroke-linecap="round"/></svg>';
 const CLAUDE_LOGO_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none"><path d="M12 2v20M2 12h20M4.9 4.9l14.2 14.2M19.1 4.9L4.9 19.1" stroke="#D97757" stroke-width="2.4" stroke-linecap="round"/></svg>';
 const GEMINI_LOGO_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none"><path d="M12 2C12 7.5 16.5 12 22 12C16.5 12 12 16.5 12 22C12 16.5 7.5 12 2 12C7.5 12 12 7.5 12 2Z" fill="#60A5FA"/></svg>';
 const MISTRAL_LOGO_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none"><rect x="3" y="4" width="4" height="4" fill="#F97316"/><rect x="17" y="4" width="4" height="4" fill="#F97316"/><rect x="3" y="10" width="8" height="4" fill="#FB923C"/><rect x="13" y="10" width="8" height="4" fill="#FB923C"/><rect x="3" y="16" width="4" height="4" fill="#FDBA74"/><rect x="10" y="16" width="4" height="4" fill="#FDBA74"/><rect x="17" y="16" width="4" height="4" fill="#FDBA74"/></svg>';
@@ -703,22 +704,12 @@ const GROQ_LOGO_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="non
 const OPENROUTER_LOGO_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none"><path d="M4 12h16M14 6l6 6-6 6" stroke="#A78BFA" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
 const MODELS = [
-	{ id: 'gemini-2.5-flash', provider: 'gemini', label: 'Gemini 2.5 Flash', tier: 'Fast', desc: 'Fast multimodal edits, image inspection, and daily coding via Gemini API.' },
-	{ id: 'gemini-2.5-pro', provider: 'gemini', label: 'Gemini 2.5 Pro', tier: 'High', desc: 'Long-context codebases, visual screenshot comparison, and planning.' },
-	{ id: 'mistral-large-latest', provider: 'mistral', label: 'Mistral Large', tier: 'High', desc: 'Strong reasoning, function calling, and full-stack coding via Mistral API.' },
-	{ id: 'codestral-latest', provider: 'mistral', label: 'Codestral', tier: 'Fast', desc: 'Fast code generation, refactors, and targeted edits via Mistral API.' },
-	{ id: 'groq/llama-3.3-70b-versatile', provider: 'groq', label: 'Llama 3.3 70B (Groq)', tier: 'Fast', desc: 'Ultra-low-latency streaming and rapid tool calling via Groq.' },
-	{ id: 'groq/qwen/qwen3-32b', provider: 'groq', label: 'Qwen3 32B (Groq)', tier: 'Fast', desc: 'Fast reasoning and structured code edits via Groq.' },
-	{ id: 'openrouter/anthropic/claude-sonnet-4', provider: 'openrouter', label: 'Claude Sonnet 4 (OR)', tier: 'Medium', desc: 'Daily full-stack coding routed through OpenRouter.' },
-	{ id: 'openrouter/google/gemini-2.5-flash', provider: 'openrouter', label: 'Gemini 2.5 Flash (OR)', tier: 'Fast', desc: 'Fast coding and multimodal tasks routed through OpenRouter.' },
-	{ id: 'openrouter/auto', provider: 'openrouter', label: 'OpenRouter Auto', tier: 'Auto', desc: 'Automatic model routing via OpenRouter.' },
-	{ id: 'claude-sonnet-4-6', provider: 'claude', label: 'Claude Sonnet 4.6', tier: 'Medium', desc: 'Daily full-stack coding via DACdraft Gateway.' },
-	{ id: 'claude-opus-4-6', provider: 'claude', label: 'Claude Opus 4.6', tier: 'High', desc: 'Deep reasoning and Large Mode planning via DACdraft Gateway.' },
-	{ id: 'gemini-2.5-flash-live', provider: 'gemini', label: 'Gemini 2.5 Flash Live', tier: 'Live', desc: 'Low-latency native audio for Live Voice Chat.' }
+	{ id: 'nodal', provider: 'nodal', label: 'Nodal', tier: 'Auto', desc: 'Automatically routes and switches across available providers (Gemini, Groq, Mistral, OpenRouter) on every prompt.' }
 ];
 
 function getModelLogo(provider: string): string {
 	switch (provider) {
+		case 'nodal': return NODAL_LOGO_SVG;
 		case 'claude': return CLAUDE_LOGO_SVG;
 		case 'mistral': return MISTRAL_LOGO_SVG;
 		case 'groq': return GROQ_LOGO_SVG;
@@ -2751,17 +2742,16 @@ function renderOverlay(): void {
 							const geminiPct = Math.max(0, Math.min(100, Math.round(100 - geminiUsed)));
 							return `
 							<div class="nodal-model-menu">
-								<div style="font-size:10px;color:#64748B;padding:3px 7px 2px;">Model</div>
-								${MODELS.map(m => `
-									<button class="nodal-nav-btn" style="padding:5px 7px;font-size:11.5px;justify-content:space-between;background:${activeModel === m.id ? 'rgba(255,255,255,0.06)' : 'transparent'};" data-pickmodel="${m.id}">
-										<span style="display:inline-flex;align-items:center;gap:7px;min-width:0;">
-											<span style="display:inline-flex;flex-shrink:0;">${getModelLogo(m.provider)}</span>
-											<span style="color:${activeModel === m.id ? '#F8FAFC' : '#CBD5E1'};font-weight:${activeModel === m.id ? '600' : '400'};white-space:nowrap;">${escapeHtml(m.label)}</span>
-											<span style="font-size:10px;color:#64748B;">${escapeHtml(m.tier)}</span>
-										</span>
-										<span style="font-size:11px;color:#4ADE80;">${activeModel === m.id ? '✓' : ''}</span>
-									</button>
-								`).join('')}
+								<div style="font-size:10px;color:#64748B;padding:3px 7px 2px;">Agent</div>
+								<button class="nodal-nav-btn" style="padding:5px 7px;font-size:11.5px;justify-content:space-between;background:rgba(255,255,255,0.06);" data-pickmodel="nodal">
+									<span style="display:inline-flex;align-items:center;gap:7px;min-width:0;">
+										<span style="display:inline-flex;flex-shrink:0;">${NODAL_LOGO_SVG}</span>
+										<span style="color:#F8FAFC;font-weight:600;white-space:nowrap;">Nodal</span>
+										<span style="font-size:10px;color:#4ADE80;">Auto</span>
+									</span>
+									<span style="font-size:11px;color:#4ADE80;">✓</span>
+								</button>
+								<div style="font-size:10px;color:#64748B;padding:2px 7px 4px;line-height:1.35;">Automatically switches across available providers (Gemini, Groq, Mistral, OpenRouter).</div>
 								<div style="border-top:1px solid rgba(255,255,255,0.07);margin:3px 0;"></div>
 								<button id="nodalViewUsageBtn" class="nodal-nav-btn" style="padding:5px 7px;font-size:11.5px;justify-content:space-between;color:#CBD5E1;background:${showUsagePreview ? 'rgba(255,255,255,0.06)' : 'transparent'};" data-action="toggleUsagePreview">
 									<span style="display:inline-flex;align-items:center;gap:7px;">
@@ -2849,8 +2839,8 @@ function renderOverlay(): void {
 							<div style="display:flex;align-items:center;gap:5px;min-width:0;flex:1;">
 								<button class="nodal-icon-btn ${attachMenuOpen ? 'active' : ''}" style="flex-shrink:0;" title="Attach project file context" data-action="toggleAttachMenu">${ICONS.plus}</button>
 								<button class="nodal-pill" style="padding:4px 9px;font-size:11.5px;gap:6px;min-width:0;max-width:100%;white-space:nowrap;" data-action="toggleModelMenu">
-									<span style="display:inline-flex;flex-shrink:0;">${getModelLogo(MODELS.find(m => m.id === activeModel)?.provider || 'claude')}</span>
-									<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(MODELS.find(m => m.id === activeModel)?.label || 'Claude Sonnet 4.6')}</span>
+									<span style="display:inline-flex;flex-shrink:0;">${NODAL_LOGO_SVG}</span>
+									<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;">Nodal</span>
 									<span style="display:inline-flex;flex-shrink:0;transform:rotate(90deg);opacity:0.65;">${ICONS.chevron}</span>
 								</button>
 							</div>
@@ -4697,17 +4687,16 @@ function renderIdeAgentPanel(): void {
 						const geminiPct = Math.max(0, Math.min(100, Math.round(100 - geminiUsed)));
 						return `
 						<div class="nodal-model-menu" style="left:0;bottom:calc(100% + 6px);width:265px;z-index:950;">
-							<div style="font-size:10px;color:#64748B;padding:3px 7px 2px;">Model</div>
-							${MODELS.map(m => `
-								<button class="nodal-nav-btn" style="padding:5px 7px;font-size:11.5px;justify-content:space-between;background:${activeModel === m.id ? 'rgba(255,255,255,0.06)' : 'transparent'};" data-idepickmodel="${m.id}">
-									<span style="display:inline-flex;align-items:center;gap:7px;min-width:0;">
-										<span style="display:inline-flex;flex-shrink:0;">${getModelLogo(m.provider)}</span>
-										<span style="color:${activeModel === m.id ? '#F8FAFC' : '#CBD5E1'};font-weight:${activeModel === m.id ? '600' : '400'};white-space:nowrap;">${escapeHtml(m.label)}</span>
-										<span style="font-size:10px;color:#64748B;">${escapeHtml(m.tier)}</span>
-									</span>
-									<span style="font-size:11px;color:#4ADE80;">${activeModel === m.id ? '✓' : ''}</span>
-								</button>
-							`).join('')}
+							<div style="font-size:10px;color:#64748B;padding:3px 7px 2px;">Agent</div>
+							<button class="nodal-nav-btn" style="padding:5px 7px;font-size:11.5px;justify-content:space-between;background:rgba(255,255,255,0.06);" data-idepickmodel="nodal">
+								<span style="display:inline-flex;align-items:center;gap:7px;min-width:0;">
+									<span style="display:inline-flex;flex-shrink:0;">${NODAL_LOGO_SVG}</span>
+									<span style="color:#F8FAFC;font-weight:600;white-space:nowrap;">Nodal</span>
+									<span style="font-size:10px;color:#4ADE80;">Auto</span>
+								</span>
+								<span style="font-size:11px;color:#4ADE80;">✓</span>
+							</button>
+							<div style="font-size:10px;color:#64748B;padding:2px 7px 4px;line-height:1.35;">Automatically switches across available providers (Gemini, Groq, Mistral, OpenRouter).</div>
 							<div style="border-top:1px solid rgba(255,255,255,0.07);margin:3px 0;"></div>
 							<button class="nodal-nav-btn" style="padding:5px 7px;font-size:11.5px;justify-content:space-between;color:#CBD5E1;background:${ideShowUsagePreview ? 'rgba(255,255,255,0.06)' : 'transparent'};" data-ideact="toggleIdeUsage">
 								<span style="display:inline-flex;align-items:center;gap:7px;">
@@ -4737,11 +4726,11 @@ function renderIdeAgentPanel(): void {
 						</div>
 						`;
 					})() : ''}
-					<textarea id="nodalIdeInput" rows="1" placeholder="Ask Nodal Agent..." style="width:100%;background:transparent;border:none;outline:none;color:var(--vscode-input-foreground, #F8FAFC);font-size:12.5px;line-height:1.4;resize:none;font-family:inherit;max-height:76px;"></textarea>
+					<textarea id="nodalIdeInput" rows="1" placeholder="Ask Nodal..." style="width:100%;background:transparent;border:none;outline:none;color:var(--vscode-input-foreground, #F8FAFC);font-size:12.5px;line-height:1.4;resize:none;font-family:inherit;max-height:76px;"></textarea>
 					<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
 						<button class="nodal-pill" style="padding:4px 9px;font-size:11px;gap:6px;" data-ideact="toggleIdeModelMenu">
-							<span style="display:inline-flex;">${getModelLogo(MODELS.find(m => m.id === activeModel)?.provider || 'claude')}</span>
-							<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:128px;">${escapeHtml(MODELS.find(m => m.id === activeModel)?.label || 'Claude Sonnet 4.6')}</span>
+							<span style="display:inline-flex;">${NODAL_LOGO_SVG}</span>
+							<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:128px;font-weight:600;">Nodal</span>
 							<span style="display:inline-flex;transform:rotate(90deg);opacity:0.65;">${ICONS.chevron}</span>
 						</button>
 						<div style="display:flex;align-items:center;gap:5px;">

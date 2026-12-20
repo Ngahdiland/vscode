@@ -3,7 +3,7 @@
  *  Licensed under the MIT License.
  *--------------------------------------------------------------------------------------------*/
 
-export type NodalModelProvider = 'anthropic' | 'google' | 'mistral' | 'groq' | 'openrouter';
+export type NodalModelProvider = 'nodal' | 'anthropic' | 'google' | 'mistral' | 'groq' | 'openrouter';
 
 export interface NodalModelDefinition {
 	readonly id: string;
@@ -19,6 +19,14 @@ export interface NodalModelDefinition {
  * direct BYOK testing providers (Gemini, Mistral, Groq, OpenRouter).
  */
 export const NODAL_MODELS: readonly NodalModelDefinition[] = [
+	{
+		id: 'nodal',
+		provider: 'nodal',
+		label: 'Nodal',
+		badge: 'Auto',
+		bestFor: 'Automatically routes and switches across available providers (Gemini, Groq, Mistral, OpenRouter) on every prompt.',
+		capabilities: ['coding', 'planning', 'vision']
+	},
 	{
 		id: 'gemini-2.5-flash',
 		provider: 'google',
@@ -117,7 +125,7 @@ export const NODAL_MODELS: readonly NodalModelDefinition[] = [
 	}
 ] as const;
 
-export const DEFAULT_NODAL_MODEL_ID = 'gemini-2.5-flash';
+export const DEFAULT_NODAL_MODEL_ID = 'nodal';
 
 export function getNodalModelById(id: string | undefined): NodalModelDefinition {
 	return NODAL_MODELS.find(m => m.id === id) ?? NODAL_MODELS[0];

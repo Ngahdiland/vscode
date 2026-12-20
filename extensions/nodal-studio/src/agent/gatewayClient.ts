@@ -6,7 +6,7 @@
 import * as vscode from 'vscode';
 import { NodalConversationMessage, NodalToolCall, NodalToolDefinition } from './agentTypes';
 import { streamDirectProviderTurn } from './directProviders';
-import { DIRECT_PROVIDERS, getProviderKeyManager, resolveDirectModelRoute } from './providerKeys';
+import { DIRECT_PROVIDERS, getProviderKeyManager, isNodalAutoModel, resolveDirectModelRoute } from './providerKeys';
 
 export interface GatewayTurnRequest {
 	readonly gatewayUrl: string;
@@ -32,9 +32,55 @@ export interface GatewayTurnResponse {
  * Milestone A1: Word-by-word streaming SSE client for the DACdraft AI Gateway.
  */
 export async function streamGatewayTurn(request: GatewayTurnRequest): Promise<GatewayTurnResponse> {
-	// Route directly to Gemini, Mistral, Groq, or OpenRouter when a local API key is configured
-	const directRoute = resolveDirectModelRoute(request.model);
 	const keyManager = getProviderKeyManager();
+
+	// Unified "Nodal" auto-switching mode: automatically routes across all available
+	// providers (Gemini, Groq, Mistral, OpenRouter) and fails over seamlessly if one is unavailable.
+	if (isNodalAutoModel(request.model) && keyManager) {
+		const candidates = await keyManager.getAvailableAutoRoutes();
+		if (candidates.length > 0) {
+			const errors: string[] = [];
+			for (const candidate of candidates) {
+				if (request.cancellationToken.isCancellationRequested) {
+					throw new Error('Run cancelled by user.');
+				}
+				let emittedDelta = false;
+				const wrappedRequest: GatewayTurnRequest = {
+					...request,
+					onDelta: text => {
+						emittedDelta = true;
+						request.onDelta(text);
+					}
+				};
+				try {
+					const res = await streamDirectProviderTurn({
+						provider: candidate.provider,
+						apiModelId: candidate.apiModelId,
+						apiKey: candidate.apiKey,
+						request: wrappedRequest
+					});
+					keyManager.markProviderHealthy(candidate.provider);
+					return res;
+				} catch (err) {
+					if (request.cancellationToken.isCancellationRequested || emittedDelta) {
+						throw err;
+					}
+					keyManager.markProviderFailed(candidate.provider);
+					const msg = err instanceof Error ? err.message : String(err);
+					errors.push(`${candidate.label}: ${msg}`);
+				}
+			}
+			throw new Error(`All available Nodal providers failed:\n- ${errors.join('\n- ')}`);
+		}
+		if (!request.token || request.token === 'dev-local-session') {
+			throw new Error(
+				'No provider API keys configured for Nodal. Add keys to .env.local or run "Nodal: Set Provider API Keys".'
+			);
+		}
+	}
+
+	// Explicit model routing to Gemini, Mistral, Groq, or OpenRouter when a local API key is configured
+	const directRoute = resolveDirectModelRoute(request.model);
 	if (directRoute && keyManager) {
 		const resolvedKey = await keyManager.resolveKey(directRoute.provider);
 		if (resolvedKey?.key) {
