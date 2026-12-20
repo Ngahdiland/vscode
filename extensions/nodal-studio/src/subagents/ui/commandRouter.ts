@@ -285,13 +285,25 @@ export class SubagentCommandRouter {
 				return { ok: true, data: { runId } };
 			}
 
-			case 'task.retry':
-			case 'agent.pause':
+			case 'task.retry': {
+				if (!this.orchestrator?.retryTask(cmd.runId, cmd.taskId)) {
+					return { ok: false, error: `Active task ${cmd.taskId} not found in run ${cmd.runId}` };
+				}
+				return { ok: true, data: { runId: cmd.runId, taskId: cmd.taskId, status: 'ready' } };
+			}
+
+			case 'agent.pause': {
+				if (!this.orchestrator?.pauseAgent(cmd.runId, cmd.agentId)) {
+					return { ok: false, error: `Active run ${cmd.runId} not found for agent ${cmd.agentId}` };
+				}
+				return { ok: true, data: { runId: cmd.runId, agentId: cmd.agentId, status: 'paused' } };
+			}
+
 			case 'agent.kill': {
-				return {
-					ok: false,
-					error: `Command "${cmd.command}" is validated and registered, and will be wired in Milestone S2/S4.`
-				};
+				if (!this.orchestrator?.killAgent(cmd.runId, cmd.agentId)) {
+					return { ok: false, error: `Active run ${cmd.runId} not found for agent ${cmd.agentId}` };
+				}
+				return { ok: true, data: { runId: cmd.runId, agentId: cmd.agentId, status: 'killed' } };
 			}
 		}
 	}

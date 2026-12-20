@@ -360,6 +360,77 @@ export class SubagentOrchestrator {
 		return true;
 	}
 
+	public retryTask(runId: RunId, taskId: TaskId): boolean {
+		const control = this.activeRuns.get(runId);
+		const task = control?.run.tasks[taskId];
+		if (!control || !task) {
+			return false;
+		}
+		task.attempts = 0;
+		task.status = 'ready';
+		task.blockedReason = undefined;
+		this.options.eventBus.emit({
+			type: 'task.status',
+			runId,
+			taskId,
+			status: 'ready',
+			waitingOn: [],
+			at: Date.now()
+		});
+		this.persistRun(control.run);
+		return true;
+	}
+
+	public pauseAgent(runId: RunId, agentId: string): boolean {
+		const control = this.activeRuns.get(runId);
+		if (!control) {
+			return false;
+		}
+		control.scheduler.pause();
+		const existing = this.options.store.getState().agents[agentId];
+		if (existing) {
+			this.options.eventBus.emit({
+				type: 'agent.status',
+				runId,
+				agentId,
+				state: { ...existing, status: 'waiting', currentAction: 'Paused by user', lastEventAt: Date.now() },
+				at: Date.now()
+			});
+		}
+		return true;
+	}
+
+	public killAgent(runId: RunId, agentId: string): boolean {
+		const control = this.activeRuns.get(runId);
+		if (!control) {
+			return false;
+		}
+		const existing = this.options.store.getState().agents[agentId];
+		if (existing) {
+			this.options.eventBus.emit({
+				type: 'agent.status',
+				runId,
+				agentId,
+				state: { ...existing, status: 'error', currentAction: 'Killed by user', lastEventAt: Date.now() },
+				at: Date.now()
+			});
+			if (existing.taskId && control.run.tasks[existing.taskId]) {
+				const task = control.run.tasks[existing.taskId];
+				task.status = 'cancelled';
+				this.options.eventBus.emit({
+					type: 'task.status',
+					runId,
+					taskId: task.id,
+					status: 'cancelled',
+					blockedReason: 'Agent killed by user',
+					at: Date.now()
+				});
+			}
+		}
+		this.persistRun(control.run);
+		return true;
+	}
+
 	private async executeLifecycle(
 		control: ActiveRunControl,
 		workspaceRoot: string,

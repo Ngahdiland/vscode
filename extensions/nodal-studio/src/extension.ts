@@ -29,6 +29,8 @@ import { fetchNodalTemplates, NodalStoreEditorPanel, NodalStoreTabState, NodalTe
 import { NodalVoiceController } from './voice/nodalVoice';
 import { SubagentsFoundationRuntime } from './subagents/ui/subagentsRuntime';
 import { NodalSubagentsPanel } from './subagents/ui/subagentsPanel';
+import { NodalSubagentsCompactViewProvider } from './subagents/ui/subagentsCompactView';
+import { SubagentFileDecorationProvider } from './subagents/ui/fileDecorations';
 import { DacdraftGatewayAdapter } from './subagents/gateway/dacdraftAdapter';
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -53,11 +55,20 @@ export function activate(context: vscode.ExtensionContext): void {
 		modelProvider: new DacdraftGatewayAdapter(authService)
 	});
 
+	const subagentsFileDecorations = new SubagentFileDecorationProvider(subagentsRuntime.store);
+
 	context.subscriptions.push(
 		authService,
 		updaterService,
 		voiceController,
+		subagentsFileDecorations,
 		{ dispose: () => subagentsRuntime.dispose() },
+		vscode.window.registerFileDecorationProvider(subagentsFileDecorations),
+		vscode.window.registerWebviewViewProvider(
+			NodalSubagentsCompactViewProvider.viewId,
+			new NodalSubagentsCompactViewProvider(subagentsRuntime),
+			{ webviewOptions: { retainContextWhenHidden: true } }
+		),
 		vscode.commands.registerCommand('nodal.openSubagents', () => NodalSubagentsPanel.show(subagentsRuntime)),
 		vscode.commands.registerCommand('nodal.internal.subagentCommand', (rawCommand: unknown) =>
 			subagentsRuntime.router.dispatch(rawCommand)

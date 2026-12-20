@@ -3,7 +3,7 @@
  *  Licensed under the MIT License.
  *--------------------------------------------------------------------------------------------*/
 
-import { execFile } from 'child_process';
+import { exec, execFile } from 'child_process';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -11,17 +11,25 @@ import { promisify } from 'util';
 import { z } from 'zod';
 import {
 	AgentId,
+	ApprovalKind,
 	Handoff,
 	HandoffSchema,
 	RunId,
 	SubagentCancellationToken,
-	redactStringForEvent,
 	sanitizeValueForEvent
 } from '../types';
 import { EventBus } from '../store/eventBus';
 import { GatewayToolCall, GatewayToolDef, GatewayToolResult } from '../gateway/modelGateway';
 import { FileWriteLockManager, isPathOwned } from './fileOwnership';
+import { SecretRedactor, loadWorkspaceEnvMap } from './redactor';
+import {
+	detectPromptInjection,
+	evaluateShellCommand,
+	matchesExtraDenyPatterns,
+	wrapUntrustedData
+} from './securityLayer';
 
+const execAsync = promisify(exec);
 const execFileAsync = promisify(execFile);
 
 const SECRET_FILE_DENY_PATTERNS: readonly RegExp[] = [
@@ -102,6 +110,15 @@ const SearchCodeArgsSchema = z.object({
 
 const ReportBlockedArgsSchema = z.object({
 	reason: z.string().min(1).max(1000)
+});
+
+const RunCommandArgsSchema = z.object({
+	command: z.string().min(1).max(1000)
+});
+
+const DeleteFileArgsSchema = z.object({
+	path: z.string().min(1),
+	reason: z.string().max(500).optional()
 });
 
 export const S1_SUBAGENT_TOOLS: readonly GatewayToolDef[] = [
@@ -187,6 +204,24 @@ export const S1_SUBAGENT_TOOLS: readonly GatewayToolDef[] = [
 		}
 	},
 	{
+		name: 'run_command',
+		description: 'Run an allowlisted or approval-gated workspace command. Forbidden commands (env, printenv, cat .env, curl) are always rejected.',
+		inputSchema: {
+			type: 'object',
+			properties: { command: { type: 'string' } },
+			required: ['command']
+		}
+	},
+	{
+		name: 'delete_file',
+		description: 'Delete a file inside ownedPaths (always requires explicit user approval).',
+		inputSchema: {
+			type: 'object',
+			properties: { path: { type: 'string' }, reason: { type: 'string' } },
+			required: ['path']
+		}
+	},
+	{
 		name: 'submit_handoff',
 		description: 'Submit the structured Handoff summary when the task is complete.',
 		inputSchema: {
@@ -218,13 +253,16 @@ export interface ToolExecutionContext {
 	readonly workspaceRoot: string;
 	readonly allowedTools: readonly string[];
 	readonly ownedPaths?: readonly string[];
+	readonly extraDenyPatterns?: readonly string[];
 	readonly cancellationToken: SubagentCancellationToken;
+	readonly requestApproval?: (kind: ApprovalKind, detail: string) => Promise<boolean>;
 	readonly onHandoff?: (handoff: Handoff) => void;
 	readonly onBlocked?: (reason: string) => void;
 }
 
 export interface ToolExecutorOptions {
 	readonly eventBus: EventBus;
+	readonly redactor?: SecretRedactor;
 	readonly getKnownSecrets?: () => readonly string[];
 }
 
@@ -235,15 +273,34 @@ export interface ToolExecutorOptions {
  */
 export class ToolExecutor {
 	private readonly eventBus: EventBus;
+	private readonly redactor: SecretRedactor;
 	private readonly getKnownSecrets: () => readonly string[];
 	private readonly writeLocks = new FileWriteLockManager();
 
 	constructor(options: ToolExecutorOptions) {
 		this.eventBus = options.eventBus;
+		this.redactor = options.redactor ?? new SecretRedactor();
 		this.getKnownSecrets = options.getKnownSecrets ?? (() => []);
 	}
 
-	public resolveSafePath(workspaceRoot: string, rawPath: string): { relPath: string; absPath: string } {
+	private getAllSecretsForWorkspace(workspaceRoot: string): string[] {
+		const envMap = loadWorkspaceEnvMap(workspaceRoot);
+		return [...this.getKnownSecrets(), ...Object.values(envMap)];
+	}
+
+	private isPathDenied(relPath: string, realRelPath: string, extraDenyPatterns?: readonly string[]): boolean {
+		if (isDeniedSecretPath(relPath) || isDeniedSecretPath(realRelPath)) {
+			return true;
+		}
+		if (extraDenyPatterns?.length) {
+			if (matchesExtraDenyPatterns(relPath, extraDenyPatterns) || matchesExtraDenyPatterns(realRelPath, extraDenyPatterns)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	public resolveSafePath(workspaceRoot: string, rawPath: string): { relPath: string; realRelPath: string; absPath: string } {
 		const trimmed = (rawPath || '').replace(/\\/g, '/').replace(/^\/+/, '').trim();
 		if (!trimmed || trimmed.includes('..') || /^[A-Za-z]:/.test(trimmed) || trimmed.includes('\0')) {
 			throw new Error(`Path sandbox blocked path outside workspace: "${rawPath}"`);
@@ -258,11 +315,13 @@ export class ToolExecutor {
 		// Verify symlink realpath stays inside workspaceRoot
 		const realRoot = fs.realpathSync(resolvedRoot);
 		const realRootWithSep = realRoot.endsWith(path.sep) ? realRoot : `${realRoot}${path.sep}`;
+		let realRelPath = path.relative(resolvedRoot, absPath).replace(/\\/g, '/');
 		if (fs.existsSync(absPath)) {
 			const realTarget = fs.realpathSync(absPath);
 			if (realTarget !== realRoot && !realTarget.startsWith(realRootWithSep)) {
 				throw new Error(`Path sandbox blocked symlink escape: "${rawPath}"`);
 			}
+			realRelPath = path.relative(realRoot, realTarget).replace(/\\/g, '/');
 		} else {
 			const parentDir = path.dirname(absPath);
 			if (fs.existsSync(parentDir)) {
@@ -274,7 +333,7 @@ export class ToolExecutor {
 		}
 
 		const relPath = path.relative(resolvedRoot, absPath).replace(/\\/g, '/');
-		return { relPath, absPath };
+		return { relPath, realRelPath, absPath };
 	}
 
 	public async execute(call: GatewayToolCall, ctx: ToolExecutionContext): Promise<GatewayToolResult> {
@@ -282,7 +341,7 @@ export class ToolExecutor {
 			return { toolCallId: call.id, name: call.name, ok: false, output: null, error: 'Cancelled by user.' };
 		}
 
-		const knownSecrets = this.getKnownSecrets();
+		const knownSecrets = this.getAllSecretsForWorkspace(ctx.workspaceRoot);
 		const argsRedacted = sanitizeValueForEvent(call.input ?? {}, knownSecrets);
 
 		this.eventBus.emit({
@@ -312,8 +371,14 @@ export class ToolExecutor {
 			switch (call.name) {
 				case 'read_file': {
 					const args = ReadFileArgsSchema.parse(call.input);
-					const { relPath, absPath } = this.resolveSafePath(ctx.workspaceRoot, args.path);
-					if (isDeniedSecretPath(relPath)) {
+					if (/[*?]/.test(args.path)) {
+						this.emitBlocked(ctx, 'secret_deny_list', args.path);
+						const err = 'Glob patterns are not allowed in read_file. Specify an exact non-secret file path.';
+						this.emitResult(ctx, call.name, false, err);
+						return { toolCallId: call.id, name: call.name, ok: false, output: null, error: err };
+					}
+					const { relPath, realRelPath, absPath } = this.resolveSafePath(ctx.workspaceRoot, args.path);
+					if (this.isPathDenied(relPath, realRelPath, ctx.extraDenyPatterns)) {
 						this.emitBlocked(ctx, 'secret_deny_list', relPath);
 						const err = 'Access denied by privacy policy. Use environment variable names only (see .env.example).';
 						this.emitResult(ctx, call.name, false, err);
@@ -324,7 +389,13 @@ export class ToolExecutor {
 						this.emitResult(ctx, call.name, false, err);
 						return { toolCallId: call.id, name: call.name, ok: false, output: null, error: err };
 					}
-					const content = redactStringForEvent(fs.readFileSync(absPath, 'utf8'), knownSecrets);
+					const rawContent = fs.readFileSync(absPath, 'utf8');
+					const injectionHits = detectPromptInjection(rawContent);
+					if (injectionHits.length > 0) {
+						this.emitBlocked(ctx, 'prompt_injection_detected', `${relPath} (${injectionHits.join(', ')})`);
+					}
+					const redacted = this.redactor.redactText(rawContent, knownSecrets).redacted;
+					const wrapped = wrapUntrustedData(relPath, redacted);
 					this.eventBus.emit({
 						type: 'file.touched',
 						runId: ctx.runId,
@@ -333,14 +404,14 @@ export class ToolExecutor {
 						mode: 'read',
 						at: Date.now()
 					});
-					this.emitResult(ctx, call.name, true, `Read ${relPath} (${content.length} chars)`);
-					return { toolCallId: call.id, name: call.name, ok: true, output: { path: relPath, content } };
+					this.emitResult(ctx, call.name, true, `Read ${relPath} (${rawContent.length} chars)`);
+					return { toolCallId: call.id, name: call.name, ok: true, output: { path: relPath, content: wrapped, injectionWarnings: injectionHits } };
 				}
 
 				case 'write_file': {
 					const args = WriteFileArgsSchema.parse(call.input);
-					const { relPath, absPath } = this.resolveSafePath(ctx.workspaceRoot, args.path);
-					if (isDeniedSecretPath(relPath)) {
+					const { relPath, realRelPath, absPath } = this.resolveSafePath(ctx.workspaceRoot, args.path);
+					if (this.isPathDenied(relPath, realRelPath, ctx.extraDenyPatterns)) {
 						this.emitBlocked(ctx, 'secret_deny_list', relPath);
 						const err = 'Access denied by privacy policy. Cannot write secret files.';
 						this.emitResult(ctx, call.name, false, err);
@@ -371,8 +442,8 @@ export class ToolExecutor {
 
 				case 'edit_file': {
 					const args = EditFileArgsSchema.parse(call.input);
-					const { relPath, absPath } = this.resolveSafePath(ctx.workspaceRoot, args.path);
-					if (isDeniedSecretPath(relPath)) {
+					const { relPath, realRelPath, absPath } = this.resolveSafePath(ctx.workspaceRoot, args.path);
+					if (this.isPathDenied(relPath, realRelPath, ctx.extraDenyPatterns)) {
 						this.emitBlocked(ctx, 'secret_deny_list', relPath);
 						const err = 'Access denied by privacy policy. Cannot edit secret files.';
 						this.emitResult(ctx, call.name, false, err);
@@ -432,7 +503,18 @@ export class ToolExecutor {
 							}
 							const full = path.join(dir, entry.name);
 							const rel = path.relative(ctx.workspaceRoot, full).replace(/\\/g, '/');
-							if (isDeniedSecretPath(rel)) {
+							let realRel = rel;
+							try {
+								const realRoot = fs.realpathSync(ctx.workspaceRoot);
+								const realTarget = fs.realpathSync(full);
+								if (realTarget !== realRoot && !realTarget.startsWith(realRoot + path.sep)) {
+									continue;
+								}
+								realRel = path.relative(realRoot, realTarget).replace(/\\/g, '/');
+							} catch {
+								continue;
+							}
+							if (this.isPathDenied(rel, realRel, ctx.extraDenyPatterns)) {
 								continue;
 							}
 							if (entry.isDirectory()) {
@@ -465,7 +547,18 @@ export class ToolExecutor {
 							}
 							const full = path.join(dir, entry.name);
 							const rel = path.relative(ctx.workspaceRoot, full).replace(/\\/g, '/');
-							if (isDeniedSecretPath(rel)) {
+							let realRel = rel;
+							try {
+								const realRoot = fs.realpathSync(ctx.workspaceRoot);
+								const realTarget = fs.realpathSync(full);
+								if (realTarget !== realRoot && !realTarget.startsWith(realRoot + path.sep)) {
+									continue;
+								}
+								realRel = path.relative(realRoot, realTarget).replace(/\\/g, '/');
+							} catch {
+								continue;
+							}
+							if (this.isPathDenied(rel, realRel, ctx.extraDenyPatterns)) {
 								continue;
 							}
 							if (entry.isDirectory()) {
@@ -482,7 +575,7 @@ export class ToolExecutor {
 											matches.push({
 												path: rel,
 												line: i + 1,
-												text: redactStringForEvent(lines[i].trim().slice(0, 200), knownSecrets)
+												text: this.redactor.redactText(lines[i].trim().slice(0, 200), knownSecrets).redacted
 											});
 										}
 									}
@@ -499,20 +592,22 @@ export class ToolExecutor {
 
 				case 'run_typecheck': {
 					const tscBin = process.platform === 'win32' ? 'npx.cmd' : 'npx';
+					const childEnv = { ...process.env, ...loadWorkspaceEnvMap(ctx.workspaceRoot) };
 					try {
 						const { stdout, stderr } = await execFileAsync(tscBin, ['tsc', '--noEmit'], {
 							cwd: ctx.workspaceRoot,
+							env: childEnv,
 							timeout: 60_000
 						});
-						const cleanOut = redactStringForEvent((stdout + '\n' + stderr).trim(), knownSecrets).slice(0, 2000);
+						const cleanOut = this.redactor.redactText((stdout + '\n' + stderr).trim(), knownSecrets).redacted.slice(0, 2000);
 						this.emitResult(ctx, call.name, true, 'Typecheck passed');
 						return { toolCallId: call.id, name: call.name, ok: true, output: { passed: true, output: cleanOut } };
 					} catch (err) {
 						const e = err as { stdout?: string; stderr?: string; message?: string };
-						const cleanErr = redactStringForEvent(
+						const cleanErr = this.redactor.redactText(
 							((e.stdout || '') + '\n' + (e.stderr || '') + '\n' + (e.message || '')).trim(),
 							knownSecrets
-						).slice(0, 2000);
+						).redacted.slice(0, 2000);
 						this.emitResult(ctx, call.name, false, 'Typecheck failed');
 						return { toolCallId: call.id, name: call.name, ok: false, output: { passed: false, output: cleanErr }, error: cleanErr };
 					}
@@ -520,20 +615,22 @@ export class ToolExecutor {
 
 				case 'run_tests': {
 					const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+					const childEnv = { ...process.env, ...loadWorkspaceEnvMap(ctx.workspaceRoot) };
 					try {
 						const { stdout, stderr } = await execFileAsync(npmBin, ['test'], {
 							cwd: ctx.workspaceRoot,
+							env: childEnv,
 							timeout: 120_000
 						});
-						const cleanOut = redactStringForEvent((stdout + '\n' + stderr).trim(), knownSecrets).slice(0, 2000);
+						const cleanOut = this.redactor.redactText((stdout + '\n' + stderr).trim(), knownSecrets).redacted.slice(0, 2000);
 						this.emitResult(ctx, call.name, true, 'Tests passed');
 						return { toolCallId: call.id, name: call.name, ok: true, output: { passed: true, output: cleanOut } };
 					} catch (err) {
 						const e = err as { stdout?: string; stderr?: string; message?: string };
-						const cleanErr = redactStringForEvent(
+						const cleanErr = this.redactor.redactText(
 							((e.stdout || '') + '\n' + (e.stderr || '') + '\n' + (e.message || '')).trim(),
 							knownSecrets
-						).slice(0, 2000);
+						).redacted.slice(0, 2000);
 						this.emitResult(ctx, call.name, false, 'Tests failed');
 						return { toolCallId: call.id, name: call.name, ok: false, output: { passed: false, output: cleanErr }, error: cleanErr };
 					}
@@ -541,27 +638,105 @@ export class ToolExecutor {
 
 				case 'run_lint': {
 					const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+					const childEnv = { ...process.env, ...loadWorkspaceEnvMap(ctx.workspaceRoot) };
 					try {
 						const { stdout, stderr } = await execFileAsync(npmBin, ['run', 'lint'], {
 							cwd: ctx.workspaceRoot,
+							env: childEnv,
 							timeout: 60_000
 						});
-						const cleanOut = redactStringForEvent((stdout + '\n' + stderr).trim(), knownSecrets).slice(0, 2000);
+						const cleanOut = this.redactor.redactText((stdout + '\n' + stderr).trim(), knownSecrets).redacted.slice(0, 2000);
 						this.emitResult(ctx, call.name, true, 'Lint passed');
 						return { toolCallId: call.id, name: call.name, ok: true, output: { passed: true, output: cleanOut } };
 					} catch (err) {
 						const e = err as { stdout?: string; stderr?: string; message?: string };
-						const cleanErr = redactStringForEvent(
+						const cleanErr = this.redactor.redactText(
 							((e.stdout || '') + '\n' + (e.stderr || '') + '\n' + (e.message || '')).trim(),
 							knownSecrets
-						).slice(0, 2000);
+						).redacted.slice(0, 2000);
 						this.emitResult(ctx, call.name, false, 'Lint failed');
 						return { toolCallId: call.id, name: call.name, ok: false, output: { passed: false, output: cleanErr }, error: cleanErr };
 					}
 				}
 
+				case 'run_command': {
+					const args = RunCommandArgsSchema.parse(call.input);
+					const evaluation = evaluateShellCommand(args.command);
+					if (evaluation.decision === 'deny') {
+						this.emitBlocked(ctx, 'command_policy_deny', args.command);
+						this.emitResult(ctx, call.name, false, evaluation.reason);
+						return { toolCallId: call.id, name: call.name, ok: false, output: null, error: evaluation.reason };
+					}
+					if (evaluation.decision === 'require_approval') {
+						const approved = ctx.requestApproval
+							? await ctx.requestApproval('command', `Run command: ${args.command} (${evaluation.reason})`)
+							: false;
+						if (!approved) {
+							this.emitBlocked(ctx, 'approval_denied', args.command);
+							const err = `Command requires user approval and was not approved: ${args.command}`;
+							this.emitResult(ctx, call.name, false, err);
+							return { toolCallId: call.id, name: call.name, ok: false, output: null, error: err };
+						}
+					}
+					// Inject real workspace .env values ONLY into local child process, and scrub ALL output
+					const childEnv = { ...process.env, ...loadWorkspaceEnvMap(ctx.workspaceRoot) };
+					try {
+						const { stdout, stderr } = await execAsync(args.command, {
+							cwd: ctx.workspaceRoot,
+							env: childEnv,
+							timeout: 60_000,
+							maxBuffer: 2 * 1024 * 1024
+						});
+						const cleanOut = this.redactor.redactText((stdout + '\n' + stderr).trim(), knownSecrets).redacted.slice(0, 3000);
+						this.emitResult(ctx, call.name, true, `Command succeeded: ${args.command}`);
+						return { toolCallId: call.id, name: call.name, ok: true, output: { stdout: cleanOut } };
+					} catch (err) {
+						const e = err as { stdout?: string; stderr?: string; message?: string };
+						const cleanErr = this.redactor.redactText(
+							((e.stdout || '') + '\n' + (e.stderr || '') + '\n' + (e.message || '')).trim(),
+							knownSecrets
+						).redacted.slice(0, 3000);
+						this.emitResult(ctx, call.name, false, `Command failed: ${args.command}`);
+						return { toolCallId: call.id, name: call.name, ok: false, output: { error: cleanErr }, error: cleanErr };
+					}
+				}
+
+				case 'delete_file': {
+					const args = DeleteFileArgsSchema.parse(call.input);
+					const { relPath, realRelPath, absPath } = this.resolveSafePath(ctx.workspaceRoot, args.path);
+					if (this.isPathDenied(relPath, realRelPath, ctx.extraDenyPatterns)) {
+						this.emitBlocked(ctx, 'secret_deny_list', relPath);
+						const err = 'Access denied by privacy policy. Cannot delete secret files.';
+						this.emitResult(ctx, call.name, false, err);
+						return { toolCallId: call.id, name: call.name, ok: false, output: null, error: err };
+					}
+					if (ctx.ownedPaths && !isPathOwned(relPath, ctx.ownedPaths)) {
+						this.emitBlocked(ctx, 'owned_path_enforcement', relPath);
+						const err = `Delete rejected: "${relPath}" is outside ownedPaths.`;
+						this.emitResult(ctx, call.name, false, err);
+						return { toolCallId: call.id, name: call.name, ok: false, output: null, error: err };
+					}
+					const approved = ctx.requestApproval
+						? await ctx.requestApproval('delete', `Delete file "${relPath}"${args.reason ? `: ${args.reason}` : ''}`)
+						: false;
+					if (!approved) {
+						this.emitBlocked(ctx, 'approval_denied', relPath);
+						const err = `Delete of "${relPath}" requires user approval.`;
+						this.emitResult(ctx, call.name, false, err);
+						return { toolCallId: call.id, name: call.name, ok: false, output: null, error: err };
+					}
+					await this.writeLocks.withLock(absPath, () => {
+						if (fs.existsSync(absPath)) {
+							fs.unlinkSync(absPath);
+						}
+					});
+					this.emitResult(ctx, call.name, true, `Deleted ${relPath}`);
+					return { toolCallId: call.id, name: call.name, ok: true, output: { deleted: relPath } };
+				}
+
 				case 'submit_handoff': {
-					const handoff = HandoffSchema.parse(sanitizeValueForEvent(call.input, knownSecrets));
+					const redactedInput = this.redactor.redactValue(call.input, knownSecrets).value;
+					const handoff = HandoffSchema.parse(redactedInput);
 					ctx.onHandoff?.(handoff);
 					this.emitResult(ctx, call.name, true, `Submitted handoff for ${handoff.taskId}`);
 					return { toolCallId: call.id, name: call.name, ok: true, output: handoff };

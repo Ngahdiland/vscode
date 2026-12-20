@@ -65,6 +65,13 @@
 					"id": "nodal.templateStoreView",
 					"name": "Template Store"
 				}
+			],
+			"explorer": [
+				{
+					"type": "webview",
+					"id": "nodal.subagentsCompactView",
+					"name": "Nodal Subagents"
+				}
 			]
 		},
 		"menus": {

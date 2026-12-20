@@ -26,12 +26,21 @@ export interface PendingApproval {
 	readonly requestedAt: number;
 }
 
+export interface FileTouchRecord {
+	readonly path: string;
+	readonly agentId: AgentId;
+	readonly role: string;
+	readonly mode: 'read' | 'write';
+	readonly at: number;
+}
+
 export interface SubagentStoreState {
 	readonly activeSessionId: SessionId | null;
 	readonly sessions: Record<SessionId, Session>;
 	readonly runs: Record<RunId, Run>;
 	readonly agents: Record<AgentId, AgentState>;
 	readonly eventsByRun: Record<RunId, readonly AgentEvent[]>;
+	readonly filesByRun: Record<RunId, Record<string, FileTouchRecord>>;
 	readonly pendingApprovals: Record<string, PendingApproval>;
 	readonly settings: SubagentSettings;
 }
@@ -50,6 +59,7 @@ export class SubagentStore {
 		runs: {},
 		agents: {},
 		eventsByRun: {},
+		filesByRun: {},
 		pendingApprovals: {},
 		settings: { ...DEFAULT_SUBAGENT_SETTINGS }
 	};
@@ -334,6 +344,30 @@ function reduceEvent(state: SubagentStoreState, event: AgentEvent): SubagentStor
 						...existing,
 						currentAction: event.description,
 						lastEventAt: event.at
+					}
+				}
+			};
+		}
+
+		case 'file.touched': {
+			const agent = base.agents[event.agentId];
+			const prevForRun = base.filesByRun[event.runId] ?? {};
+			const existing = prevForRun[event.path];
+			// Keep 'write' mode sticky over later 'read' touches for file markers
+			const nextMode: 'read' | 'write' = existing?.mode === 'write' ? 'write' : event.mode;
+			return {
+				...base,
+				filesByRun: {
+					...base.filesByRun,
+					[event.runId]: {
+						...prevForRun,
+						[event.path]: {
+							path: event.path,
+							agentId: event.agentId,
+							role: agent?.role ?? 'ui',
+							mode: nextMode,
+							at: event.at
+						}
 					}
 				}
 			};

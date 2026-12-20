@@ -12,7 +12,8 @@ import {
 import { EventBus } from '../store/eventBus';
 import { FakeEventGenerator } from '../store/fakeEventGenerator';
 import { RunStore } from '../store/runStore';
-import { ModelGateway, ModelProviderAdapter } from '../gateway/modelGateway';
+import { ContextInspectorEntry, ModelGateway, ModelProviderAdapter } from '../gateway/modelGateway';
+import { SecretRedactor } from '../tools/redactor';
 import { ToolExecutor } from '../tools/toolExecutor';
 import { SubagentOrchestrator } from '../runtime/orchestrator';
 import { SubagentCommandRouter } from './commandRouter';
@@ -35,6 +36,7 @@ export class SubagentsFoundationRuntime {
 	public readonly eventBus: EventBus;
 	public readonly store: SubagentStore;
 	public readonly fakeGenerator: FakeEventGenerator;
+	public readonly redactor: SecretRedactor;
 	public readonly gateway?: ModelGateway;
 	public readonly toolExecutor?: ToolExecutor;
 	public readonly orchestrator?: SubagentOrchestrator;
@@ -43,6 +45,7 @@ export class SubagentsFoundationRuntime {
 
 	constructor(options: SubagentsRuntimeOptions) {
 		this.runStore = new RunStore({ storageDir: options.storageDir });
+		this.redactor = new SecretRedactor();
 		this.eventBus = new EventBus({
 			runStore: this.runStore,
 			batchIntervalMs: options.batchIntervalMs ?? 50,
@@ -65,10 +68,12 @@ export class SubagentsFoundationRuntime {
 			this.gateway = new ModelGateway({
 				provider: options.modelProvider,
 				eventBus: this.eventBus,
+				redactor: this.redactor,
 				getKnownSecrets: options.getKnownSecrets
 			});
 			this.toolExecutor = new ToolExecutor({
 				eventBus: this.eventBus,
+				redactor: this.redactor,
 				getKnownSecrets: options.getKnownSecrets
 			});
 			this.orchestrator = new SubagentOrchestrator({
@@ -131,6 +136,10 @@ export class SubagentsFoundationRuntime {
 			settings,
 			activeSessionId: sessions[0]?.id ?? null
 		});
+	}
+
+	public getContextInspector(runId?: RunId): readonly ContextInspectorEntry[] {
+		return this.gateway?.getInspectorEntries(runId) ?? [];
 	}
 
 	public dispose(): void {

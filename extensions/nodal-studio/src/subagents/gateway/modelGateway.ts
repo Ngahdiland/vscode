@@ -8,11 +8,25 @@ import {
 	RunBudget,
 	RunId,
 	RunUsage,
-	SubagentCancellationToken,
-	redactStringForEvent,
-	sanitizeValueForEvent
+	SubagentCancellationToken
 } from '../types';
 import { EventBus } from '../store/eventBus';
+import { SecretRedactor } from '../tools/redactor';
+
+export interface ContextInspectorEntry {
+	readonly id: string;
+	readonly runId: RunId;
+	readonly agentId: AgentId;
+	readonly providerId: string;
+	readonly model: string;
+	readonly at: number;
+	readonly systemPromptRedacted: string;
+	readonly messagesRedacted: GatewayMessage[];
+	readonly redactionCount: number;
+	readonly highEntropyFlags: readonly string[];
+	readonly tokensIn: number;
+	readonly tokensOut: number;
+}
 
 export interface GatewayToolDef {
 	readonly name: string;
@@ -74,6 +88,7 @@ export interface ModelProviderAdapter {
 export interface ModelGatewayOptions {
 	readonly provider: ModelProviderAdapter;
 	readonly eventBus: EventBus;
+	readonly redactor?: SecretRedactor;
 	readonly getKnownSecrets?: () => readonly string[];
 }
 
@@ -88,13 +103,24 @@ function estimateTokens(text: string): number {
 export class ModelGateway {
 	private readonly provider: ModelProviderAdapter;
 	private readonly eventBus: EventBus;
+	private readonly redactor: SecretRedactor;
 	private readonly getKnownSecrets: () => readonly string[];
 	private readonly usageByRun = new Map<RunId, RunUsage>();
+	private readonly inspectorEntries: ContextInspectorEntry[] = [];
+	private inspectorSeq = 0;
 
 	constructor(options: ModelGatewayOptions) {
 		this.provider = options.provider;
 		this.eventBus = options.eventBus;
+		this.redactor = options.redactor ?? new SecretRedactor();
 		this.getKnownSecrets = options.getKnownSecrets ?? (() => []);
+	}
+
+	public getInspectorEntries(runId?: RunId): readonly ContextInspectorEntry[] {
+		if (!runId) {
+			return [...this.inspectorEntries];
+		}
+		return this.inspectorEntries.filter(e => e.runId === runId);
 	}
 
 	public getUsage(runId: RunId): RunUsage {
@@ -128,12 +154,17 @@ export class ModelGateway {
 			throw new Error(`Run credit budget exceeded (${budget.maxTotalCredits}).`);
 		}
 
-		// Outbound redaction: scan system prompt and all messages before leaving the machine
+		// Outbound redaction (Section 12.3): scan full payload with {{SECRET_N}} placeholders before leaving machine
 		const knownSecrets = this.getKnownSecrets();
+		const sysRedacted = this.redactor.redactText(request.systemPrompt, knownSecrets);
+		const msgRedacted = this.redactor.redactValue(request.messages, knownSecrets);
+		const totalRedactions = sysRedacted.redactionCount + msgRedacted.redactionCount;
+		const highEntropyFlags = [...sysRedacted.highEntropyFlags, ...msgRedacted.highEntropyFlags];
+
 		const sanitizedRequest: ModelCallRequest = {
 			...request,
-			systemPrompt: redactStringForEvent(request.systemPrompt, knownSecrets),
-			messages: request.messages.map(m => sanitizeValueForEvent(m, knownSecrets))
+			systemPrompt: sysRedacted.redacted,
+			messages: msgRedacted.value
 		};
 
 		const response = await this.provider.call(sanitizedRequest);
@@ -145,6 +176,26 @@ export class ModelGateway {
 			? response.tokensOut
 			: estimateTokens(response.assistantText + JSON.stringify(response.toolCalls));
 		const creditsUsed = Math.max(0, response.creditsUsed);
+
+		// Record post-redaction request for Context Inspector (Section 12.10)
+		this.inspectorSeq += 1;
+		this.inspectorEntries.push({
+			id: `ctx_${this.inspectorSeq}`,
+			runId: request.runId,
+			agentId: request.agentId,
+			providerId: this.provider.id,
+			model: request.model,
+			at: Date.now(),
+			systemPromptRedacted: sanitizedRequest.systemPrompt,
+			messagesRedacted: sanitizedRequest.messages,
+			redactionCount: totalRedactions,
+			highEntropyFlags,
+			tokensIn,
+			tokensOut
+		});
+		if (this.inspectorEntries.length > 100) {
+			this.inspectorEntries.shift();
+		}
 
 		const prevAgent = current.perAgent[request.agentId] ?? { tokensIn: 0, tokensOut: 0, credits: 0 };
 		const nextUsage: RunUsage = {
