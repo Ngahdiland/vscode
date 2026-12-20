@@ -1710,75 +1710,25 @@ function renderRightDrawerBody(): string {
 		`;
 	}
 	if (currentRightTab === 'review') {
+		// Review Changes on LEFT (main pane), Git Commit & History in mini RIGHT sidebar (matching Files layout)
 		return `
-			<div style="display:flex;flex-direction:column;gap:14px;height:100%;overflow-y:auto;">
-				<div style="display:flex;flex-direction:column;gap:8px;padding:10px;border-radius:10px;background:#0A1017;border:1px solid rgba(255,255,255,0.08);">
+			<div style="display:flex;height:100%;gap:10px;min-height:0;">
+				<div style="flex:1;display:flex;flex-direction:column;gap:10px;min-width:0;overflow-y:auto;padding-right:2px;">
 					<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-						<div style="display:flex;align-items:center;gap:6px;min-width:0;">
-							<span style="font-size:12px;font-weight:600;color:#F8FAFC;">Git Version Control</span>
-							${gitState.isGitRepo && gitState.branch ? `<span style="font-size:10px;padding:2px 7px;border-radius:99px;background:rgba(34,197,94,0.14);color:#4ADE80;font-family:Consolas,monospace;">${escapeHtml(gitState.branch)}</span>` : ''}
-						</div>
-						<button class="nodal-pill" style="padding:3px 9px;font-size:11px;" data-action="refreshGit">${gitState.loading ? 'Loading...' : 'Refresh'}</button>
-					</div>
-					${gitState.error ? `<div style="font-size:11px;color:#FCA5A5;">${escapeHtml(gitState.error)}</div>` : ''}
-					${!gitState.isGitRepo && !gitState.loading
-						? '<div style="font-size:11.5px;color:#94A3B8;">Current folder is not a Git repository (or Git is unavailable).</div>'
-						: `
-						<form id="nodalGitCommitForm" style="display:flex;flex-direction:column;gap:6px;">
-							<input id="nodalGitCommitMsg" type="text" value="${escapeHtml(gitCommitMessageDraft)}" placeholder="Commit message (stages & commits all changes)..." style="width:100%;padding:7px 9px;border-radius:7px;border:1px solid rgba(255,255,255,0.1);background:#070B10;color:#F1F5F9;font-size:11.5px;outline:none;" />
-							<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-								<span style="font-size:10.5px;color:#94A3B8;">${gitState.changes.length} uncommitted change${gitState.changes.length === 1 ? '' : 's'}</span>
-								<button type="submit" class="nodal-btn-green" style="padding:4px 12px;font-size:11px;" ${gitCommitBusy ? 'disabled' : ''}>${gitCommitBusy ? 'Committing...' : 'Commit Changes'}</button>
-							</div>
-							${gitCommitFeedback ? `<div style="font-size:11px;color:#4ADE80;">${escapeHtml(gitCommitFeedback)}</div>` : ''}
-						</form>
-						${gitState.changes.length > 0 ? `
-							<div style="display:flex;flex-direction:column;gap:3px;max-height:130px;overflow-y:auto;padding-top:4px;border-top:1px solid rgba(255,255,255,0.06);">
-								${gitState.changes.map(ch => `
-									<div style="display:flex;align-items:center;gap:7px;font-family:Consolas,monospace;font-size:11px;">
-										<span style="min-width:20px;color:${ch.status.includes('?') || ch.status.includes('A') ? '#4ADE80' : ch.status.includes('D') ? '#F87171' : '#38BDF8'};font-weight:600;">${escapeHtml(ch.status)}</span>
-										<span style="color:#CBD5E1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(ch.path)}</span>
-									</div>
-								`).join('')}
-							</div>
-						` : ''}
-						<div style="padding-top:6px;border-top:1px solid rgba(255,255,255,0.06);">
-							<div style="font-size:10.5px;text-transform:uppercase;letter-spacing:0.05em;color:#64748B;margin-bottom:6px;font-weight:600;">Commit History (${gitState.commits.length})</div>
-							${gitState.commits.length === 0
-								? '<div style="font-size:11px;color:#64748B;">No commits yet.</div>'
-								: `<div style="display:flex;flex-direction:column;gap:5px;max-height:180px;overflow-y:auto;">
-									${gitState.commits.map(c => `
-										<div style="padding:6px 8px;border-radius:7px;background:#070B10;border:1px solid rgba(255,255,255,0.05);display:flex;flex-direction:column;gap:2px;">
-											<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
-												<span style="font-size:11.5px;color:#E2E8F0;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(c.subject)}</span>
-												<span style="font-family:Consolas,monospace;font-size:10px;color:#4ADE80;flex-shrink:0;">${escapeHtml(c.shortHash)}</span>
-											</div>
-											<div style="font-size:10px;color:#64748B;">${escapeHtml(c.author)} · ${escapeHtml(c.relativeDate)}</div>
-										</div>
-									`).join('')}
-								</div>`
-							}
-						</div>
-						`
-					}
-				</div>
-
-				<div style="display:flex;flex-direction:column;gap:8px;">
-					<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-						<span style="font-size:12px;font-weight:600;color:#F8FAFC;">Agent Session Diffs (${reviewDiffs.length})</span>
+						<span style="font-size:12px;font-weight:600;color:#F8FAFC;">Review Changes (${reviewDiffs.length})</span>
 						<div style="display:flex;gap:6px;">
 							<button class="nodal-pill" style="padding:3px 9px;font-size:11px;" data-action="refreshReview">Refresh</button>
 							${reviewRunId ? `<button class="nodal-pill" style="padding:3px 9px;font-size:11px;border-color:rgba(245,158,11,0.45);color:#FCD34D;" data-action="undoLastRun">1-Click Undo</button>` : ''}
 						</div>
 					</div>
 					${reviewDiffs.length === 0
-						? '<div style="color:#94A3B8;font-size:11.5px;padding:6px 0;">No agent file edits recorded in this session yet.</div>'
+						? '<div style="margin:auto;text-align:center;color:#64748B;font-size:12px;max-width:300px;line-height:1.5;">No review diffs recorded in this session yet. File changes made by Nodal Agent will appear here for review and 1-click undo.</div>'
 						: `<div style="display:flex;flex-direction:column;gap:10px;">
 							${reviewDiffs.map(item => `
 								<div style="border:1px solid rgba(255,255,255,0.08);border-radius:9px;overflow:hidden;background:#070B10;">
 									<div style="padding:6px 10px;background:rgba(255,255,255,0.03);border-bottom:1px solid rgba(255,255,255,0.06);display:flex;align-items:center;justify-content:space-between;font-family:Consolas,monospace;font-size:11.5px;">
-										<span style="color:#E2E8F0;">${escapeHtml(item.path)}</span>
-										<span style="font-size:10px;color:${item.existedBefore ? '#38BDF8' : '#4ADE80'};">${item.existedBefore ? 'Modified' : 'Created'}</span>
+										<span style="color:#E2E8F0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(item.path)}</span>
+										<span style="font-size:10px;flex-shrink:0;color:${item.existedBefore ? '#38BDF8' : '#4ADE80'};">${item.existedBefore ? 'Modified' : 'Created'}</span>
 									</div>
 									<pre style="margin:0;padding:8px 10px;font-family:Consolas,monospace;font-size:11px;overflow-x:auto;line-height:1.45;">${item.diff.split('\n').map(line => {
 										const color = line.startsWith('+') && !line.startsWith('+++') ? '#4ADE80'
@@ -1789,6 +1739,60 @@ function renderRightDrawerBody(): string {
 								</div>
 							`).join('')}
 						</div>`
+					}
+				</div>
+
+				<div style="width:225px;min-width:175px;border-left:1px solid rgba(255,255,255,0.07);padding-left:8px;display:flex;flex-direction:column;gap:8px;overflow-y:auto;">
+					<div style="display:flex;align-items:center;justify-content:space-between;padding:2px 2px 6px;border-bottom:1px solid rgba(255,255,255,0.06);gap:4px;">
+						<div style="display:flex;align-items:center;gap:5px;min-width:0;">
+							<span style="font-size:10px;color:#64748B;text-transform:uppercase;letter-spacing:0.05em;">Git</span>
+							${gitState.isGitRepo && gitState.branch ? `<span style="font-size:9.5px;padding:1px 6px;border-radius:99px;background:rgba(34,197,94,0.14);color:#4ADE80;font-family:Consolas,monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(gitState.branch)}</span>` : ''}
+						</div>
+						<button class="nodal-icon-btn" style="width:22px;height:22px;" title="Refresh Git" data-action="refreshGit">${ICONS.search}</button>
+					</div>
+					${gitState.error ? `<div style="font-size:10.5px;color:#FCA5A5;">${escapeHtml(gitState.error)}</div>` : ''}
+					${!gitState.isGitRepo && !gitState.loading
+						? '<div style="font-size:11px;color:#64748B;padding:2px;">Not a Git repository.</div>'
+						: `
+						<form id="nodalGitCommitForm" style="display:flex;flex-direction:column;gap:6px;">
+							<input id="nodalGitCommitMsg" type="text" value="${escapeHtml(gitCommitMessageDraft)}" placeholder="Commit message..." style="width:100%;padding:6px 8px;border-radius:6px;border:1px solid rgba(255,255,255,0.1);background:#070B10;color:#F1F5F9;font-size:11px;outline:none;" />
+							<button type="submit" class="nodal-btn-green" style="width:100%;padding:5px 8px;font-size:11px;" ${gitCommitBusy ? 'disabled' : ''}>${gitCommitBusy ? 'Committing...' : 'Commit Changes'}</button>
+							${gitCommitFeedback ? `<div style="font-size:10.5px;color:#4ADE80;">${escapeHtml(gitCommitFeedback)}</div>` : ''}
+						</form>
+
+						<div style="display:flex;flex-direction:column;gap:3px;padding-top:4px;border-top:1px solid rgba(255,255,255,0.06);">
+							<div style="font-size:10px;color:#64748B;text-transform:uppercase;letter-spacing:0.05em;">Changes (${gitState.changes.length})</div>
+							${gitState.changes.length === 0
+								? '<div style="font-size:10.5px;color:#64748B;">Working tree clean.</div>'
+								: `<div style="display:flex;flex-direction:column;gap:2px;max-height:130px;overflow-y:auto;">
+									${gitState.changes.map(ch => `
+										<div style="display:flex;align-items:center;gap:6px;font-family:Consolas,monospace;font-size:10.5px;" title="${escapeHtml(ch.path)}">
+											<span style="min-width:16px;color:${ch.status.includes('?') || ch.status.includes('A') ? '#4ADE80' : ch.status.includes('D') ? '#F87171' : '#38BDF8'};font-weight:600;">${escapeHtml(ch.status)}</span>
+											<span style="color:#CBD5E1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(ch.path)}</span>
+										</div>
+									`).join('')}
+								</div>`
+							}
+						</div>
+
+						<div style="display:flex;flex-direction:column;gap:4px;padding-top:6px;border-top:1px solid rgba(255,255,255,0.06);flex:1;min-height:0;">
+							<div style="font-size:10px;color:#64748B;text-transform:uppercase;letter-spacing:0.05em;">Commits (${gitState.commits.length})</div>
+							${gitState.commits.length === 0
+								? '<div style="font-size:10.5px;color:#64748B;">No commits yet.</div>'
+								: `<div style="display:flex;flex-direction:column;gap:5px;overflow-y:auto;">
+									${gitState.commits.map(c => `
+										<div style="padding:5px 6px;border-radius:6px;background:rgba(255,255,255,0.02);border:1px solid rgba(255,255,255,0.05);display:flex;flex-direction:column;gap:2px;">
+											<div style="font-size:11px;color:#E2E8F0;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(c.subject)}">${escapeHtml(c.subject)}</div>
+											<div style="display:flex;align-items:center;justify-content:space-between;gap:4px;font-size:9.5px;color:#64748B;">
+												<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(c.relativeDate)}</span>
+												<span style="font-family:Consolas,monospace;color:#4ADE80;flex-shrink:0;">${escapeHtml(c.shortHash)}</span>
+											</div>
+										</div>
+									`).join('')}
+								</div>`
+							}
+						</div>
+						`
 					}
 				</div>
 			</div>
