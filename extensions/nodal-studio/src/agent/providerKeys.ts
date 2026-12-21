@@ -7,7 +7,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 
-export type DirectProviderId = 'gemini' | 'mistral' | 'groq' | 'openrouter';
+export type DirectProviderId = 'gemini' | 'mistral' | 'groq' | 'openrouter' | 'nvidia';
 
 export const NODAL_AUTO_MODEL_ID = 'nodal';
 
@@ -63,17 +63,22 @@ export const DIRECT_PROVIDERS: readonly DirectProviderInfo[] = [
 		secretKey: 'nodal.apiKey.openrouter',
 		placeholder: 'sk-or-v1-...',
 		defaultModel: 'openrouter/free'
+	},
+	{
+		id: 'nvidia',
+		label: 'NVIDIA NIM',
+		envVars: ['NVIDIA_API_KEY', 'NVIDIA_NIM_API_KEY'],
+		secretKey: 'nodal.apiKey.nvidia',
+		placeholder: 'nvapi-...',
+		defaultModel: 'nvidia/moonshotai/kimi-k3.1-pro'
 	}
 ] as const;
 
 export const NODAL_AUTO_CANDIDATES: readonly AutoRouteCandidate[] = [
 	{ provider: 'gemini', apiModelId: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite' },
-	{ provider: 'groq', apiModelId: 'qwen/qwen3-32b', label: 'Groq Qwen3 32B' },
 	{ provider: 'groq', apiModelId: 'openai/gpt-oss-20b', label: 'Groq GPT-OSS 20B' },
-	{ provider: 'mistral', apiModelId: 'mistral-large-latest', label: 'Mistral Large' },
-	{ provider: 'openrouter', apiModelId: 'openrouter/free', label: 'OpenRouter Free' },
-	{ provider: 'groq', apiModelId: 'llama-3.1-8b-instant', label: 'Groq Llama 3.1 8B' },
-	{ provider: 'openrouter', apiModelId: 'openrouter/auto', label: 'OpenRouter Auto' }
+	{ provider: 'mistral', apiModelId: 'mistral-small-latest', label: 'Mistral Small' },
+	{ provider: 'openrouter', apiModelId: 'openrouter/free', label: 'OpenRouter Free' }
 ] as const;
 
 export interface ResolvedModelRoute {
@@ -119,6 +124,9 @@ export function resolveDirectModelRoute(modelId: string): ResolvedModelRoute | n
 	if (lower.startsWith('openrouter/')) {
 		return { provider: 'openrouter', apiModelId: trimmed.slice('openrouter/'.length) };
 	}
+	if (lower.startsWith('nvidia/')) {
+		return { provider: 'nvidia', apiModelId: trimmed.slice('nvidia/'.length) };
+	}
 
 	return null;
 }
@@ -156,6 +164,9 @@ export function parseDotEnv(content: string): Record<string, string> {
 export class NodalProviderKeyManager implements vscode.Disposable {
 	private readonly cachedSecretValues = new Map<DirectProviderId, string>();
 	private readonly routeCooldownUntil = new Map<string, number>();
+	private readonly sessionUnavailableModels = new Map<string, string>();
+	private readonly validModelsByProvider = new Map<DirectProviderId, string[]>();
+	private readonly validationErrorByProvider = new Map<DirectProviderId, string>();
 	private readonly _onDidChange = new vscode.EventEmitter<void>();
 	public readonly onDidChange = this._onDidChange.event;
 	private readonly secretChangeSub?: vscode.Disposable;
@@ -292,6 +303,111 @@ export class NodalProviderKeyManager implements vscode.Disposable {
 		return null;
 	}
 
+	public markModelUnavailableForSession(provider: DirectProviderId, apiModelId: string, reason: string): void {
+		this.sessionUnavailableModels.set(`${provider}:${apiModelId}`, reason);
+	}
+
+	public isModelUnavailableForSession(provider: DirectProviderId, apiModelId: string): boolean {
+		return this.sessionUnavailableModels.has(`${provider}:${apiModelId}`);
+	}
+
+	public getSessionUnavailableReason(provider: DirectProviderId, apiModelId: string): string | undefined {
+		return this.sessionUnavailableModels.get(`${provider}:${apiModelId}`);
+	}
+
+	public getValidatedModelsSnapshot(): Record<string, { validIds: string[]; error?: string }> {
+		const out: Record<string, { validIds: string[]; error?: string }> = {};
+		for (const info of DIRECT_PROVIDERS) {
+			const validIds = this.validModelsByProvider.get(info.id);
+			const error = this.validationErrorByProvider.get(info.id);
+			if (validIds || error) {
+				out[info.id] = { validIds: validIds ? [...validIds] : [], error };
+			}
+		}
+		return out;
+	}
+
+	/**
+	 * Startup validation: calls each configured provider's list-models endpoint,
+	 * stores the returned valid IDs for Settings, and marks any configured model
+	 * not returned by the provider as unavailable for the session.
+	 */
+	public async validateConfiguredModelsOnStartup(): Promise<Record<string, { validIds: string[]; unavailable: string[]; error?: string }>> {
+		const report: Record<string, { validIds: string[]; unavailable: string[]; error?: string }> = {};
+		const providersToCheck: DirectProviderId[] = ['gemini', 'groq', 'openrouter', 'mistral'];
+
+		await Promise.all(providersToCheck.map(async provider => {
+			const resolved = await this.resolveKey(provider);
+			if (!resolved?.key) {
+				return;
+			}
+			const controller = new AbortController();
+			const timer = setTimeout(() => controller.abort(), 10_000);
+			try {
+				let ids: string[] = [];
+				if (provider === 'gemini') {
+					const resp = await fetch(
+						`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(resolved.key)}`,
+						{ method: 'GET', signal: controller.signal }
+					);
+					if (!resp.ok) {
+						throw new Error(`HTTP ${resp.status}`);
+					}
+					const data = await resp.json() as { models?: Array<{ name?: string }> };
+					ids = (data.models ?? [])
+						.map(m => (m.name || '').replace(/^models\//, '').trim())
+						.filter(Boolean);
+				} else {
+					const url = provider === 'groq'
+						? 'https://api.groq.com/openai/v1/models'
+						: provider === 'openrouter'
+							? 'https://openrouter.ai/api/v1/models'
+							: 'https://api.mistral.ai/v1/models';
+					const resp = await fetch(url, {
+						method: 'GET',
+						headers: { 'Authorization': `Bearer ${resolved.key}` },
+						signal: controller.signal
+					});
+					if (!resp.ok) {
+						throw new Error(`HTTP ${resp.status}`);
+					}
+					const data = await resp.json() as { data?: Array<{ id?: string }> };
+					ids = (data.data ?? [])
+						.map(m => (m.id || '').trim())
+						.filter(Boolean);
+				}
+
+				this.validModelsByProvider.set(provider, ids);
+				this.validationErrorByProvider.delete(provider);
+				const idSet = new Set(ids);
+				const unavailable: string[] = [];
+				for (const cand of NODAL_AUTO_CANDIDATES) {
+					if (cand.provider !== provider) {
+						continue;
+					}
+					// OpenRouter meta-router "openrouter/free" is a virtual alias not always listed in /models
+					if (provider === 'openrouter' && cand.apiModelId === 'openrouter/free') {
+						continue;
+					}
+					if (!idSet.has(cand.apiModelId)) {
+						this.markModelUnavailableForSession(provider, cand.apiModelId, 'Not returned by provider list-models endpoint');
+						unavailable.push(cand.apiModelId);
+					}
+				}
+				report[provider] = { validIds: ids, unavailable };
+			} catch (err) {
+				const msg = err instanceof Error ? err.message : String(err);
+				this.validationErrorByProvider.set(provider, msg);
+				report[provider] = { validIds: [], unavailable: [], error: msg };
+			} finally {
+				clearTimeout(timer);
+			}
+		}));
+
+		this._onDidChange.fire();
+		return report;
+	}
+
 	public markProviderFailed(provider: DirectProviderId, apiModelId?: string, cooldownMs = 60_000): void {
 		const key = apiModelId ? `${provider}:${apiModelId}` : provider;
 		this.routeCooldownUntil.set(key, Date.now() + cooldownMs);
@@ -313,8 +429,21 @@ export class NodalProviderKeyManager implements vscode.Disposable {
 		const coolingDown: Array<{ item: AutoRouteCandidate & { readonly apiKey: string }; until: number }> = [];
 
 		for (const candidate of NODAL_AUTO_CANDIDATES) {
+			if (this.isModelUnavailableForSession(candidate.provider, candidate.apiModelId)) {
+				continue;
+			}
 			const resolved = await this.resolveKey(candidate.provider);
 			if (!resolved?.key) {
+				continue;
+			}
+			// Never call an ID that was not returned by startup list-models validation
+			const validated = this.validModelsByProvider.get(candidate.provider);
+			if (
+				validated &&
+				validated.length > 0 &&
+				!(candidate.provider === 'openrouter' && candidate.apiModelId === 'openrouter/free') &&
+				!validated.includes(candidate.apiModelId)
+			) {
 				continue;
 			}
 			const item = { ...candidate, apiKey: resolved.key };

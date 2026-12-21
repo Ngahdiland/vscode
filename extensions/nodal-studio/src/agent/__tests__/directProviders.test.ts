@@ -200,4 +200,72 @@ describe('Direct Provider Clients (Gemini, Mistral, Groq, OpenRouter)', () => {
 			/empty response/i
 		);
 	});
+
+	it('replays Gemini raw parts unmodified (with thoughtSignature) and converts foreign tool calls to plain-text summary', async () => {
+		globalThis.fetch = (async () => makeSseResponse([
+			'data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"read_file","args":{"path":"a.ts"}},"thoughtSignature":"sig_abc_123"}]},"finishReason":"STOP"}]}'
+		])) as typeof fetch;
+
+		const res = await streamDirectProviderTurn({
+			provider: 'gemini',
+			apiModelId: 'gemini-3.5-flash-lite',
+			apiKey: 'test-key',
+			request: {
+				gatewayUrl: 'https://unused',
+				token: '',
+				model: 'gemini-3.5-flash-lite',
+				systemPrompt: 'sys',
+				messages: [{ role: 'user', content: 'read a.ts' }],
+				tools: [],
+				workspaceName: 'demo',
+				onDelta: () => { },
+				cancellationToken: makeFakeCancellationToken()
+			}
+		});
+		assert.equal(res.toolCalls[0].thoughtSignature, 'sig_abc_123');
+		assert.ok(res.geminiRawParts && res.geminiRawParts.length === 1);
+
+		const body = buildGeminiRequestBody(
+			'sys',
+			[
+				{ role: 'user', content: 'read a.ts' },
+				// Native Gemini turn -> replayed verbatim from geminiRawParts
+				{ role: 'assistant', content: '', toolCalls: res.toolCalls, geminiRawParts: res.geminiRawParts },
+				{ role: 'tool', content: '', toolResults: [{ toolCallId: res.toolCalls[0].id, name: 'read_file', ok: true, output: 'const a = 1;' }] },
+				// Foreign provider turn (no geminiRawParts) -> converted to plain text summary, NO invented placeholder
+				{ role: 'assistant', content: '', toolCalls: [{ id: 'foreign_1', name: 'list_files', input: {} }] },
+				{ role: 'tool', content: '', toolResults: [{ toolCallId: 'foreign_1', name: 'list_files', ok: true, output: ['a.ts'] }] }
+			],
+			[]
+		);
+		const contents = body.contents as Array<{ role: string; parts: Array<Record<string, unknown>> }>;
+		// Native Gemini functionCall part preserved unmodified with original signature
+		assert.equal(contents[1].parts[0].thoughtSignature, 'sig_abc_123');
+		// Foreign provider tool call converted to plain text (no functionCall, no invented placeholder)
+		assert.equal('functionCall' in contents[3].parts[0], false);
+		assert.match(String(contents[3].parts[0].text ?? ''), /Earlier tool step from another model/);
+		assert.match(String(contents[4].parts[0].text ?? ''), /Earlier tool results from another model/);
+	});
+
+	it('compacts older tool outputs for low-TPM providers like Groq', () => {
+		const bigOutput = 'x'.repeat(12000);
+		const body = buildOpenAICompatibleRequestBody(
+			'openai/gpt-oss-20b',
+			'sys',
+			[
+				{ role: 'user', content: 'step 1' },
+				{ role: 'assistant', content: '', toolCalls: [{ id: 'c1', name: 'read_file', input: { path: 'a.ts' } }] },
+				{ role: 'tool', content: '', toolResults: [{ toolCallId: 'c1', name: 'read_file', ok: true, output: bigOutput }] },
+				{ role: 'user', content: 'step 2' },
+				{ role: 'assistant', content: 'working' },
+				{ role: 'user', content: 'step 3' },
+				{ role: 'assistant', content: 'almost done' }
+			],
+			NODAL_CORE_TOOLS.slice(0, 2),
+			{ compactForLowTpm: true }
+		);
+		const msgs = body.messages as Array<{ role: string; content: string }>;
+		const toolMsg = msgs.find(m => m.role === 'tool')!;
+		assert.ok(toolMsg.content.length < 700, `Expected compacted older tool output, got ${toolMsg.content.length}`);
+	});
 });

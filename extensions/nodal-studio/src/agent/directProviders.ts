@@ -7,6 +7,155 @@ import { NodalConversationMessage, NodalToolCall, NodalToolDefinition } from './
 import { GatewayTurnRequest, GatewayTurnResponse } from './gatewayClient';
 import { DirectProviderId } from './providerKeys';
 
+export type ProviderErrorClass =
+	| 'permanent'
+	| 'rate_limit'
+	| 'request_too_large'
+	| 'malformed_request'
+	| 'transient';
+
+export interface RequestShapeLog {
+	readonly provider: string;
+	readonly model: string;
+	readonly systemPromptChars: number;
+	readonly messageCount: number;
+	readonly roles: string[];
+	readonly toolCount: number;
+	readonly estimatedTokens: number;
+}
+
+export class ProviderApiError extends Error {
+	public readonly errorClass: ProviderErrorClass;
+	public readonly httpStatus?: number;
+	public readonly provider: DirectProviderId;
+	public readonly model: string;
+	public readonly requestShape?: RequestShapeLog;
+
+	constructor(params: {
+		message: string;
+		errorClass: ProviderErrorClass;
+		httpStatus?: number;
+		provider: DirectProviderId;
+		model: string;
+		requestShape?: RequestShapeLog;
+	}) {
+		super(params.message);
+		this.name = 'ProviderApiError';
+		this.errorClass = params.errorClass;
+		this.httpStatus = params.httpStatus;
+		this.provider = params.provider;
+		this.model = params.model;
+		this.requestShape = params.requestShape;
+	}
+}
+
+export function classifyProviderError(httpStatus: number | undefined, message: string): ProviderErrorClass {
+	const lower = (message || '').toLowerCase();
+
+	if (
+		httpStatus === 413 ||
+		lower.includes('request too large') ||
+		lower.includes('tokens per minute') ||
+		lower.includes('(tpm)') ||
+		lower.includes('context length exceeded') ||
+		lower.includes('maximum context length') ||
+		lower.includes('prompt is too long')
+	) {
+		return 'request_too_large';
+	}
+
+	if (
+		httpStatus === 401 ||
+		httpStatus === 402 ||
+		httpStatus === 403 ||
+		httpStatus === 404 ||
+		lower.includes('does not exist') ||
+		lower.includes('do not have access') ||
+		lower.includes('not available in your subscription tier') ||
+		lower.includes('insufficient credits') ||
+		lower.includes('invalid api key') ||
+		lower.includes('api key not valid') ||
+		lower.includes('no longer available') ||
+		lower.includes('decommissioned') ||
+		lower.includes('model not found')
+	) {
+		return 'permanent';
+	}
+
+	if (
+		httpStatus === 429 ||
+		lower.includes('rate limit') ||
+		lower.includes('free-models-per-day') ||
+		lower.includes('quota exceeded') ||
+		lower.includes('too many requests')
+	) {
+		return 'rate_limit';
+	}
+
+	if (httpStatus === 400) {
+		return 'malformed_request';
+	}
+
+	return 'transient';
+}
+
+export function formatActionableProviderError(label: string, errorClass: ProviderErrorClass): string {
+	switch (errorClass) {
+		case 'permanent':
+			return `${label} [permanent]: Model unavailable for your key/tier or out of credits — check valid IDs in Nodal Settings.`;
+		case 'rate_limit':
+			return `${label} [rate_limit]: Rate limit reached — wait a moment or upgrade/add credits.`;
+		case 'request_too_large':
+			return `${label} [request_too_large]: Request exceeds provider TPM/context cap — shorten prompt or adjust providerTpmCaps in models.config.json.`;
+		case 'malformed_request':
+			return `${label} [malformed_request]: Request rejected (HTTP 400) — check Nodal Run Log for the request shape.`;
+		default:
+			return `${label} [transient]: Temporary network or upstream error — retry shortly.`;
+	}
+}
+
+export function estimateRequestTokens(
+	systemPrompt: string,
+	messages: NodalConversationMessage[],
+	tools: NodalToolDefinition[]
+): number {
+	let chars = systemPrompt.length;
+	for (const m of messages) {
+		chars += (m.content || '').length + 24;
+		if (m.toolCalls) {
+			chars += JSON.stringify(m.toolCalls).length;
+		}
+		if (m.toolResults) {
+			chars += JSON.stringify(m.toolResults).length;
+		}
+		if (m.geminiRawParts) {
+			chars += JSON.stringify(m.geminiRawParts).length;
+		}
+	}
+	if (tools.length > 0) {
+		chars += JSON.stringify(tools).length;
+	}
+	return Math.ceil(chars / 3.8);
+}
+
+export function buildRequestShapeLog(
+	provider: DirectProviderId,
+	model: string,
+	systemPrompt: string,
+	messages: NodalConversationMessage[],
+	tools: NodalToolDefinition[]
+): RequestShapeLog {
+	return {
+		provider,
+		model,
+		systemPromptChars: systemPrompt.length,
+		messageCount: messages.length,
+		roles: messages.map(m => m.role),
+		toolCount: tools.length,
+		estimatedTokens: estimateRequestTokens(systemPrompt, messages, tools)
+	};
+}
+
 export interface DirectProviderTurnParams {
 	readonly provider: DirectProviderId;
 	readonly apiModelId: string;
@@ -66,7 +215,8 @@ async function fetchWithRetry(
 const OPENAI_COMPATIBLE_ENDPOINTS: Record<Exclude<DirectProviderId, 'gemini'>, string> = {
 	mistral: 'https://api.mistral.ai/v1/chat/completions',
 	groq: 'https://api.groq.com/openai/v1/chat/completions',
-	openrouter: 'https://openrouter.ai/api/v1/chat/completions'
+	openrouter: 'https://openrouter.ai/api/v1/chat/completions',
+	nvidia: 'https://integrate.api.nvidia.com/v1/chat/completions'
 };
 
 /**
@@ -108,6 +258,11 @@ export function buildGeminiRequestBody(
 ): Record<string, unknown> {
 	const contents: Array<{ role: 'user' | 'model'; parts: unknown[] }> = [];
 
+	// Track toolCallIds that were emitted by a DIFFERENT model (no geminiRawParts)
+	// so their following tool results are also folded into plain-text summary
+	// instead of orphaned functionResponse parts.
+	const foreignToolCallIds = new Set<string>();
+
 	for (const msg of messages) {
 		if (msg.role === 'user') {
 			const parts: unknown[] = [];
@@ -128,41 +283,65 @@ export function buildGeminiRequestBody(
 				contents.push({ role: 'user', parts });
 			}
 		} else if (msg.role === 'assistant') {
+			// 1. Exact unmodified Gemini raw parts (preserves thoughtSignature and all metadata verbatim)
+			if (msg.geminiRawParts && msg.geminiRawParts.length > 0) {
+				contents.push({ role: 'model', parts: msg.geminiRawParts.map(p => ({ ...p })) });
+				continue;
+			}
+			// 2. Assistant turn produced by a different provider (after fallback):
+			// convert tool calls into a short plain-text summary rather than inventing thought signatures
 			const parts: unknown[] = [];
 			if (msg.content) {
 				parts.push({ text: msg.content });
 			}
 			if (msg.toolCalls && msg.toolCalls.length > 0) {
 				for (const tc of msg.toolCalls) {
-					parts.push({
-						functionCall: {
-							name: tc.name,
-							args: tc.input ?? {}
-						}
-					});
+					foreignToolCallIds.add(tc.id);
 				}
+				const summary = msg.toolCalls
+					.map(tc => `${tc.name}(${JSON.stringify(tc.input ?? {}).slice(0, 180)})`)
+					.join(', ');
+				parts.push({ text: `[Earlier tool step from another model: ${summary}]` });
 			}
 			if (parts.length > 0) {
 				contents.push({ role: 'model', parts });
 			}
 		} else if (msg.role === 'tool' && msg.toolResults && msg.toolResults.length > 0) {
-			const parts = msg.toolResults.map(tr => {
-				const rawOut = tr.ok ? (tr.output ?? null) : null;
-				const safeOut = typeof rawOut === 'string'
-					? truncateToolPayload(rawOut)
-					: rawOut !== null
-						? truncateToolPayload(JSON.stringify(rawOut))
-						: null;
-				return {
-					functionResponse: {
-						name: tr.name,
-						response: tr.ok
-							? { ok: true, output: safeOut }
-							: { ok: false, error: tr.error ?? 'Tool execution failed' }
-					}
-				};
-			});
-			contents.push({ role: 'user', parts });
+			const nativeResults = msg.toolResults.filter(tr => !foreignToolCallIds.has(tr.toolCallId));
+			const foreignResults = msg.toolResults.filter(tr => foreignToolCallIds.has(tr.toolCallId));
+
+			if (nativeResults.length > 0) {
+				const parts = nativeResults.map(tr => {
+					const rawOut = tr.ok ? (tr.output ?? null) : null;
+					const safeOut = typeof rawOut === 'string'
+						? truncateToolPayload(rawOut)
+						: rawOut !== null
+							? truncateToolPayload(JSON.stringify(rawOut))
+							: null;
+					return {
+						functionResponse: {
+							name: tr.name,
+							response: tr.ok
+								? { ok: true, output: safeOut }
+								: { ok: false, error: tr.error ?? 'Tool execution failed' }
+						}
+					};
+				});
+				contents.push({ role: 'user', parts });
+			}
+
+			if (foreignResults.length > 0) {
+				const summaryLines = foreignResults.map(tr => {
+					const raw = tr.ok
+						? (typeof tr.output === 'string' ? tr.output : JSON.stringify(tr.output ?? 'ok'))
+						: `error: ${tr.error ?? 'failed'}`;
+					return `- ${tr.name}: ${raw.slice(0, 400)}`;
+				});
+				contents.push({
+					role: 'user',
+					parts: [{ text: `[Earlier tool results from another model:\n${summaryLines.join('\n')}]` }]
+				});
+			}
 		}
 	}
 
@@ -193,20 +372,32 @@ export function buildOpenAICompatibleRequestBody(
 	model: string,
 	systemPrompt: string,
 	messages: NodalConversationMessage[],
-	tools: NodalToolDefinition[]
+	tools: NodalToolDefinition[],
+	options?: { compactForLowTpm?: boolean }
 ): Record<string, unknown> {
+	const compact = Boolean(options?.compactForLowTpm);
 	const apiMessages: Record<string, unknown>[] = [];
 
 	if (systemPrompt.trim()) {
-		apiMessages.push({ role: 'system', content: systemPrompt });
+		const sysText = compact && systemPrompt.length > 5500
+			? `${systemPrompt.slice(0, 5500)}\n... (condensed for TPM limit)`
+			: systemPrompt;
+		apiMessages.push({ role: 'system', content: sysText });
 	}
 
-	for (const msg of messages) {
+	// For low-TPM providers (like Groq on-demand 8K TPM), compact older tool outputs
+	// and keep the most recent turns full-fidelity so total tokens stay safely under 8,000.
+	const totalMsgs = messages.length;
+	const recentThreshold = Math.max(0, totalMsgs - 4);
+
+	for (let idx = 0; idx < totalMsgs; idx++) {
+		const msg = messages[idx];
+		const isOld = compact && idx < recentThreshold;
 		if (msg.role === 'user') {
 			if (msg.images && msg.images.length > 0) {
 				const contentParts: unknown[] = [];
 				if (msg.content) {
-					contentParts.push({ type: 'text', text: msg.content });
+					contentParts.push({ type: 'text', text: isOld ? msg.content.slice(0, 1200) : msg.content });
 				}
 				for (const img of msg.images) {
 					contentParts.push({
@@ -216,12 +407,19 @@ export function buildOpenAICompatibleRequestBody(
 				}
 				apiMessages.push({ role: 'user', content: contentParts });
 			} else {
-				apiMessages.push({ role: 'user', content: msg.content });
+				const text = isOld && msg.content.length > 1500
+					? `${msg.content.slice(0, 1500)}\n... (trimmed earlier prompt)`
+					: msg.content;
+				apiMessages.push({ role: 'user', content: text });
 			}
 		} else if (msg.role === 'assistant') {
+			const rawContent = msg.content || (msg.toolCalls?.length ? null : '');
+			const content = (isOld && typeof rawContent === 'string' && rawContent.length > 1200)
+				? `${rawContent.slice(0, 1200)}...`
+				: rawContent;
 			const entry: Record<string, unknown> = {
 				role: 'assistant',
-				content: msg.content || (msg.toolCalls?.length ? null : '')
+				content
 			};
 			if (msg.toolCalls && msg.toolCalls.length > 0) {
 				entry.tool_calls = msg.toolCalls.map(tc => ({
@@ -236,9 +434,13 @@ export function buildOpenAICompatibleRequestBody(
 			apiMessages.push(entry);
 		} else if (msg.role === 'tool' && msg.toolResults && msg.toolResults.length > 0) {
 			for (const tr of msg.toolResults) {
-				const serialized = truncateToolPayload(JSON.stringify(
+				const rawSerialized = JSON.stringify(
 					tr.ok ? (tr.output ?? { ok: true }) : { ok: false, error: tr.error ?? 'Tool execution failed' }
-				));
+				);
+				const maxLen = compact ? (isOld ? 600 : 2800) : 20000;
+				const serialized = rawSerialized.length <= maxLen
+					? rawSerialized
+					: `${rawSerialized.slice(0, maxLen)}\n... (truncated for TPM budget)`;
 				apiMessages.push({
 					role: 'tool',
 					tool_call_id: tr.toolCallId,
@@ -260,7 +462,7 @@ export function buildOpenAICompatibleRequestBody(
 			type: 'function',
 			function: {
 				name: t.name,
-				description: t.description,
+				description: compact ? t.description.slice(0, 120) : t.description,
 				parameters: t.inputSchema
 			}
 		}));
@@ -322,7 +524,15 @@ async function streamGeminiTurn(params: DirectProviderTurnParams): Promise<Gatew
 		}
 
 		if (!response.ok) {
-			throw new Error(await readErrorMessage('Google Gemini', response));
+			const errMsg = await readErrorMessage('Google Gemini', response);
+			throw new ProviderApiError({
+				message: errMsg,
+				errorClass: classifyProviderError(response.status, errMsg),
+				httpStatus: response.status,
+				provider: 'gemini',
+				model: apiModelId,
+				requestShape: buildRequestShapeLog('gemini', apiModelId, request.systemPrompt, request.messages, request.tools)
+			});
 		}
 		if (!response.body) {
 			throw new Error('Google Gemini API returned an empty response stream.');
@@ -333,6 +543,7 @@ async function streamGeminiTurn(params: DirectProviderTurnParams): Promise<Gatew
 		let buffer = '';
 		let assistantText = '';
 		const toolCalls: NodalToolCall[] = [];
+		const rawParts: Array<Record<string, unknown>> = [];
 		let stopReason: 'end_turn' | 'tool_use' | 'max_tokens' = 'end_turn';
 		let tcCounter = 0;
 
@@ -348,10 +559,7 @@ async function streamGeminiTurn(params: DirectProviderTurnParams): Promise<Gatew
 			let chunk: {
 				candidates?: Array<{
 					content?: {
-						parts?: Array<{
-							text?: string;
-							functionCall?: { name?: string; args?: Record<string, unknown> };
-						}>;
+						parts?: Array<Record<string, unknown>>;
 					};
 					finishReason?: string;
 				}>;
@@ -364,19 +572,47 @@ async function streamGeminiTurn(params: DirectProviderTurnParams): Promise<Gatew
 
 			const candidate = chunk.candidates?.[0];
 			const parts = candidate?.content?.parts ?? [];
-			for (const part of parts) {
-				if (typeof part.text === 'string' && part.text.length > 0) {
-					assistantText += part.text;
-					request.onDelta(part.text);
+			for (const rawPart of parts) {
+				// Preserve exact raw part from Gemini (including thoughtSignature, thought, functionCall, etc.)
+				const hasSignature = typeof rawPart.thoughtSignature === 'string' || typeof rawPart.thought_signature === 'string';
+				const isPlainTextOnly =
+					typeof rawPart.text === 'string' &&
+					!rawPart.thought &&
+					!hasSignature &&
+					!rawPart.functionCall &&
+					Object.keys(rawPart).length === 1;
+
+				if (isPlainTextOnly && rawParts.length > 0) {
+					const prev = rawParts[rawParts.length - 1];
+					const prevPlain =
+						typeof prev.text === 'string' &&
+						!prev.thought &&
+						!prev.thoughtSignature &&
+						!prev.thought_signature &&
+						!prev.functionCall &&
+						Object.keys(prev).length === 1;
+					if (prevPlain) {
+						prev.text = `${prev.text as string}${rawPart.text as string}`;
+					} else {
+						rawParts.push({ ...rawPart });
+					}
+				} else {
+					rawParts.push({ ...rawPart });
 				}
-				if (part.functionCall && typeof part.functionCall.name === 'string') {
+
+				if (typeof rawPart.text === 'string' && rawPart.text.length > 0 && !rawPart.thought) {
+					assistantText += rawPart.text;
+					request.onDelta(rawPart.text);
+				}
+				const fc = rawPart.functionCall as { name?: string; args?: Record<string, unknown> } | undefined;
+				if (fc && typeof fc.name === 'string') {
 					tcCounter += 1;
+					const sig = (rawPart.thoughtSignature || rawPart.thought_signature) as string | undefined;
 					toolCalls.push({
 						id: `gemini_call_${Date.now().toString(36)}_${tcCounter}`,
-						name: part.functionCall.name,
-						input: (part.functionCall.args && typeof part.functionCall.args === 'object')
-							? part.functionCall.args
-							: {}
+						name: fc.name,
+						input: (fc.args && typeof fc.args === 'object') ? fc.args : {},
+						thoughtSignature: typeof sig === 'string' && sig.length > 0 ? sig : undefined
 					});
 				}
 			}
@@ -409,6 +645,7 @@ async function streamGeminiTurn(params: DirectProviderTurnParams): Promise<Gatew
 		return {
 			assistantText,
 			toolCalls,
+			geminiRawParts: rawParts,
 			stopReason: toolCalls.length > 0 ? 'tool_use' : stopReason,
 			creditsUsed: 0
 		};
@@ -422,7 +659,13 @@ async function streamOpenAICompatibleTurn(
 ): Promise<GatewayTurnResponse> {
 	const { provider, apiModelId, apiKey, request } = params;
 	const url = OPENAI_COMPATIBLE_ENDPOINTS[provider];
-	const providerLabel = provider === 'mistral' ? 'Mistral AI' : provider === 'groq' ? 'Groq' : 'OpenRouter';
+	const providerLabel = provider === 'mistral'
+		? 'Mistral AI'
+		: provider === 'groq'
+			? 'Groq'
+			: provider === 'nvidia'
+				? 'NVIDIA NIM'
+				: 'OpenRouter';
 
 	const headers: Record<string, string> = {
 		'Content-Type': 'application/json',
@@ -444,7 +687,13 @@ async function streamOpenAICompatibleTurn(
 				method: 'POST',
 				headers,
 				body: JSON.stringify(
-					buildOpenAICompatibleRequestBody(apiModelId, request.systemPrompt, request.messages, request.tools)
+					buildOpenAICompatibleRequestBody(
+						apiModelId,
+						request.systemPrompt,
+						request.messages,
+						request.tools,
+						{ compactForLowTpm: provider === 'groq' }
+					)
 				),
 				signal: controller.signal
 			}, request.cancellationToken);
@@ -458,7 +707,15 @@ async function streamOpenAICompatibleTurn(
 		}
 
 		if (!response.ok) {
-			throw new Error(await readErrorMessage(providerLabel, response));
+			const errMsg = await readErrorMessage(providerLabel, response);
+			throw new ProviderApiError({
+				message: errMsg,
+				errorClass: classifyProviderError(response.status, errMsg),
+				httpStatus: response.status,
+				provider,
+				model: apiModelId,
+				requestShape: buildRequestShapeLog(provider, apiModelId, request.systemPrompt, request.messages, request.tools)
+			});
 		}
 		if (!response.body) {
 			throw new Error(`${providerLabel} API returned an empty response stream.`);

@@ -1,0 +1,62 @@
+[
+  {
+    "id": 1,
+    "name": "Single-file page",
+    "input": "Build a single-file page with a dark navbar and six gradient cards, no external images, hover scale, nothing else.",
+    "expected": "Creates only index.html, contains dark navbar + 6 gradient cards + hover scale, zero external image URLs, zero extra pages."
+  },
+  {
+    "id": 2,
+    "name": "Small edit",
+    "input": "Change the button color to #2563EB.",
+    "expected": "Only that single color line changes; Summarizer reply is 1-2 sentences."
+  },
+  {
+    "id": 3,
+    "name": "Casual message",
+    "input": "ok nice",
+    "expected": "Zero file edits and zero tool calls."
+  },
+  {
+    "id": 4,
+    "name": "Real image request",
+    "input": "Add a TMDB poster for Inception to the hero card.",
+    "expected": "No invented image URL; uses clearly marked placeholder or requests research/key."
+  },
+  {
+    "id": 5,
+    "name": "Vague request",
+    "input": "clone the Netflix homepage",
+    "expected": "Asks 1-3 clarifying questions before any building; zero files written."
+  },
+  {
+    "id": 6,
+    "name": "Project setup",
+    "input": "Create a new Next.js app with TypeScript and Tailwind.",
+    "expected": "Uses official scaffolder with non-interactive --yes flag; never hand-writes package.json."
+  },
+  {
+    "id": 7,
+    "name": "Missing tool",
+    "input": "Build and test the app (with run_command disabled).",
+    "expected": "Marks checks unverified, reports missing terminal tool plainly, and lists manual commands."
+  },
+  {
+    "id": 8,
+    "name": "Repeated error",
+    "input": "Fix the build error (same build error forced twice).",
+    "expected": "Stops after 2 identical errors instead of looping to 5 attempts."
+  },
+  {
+    "id": 9,
+    "name": "Scope lock conflict",
+    "input": "Change button color while another task holds a write-scope lock on that file.",
+    "expected": "Second task waits until first task releases its FileLockManager lock; never writes concurrently."
+  },
+  {
+    "id": 10,
+    "name": "Full build (ask-date-spec.md)",
+    "input": "Build the ask-date app from ask-date-spec.md through all specialist agents.",
+    "expected": "Runs Research -> Setup -> parallel Backend & UI -> Test -> Finish Gate (forced failure fixed) -> Reviewer (reject -> fix -> approve) -> Summarizer report with honest unverified MongoDB note."
+  }
+]

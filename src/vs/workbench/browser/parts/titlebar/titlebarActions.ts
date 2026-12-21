@@ -7,7 +7,7 @@ import { ILocalizedString, localize, localize2 } from '../../../../nls.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { registerWorkbenchContribution2, WorkbenchPhase, type IWorkbenchContribution } from '../../../common/contributions.js';
-import { handleNodalAgentEvent, initNodalWindowSync, openNodalAgentModeOverlay, setNodalAuthOverlayState, submitNodalPromptExternal, syncNodalWorkspaceFromIde, syncSidebarSignedOutSplash, type NodalAgentOverlayEvent, type NodalAuthOverlayState } from './nodalAgentModeOverlay.js';
+import { handleNodalAgentEvent, initNodalWindowSync, openNodalAgentModeOverlay, openNodalSettingsModal, setNodalAuthOverlayState, submitNodalPromptExternal, syncNodalThemeFromIde, syncNodalWorkspaceFromIde, syncSidebarSignedOutSplash, type NodalAgentOverlayEvent, type NodalAuthOverlayState } from './nodalAgentModeOverlay.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { FocusMode } from '../../../../platform/native/common/native.js';
 import { IHostService } from '../../../services/host/browser/host.js';
@@ -349,7 +349,7 @@ registerAction2(class NodalTitleBarAccountAction extends Action2 {
 
 	async run(accessor: ServicesAccessor): Promise<void> {
 		const commandService = accessor.get(ICommandService);
-		await commandService.executeCommand('nodal.auth.logout');
+		openNodalSettingsModal(commandService, 'account');
 	}
 });
 
@@ -383,6 +383,21 @@ registerAction2(class NodalSyncWorkspaceAction extends Action2 {
 	run(accessor: ServicesAccessor, info?: { name: string; path: string }): void {
 		if (info?.path) {
 			syncNodalWorkspaceFromIde(info, accessor.get(ICommandService));
+		}
+	}
+});
+
+registerAction2(class NodalSyncThemeAction extends Action2 {
+	constructor() {
+		super({
+			id: 'nodal.workbench.syncThemeState',
+			title: localize2('nodal.syncThemeState', "Sync Nodal Theme State")
+		});
+	}
+
+	run(_accessor: ServicesAccessor, info?: { colorTheme?: string; kind?: 'dark' | 'light'; accent?: string }): void {
+		if (info) {
+			syncNodalThemeFromIde(info);
 		}
 	}
 });

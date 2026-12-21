@@ -72,15 +72,23 @@ function openNodalSettingsPanel(
 		const mode = config.get<string>('agent.mode', 'large');
 		const viewMode = config.get<string>('canvas.defaultViewMode', 'split');
 		const keyStatuses = providerKeyManager ? await providerKeyManager.getStatus() : [];
+		const validatedModels = providerKeyManager ? providerKeyManager.getValidatedModelsSnapshot() : {};
 		const apiKeysHtml = keyStatuses.map(k => {
 			const statusText = k.configured
 				? `Configured (${k.source === 'secretStorage' ? 'SecretStorage' : k.source === 'env' ? 'Env var' : '.env.local'})`
 				: `Not set (${k.envVar})`;
 			const statusColor = k.configured ? '#22C55E' : '#8FA396';
+			const valInfo = validatedModels[k.id];
+			const modelsLine = valInfo
+				? (valInfo.error
+					? `<div class="meta" style="color:#F59E0B;">Model check: ${escapeHtml(valInfo.error)}</div>`
+					: `<div class="meta" style="color:#94A3B8;">Valid IDs (${valInfo.validIds.length}): ${escapeHtml(valInfo.validIds.slice(0, 6).join(', '))}${valInfo.validIds.length > 6 ? ', ...' : ''}</div>`)
+				: '';
 			return `<div class="row" style="justify-content:space-between; padding:8px 0; border-bottom:1px solid #1F2A22;">
 				<div>
 					<strong>${escapeHtml(k.label)}</strong>
 					<div class="meta" style="color:${statusColor};">${escapeHtml(statusText)}</div>
+					${modelsLine}
 				</div>
 				<div class="row">
 					<button onclick="send('setApiKey', '${escapeHtml(k.id)}')">${k.configured ? 'Update Key' : 'Set Key'}</button>

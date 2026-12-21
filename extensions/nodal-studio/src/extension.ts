@@ -14,8 +14,17 @@ const execFileAsync = promisify(execFile);
 import { NodalLocalToolRunner } from './agent/localToolRunner';
 import { NodalConversationMessage, HighlightedElementContext } from './agent/agentTypes';
 import { runNodalAgentLoop } from './agent/nodalAgentLoop';
-import { ModelUnreachableError } from './agent/gatewayClient';
+import { ModelUnreachableError, streamGatewayTurn } from './agent/gatewayClient';
 import { DirectProviderId, NodalProviderKeyManager, registerProviderKeyManager } from './agent/providerKeys';
+import { NodalProcessManager } from './agent/processManager';
+import {
+	getProjectMemoryPaths,
+	getSharedProjectMemory,
+	readProjectState,
+	resetProjectMemory
+} from './agent/projectMemory';
+import { getSharedRunLog } from './agent/runLog';
+import { classifyUserMessage } from './agent/multiAgent/orchestrator';
 import { MemoryScope, UserMemoryStore } from './agent/userMemory';
 import { resolveElementSource } from './agent/sourceMapper';
 import { NodalSafetyWall, PermissionDecision } from './agent/safetyWall';
@@ -41,12 +50,17 @@ export function activate(context: vscode.ExtensionContext): void {
 	const authService = new DacdraftAuthService(context);
 	const providerKeyManager = new NodalProviderKeyManager(context.secrets, context.extensionPath);
 	registerProviderKeyManager(providerKeyManager);
+	void providerKeyManager.validateConfiguredModelsOnStartup();
 	const userMemoryStore = new UserMemoryStore(context.globalStorageUri.fsPath);
 	const updaterService = new NodalUpdaterService(context);
 	const voiceController = new NodalVoiceController(context);
 	const snapshotManager = new NodalSnapshotManager();
 	const safetyWall = new NodalSafetyWall();
 	const tierCoordinator = new NodalTierCoordinator();
+	const runLogChannel = vscode.window.createOutputChannel('Nodal Run Log');
+	const sharedRunLog = getSharedRunLog();
+	sharedRunLog.attachSink({ appendLine: line => runLogChannel.appendLine(line) });
+	const processManager = new NodalProcessManager(sharedRunLog);
 	const agentUiController = new NodalAgentUiController(
 		context,
 		authService,
@@ -87,6 +101,231 @@ export function activate(context: vscode.ExtensionContext): void {
 		voiceController,
 		subagentsFileDecorations,
 		{ dispose: () => subagentsRuntime.dispose() },
+		{ dispose: () => processManager.stopAll() },
+		{
+			dispose: () => {
+				const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+				if (root) {
+					void getSharedProjectMemory(root).markRunningTasksInterrupted();
+				}
+			}
+		},
+		runLogChannel,
+		vscode.commands.registerCommand('nodal.openRunLog', () => runLogChannel.show(true)),
+		vscode.commands.registerCommand('nodal.generateCommitMessage', async (scmSourceControl?: { rootUri?: vscode.Uri }) => {
+			type GitRepo = { rootUri: vscode.Uri; inputBox: { value: string } };
+			type GitApi = { repositories: GitRepo[] };
+			const gitExt = vscode.extensions.getExtension<{ getAPI(version: number): GitApi }>('vscode.git');
+			const gitApi = gitExt ? (gitExt.isActive ? gitExt.exports : await gitExt.activate())?.getAPI(1) : undefined;
+			const targetRoot = scmSourceControl?.rootUri?.fsPath
+				?? gitApi?.repositories?.[0]?.rootUri?.fsPath
+				?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+			if (!targetRoot) {
+				void vscode.window.showWarningMessage('Open a Git repository first to generate a commit message.');
+				return;
+			}
+			const repo = gitApi?.repositories?.find(r => r.rootUri.fsPath.toLowerCase() === targetRoot.toLowerCase())
+				?? gitApi?.repositories?.[0];
+
+			await vscode.window.withProgress(
+				{ location: vscode.ProgressLocation.SourceControl, title: 'Generating commit message with Nodal...' },
+				async (_progress, token) => {
+					let diffText = '';
+					let statText = '';
+					try {
+						const staged = await execAsync('git diff --cached', { cwd: targetRoot, maxBuffer: 2 * 1024 * 1024 });
+						diffText = staged.stdout.trim();
+						const stagedStat = await execAsync('git diff --cached --stat', { cwd: targetRoot, maxBuffer: 512 * 1024 });
+						statText = stagedStat.stdout.trim();
+						if (!diffText) {
+							const unstaged = await execAsync('git diff', { cwd: targetRoot, maxBuffer: 2 * 1024 * 1024 });
+							diffText = unstaged.stdout.trim();
+							const statusOut = await execAsync('git status --short', { cwd: targetRoot, maxBuffer: 512 * 1024 });
+							statText = statusOut.stdout.trim();
+						}
+					} catch (err) {
+						const msg = err instanceof Error ? err.message : String(err);
+						void vscode.window.showWarningMessage(`Could not read git diff: ${msg}`);
+						return;
+					}
+
+					if (!diffText && !statText) {
+						void vscode.window.showInformationMessage('No staged or modified changes found to summarize.');
+						return;
+					}
+
+					let generated = '';
+					try {
+						const session = authService.getSession();
+						const endpoints = getDacdraftCloudEndpoints();
+						const res = await streamGatewayTurn({
+							gatewayUrl: `${endpoints.siteUrl}/api/agent`,
+							token: session?.token || 'dev-local-session',
+							model: 'nodal',
+							systemPrompt: 'You write concise Git Conventional Commit messages. Output ONLY the single commit message (subject line <= 72 chars, optional short body if needed). No quotes, no markdown fences, no emojis.',
+							messages: [{
+								role: 'user',
+								content: `Write a commit message for these changes:\n\nSummary:\n${statText.slice(0, 1500)}\n\nDiff:\n${diffText.slice(0, 5000)}`
+							}],
+							tools: [],
+							workspaceName: path.basename(targetRoot),
+							onDelta: () => { },
+							cancellationToken: token
+						});
+						generated = res.assistantText.replace(/^```[\w-]*\n?|\n?```$/g, '').replace(/^["']|["']$/g, '').trim();
+					} catch {
+						// Clean deterministic fallback if all AI providers are temporarily unavailable
+						const changedNames = statText
+							.split(/\r?\n/)
+							.map(l => l.trim().replace(/^[A-Z?]{1,2}\s+/, '').split('|')[0].trim())
+							.filter(Boolean)
+							.slice(0, 3)
+							.map(f => path.basename(f));
+						generated = changedNames.length > 0
+							? `chore: update ${changedNames.join(', ')}`
+							: 'chore: update workspace files';
+					}
+
+					if (generated) {
+						if (repo?.inputBox) {
+							repo.inputBox.value = generated;
+						} else {
+							await vscode.env.clipboard.writeText(generated);
+							void vscode.window.showInformationMessage(`Commit message copied: ${generated}`);
+						}
+					}
+				}
+			);
+		}),
+		vscode.commands.registerCommand('nodal.internal.applyThemeSync', async (payload?: { colorTheme?: string; accent?: string }) => {
+			if (!payload) {
+				return;
+			}
+			const wbConfig = vscode.workspace.getConfiguration('workbench');
+			if (payload.colorTheme) {
+				await wbConfig.update('colorTheme', payload.colorTheme, vscode.ConfigurationTarget.Global);
+			}
+			if (payload.accent) {
+				const cur = wbConfig.get<Record<string, unknown>>('colorCustomizations', {});
+				await wbConfig.update('colorCustomizations', {
+					...cur,
+					'focusBorder': payload.accent,
+					'button.background': payload.accent,
+					'activityBarBadge.background': payload.accent,
+					'textLink.foreground': payload.accent
+				}, vscode.ConfigurationTarget.Global);
+			}
+		}),
+		vscode.window.onDidChangeActiveColorTheme(theme => {
+			const wbConfig = vscode.workspace.getConfiguration('workbench');
+			const colorTheme = wbConfig.get<string>('colorTheme', 'Nodal Dark');
+			const custom = wbConfig.get<Record<string, string>>('colorCustomizations', {});
+			const kind = theme.kind === vscode.ColorThemeKind.Light ? 'light' : 'dark';
+			void vscode.commands.executeCommand('nodal.workbench.syncThemeState', {
+				colorTheme,
+				kind,
+				accent: custom['button.background'] || custom['focusBorder'] || ''
+			});
+		}),
+		vscode.workspace.onDidChangeConfiguration(e => {
+			if (e.affectsConfiguration('workbench.colorTheme') || e.affectsConfiguration('workbench.colorCustomizations')) {
+				const wbConfig = vscode.workspace.getConfiguration('workbench');
+				const colorTheme = wbConfig.get<string>('colorTheme', 'Nodal Dark');
+				const custom = wbConfig.get<Record<string, string>>('colorCustomizations', {});
+				const kind = vscode.window.activeColorTheme.kind === vscode.ColorThemeKind.Light ? 'light' : 'dark';
+				void vscode.commands.executeCommand('nodal.workbench.syncThemeState', {
+					colorTheme,
+					kind,
+					accent: custom['button.background'] || custom['focusBorder'] || ''
+				});
+			}
+		}),
+		vscode.commands.registerCommand('nodal.projectMemory.openState', async (targetRoot?: string) => {
+			const root = (typeof targetRoot === 'string' && targetRoot.trim() && fs.existsSync(targetRoot.trim()))
+				? targetRoot.trim()
+				: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+			if (!root) {
+				void vscode.window.showWarningMessage('Open a workspace folder first to view .nodal/state.json.');
+				return;
+			}
+			const { statePath } = getProjectMemoryPaths(root);
+			if (!fs.existsSync(statePath)) {
+				await getSharedProjectMemory(root).updateAfterTask({
+					state: {
+						goalOrSpec: path.basename(root),
+						tasks: [],
+						keyDecisions: [],
+						openQuestions: [],
+						commands: {},
+						lastChecks: {},
+						nextStep: 'Describe your task in Nodal chat to begin.',
+						updatedAt: new Date().toISOString()
+					},
+					changedFiles: [],
+					createGitCheckpoint: false
+				});
+			}
+			const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(statePath));
+			await vscode.window.showTextDocument(doc, { preview: false });
+		}),
+		vscode.commands.registerCommand('nodal.projectMemory.openHandoff', async (targetRoot?: string) => {
+			const root = (typeof targetRoot === 'string' && targetRoot.trim() && fs.existsSync(targetRoot.trim()))
+				? targetRoot.trim()
+				: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+			if (!root) {
+				void vscode.window.showWarningMessage('Open a workspace folder first to view .nodal/handoff.md.');
+				return;
+			}
+			const { handoffPath } = getProjectMemoryPaths(root);
+			if (!fs.existsSync(handoffPath)) {
+				await getSharedProjectMemory(root).updateAfterTask({
+					state: readProjectState(root) ?? {
+						goalOrSpec: path.basename(root),
+						tasks: [],
+						keyDecisions: [],
+						openQuestions: [],
+						commands: {},
+						lastChecks: {},
+						nextStep: 'Describe your task in Nodal chat to begin.',
+						updatedAt: new Date().toISOString()
+					},
+					changedFiles: [],
+					createGitCheckpoint: false
+				});
+			}
+			const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(handoffPath));
+			await vscode.window.showTextDocument(doc, { preview: false });
+		}),
+		vscode.commands.registerCommand('nodal.projectMemory.resume', async (targetRoot?: string) => {
+			const root = (typeof targetRoot === 'string' && targetRoot.trim() && fs.existsSync(targetRoot.trim()))
+				? targetRoot.trim()
+				: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+			if (!root) {
+				return { hasState: false, whereWeLeftOff: 'No workspace folder open.' };
+			}
+			const report = await getSharedProjectMemory(root).resumeProject();
+			runLogChannel.appendLine(report.whereWeLeftOff);
+			return report;
+		}),
+		vscode.commands.registerCommand('nodal.projectMemory.reset', async (targetRoot?: string) => {
+			const root = (typeof targetRoot === 'string' && targetRoot.trim() && fs.existsSync(targetRoot.trim()))
+				? targetRoot.trim()
+				: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+			if (!root) {
+				return false;
+			}
+			const choice = await vscode.window.showWarningMessage(
+				'Start fresh? This will clear .nodal/state.json, .nodal/map.json, and .nodal/handoff.md for this project.',
+				{ modal: true },
+				'Start Fresh'
+			);
+			if (choice !== 'Start Fresh') {
+				return false;
+			}
+			resetProjectMemory(root);
+			void vscode.window.showInformationMessage('Project memory cleared. Ready to start fresh.');
+			return true;
+		}),
 		vscode.window.registerFileDecorationProvider(subagentsFileDecorations),
 		vscode.window.registerWebviewViewProvider(
 			NodalSubagentsCompactViewProvider.viewId,
@@ -868,6 +1107,16 @@ export function activate(context: vscode.ExtensionContext): void {
 				});
 			};
 
+			// Stage 6 #5: Casual remarks ("ok nice", "thanks", etc.) never trigger file edits or tool calls
+			const msgClass = classifyUserMessage(payload.prompt);
+			if (msgClass.kind === 'casual' && !/\?/.test(payload.prompt)) {
+				emit({ type: 'delta', text: msgClass.reply });
+				emit({ type: 'done', modifiedFiles: [], durationMs: 1, creditsSpent: 0 });
+				activeOverlayRuns.delete(payload.chatId);
+				cts.dispose();
+				return;
+			}
+
 			emit({ type: 'status', status: 'thinking', text: model === 'nodal' ? 'Connecting to Nodal...' : `Connecting to ${model}...` });
 
 			const overlayStream = {
@@ -967,8 +1216,39 @@ export function activate(context: vscode.ExtensionContext): void {
 					onPreviewRefresh: (relPath) => {
 						emit({ type: 'file_edited', path: relPath });
 						NodalCanvasPanel.refreshPreview();
+					},
+					onChecklistUpdate: (steps) => {
+						emit({ type: 'plan_steps', steps });
 					}
 				});
+
+				if (result.modifiedFiles.length > 0 && workspaceRoot && fs.existsSync(workspaceRoot)) {
+					const existing = readProjectState(workspaceRoot);
+					const nextTasks = [...(existing?.tasks ?? [])];
+					nextTasks.push({
+						id: result.runId.slice(-6).toUpperCase(),
+						title: payload.prompt.trim().slice(0, 120),
+						status: result.interrupted ? 'interrupted' : 'done',
+						evidence: [`Modified ${result.modifiedFiles.length} file(s): ${result.modifiedFiles.slice(0, 5).join(', ')}`],
+						files: result.modifiedFiles
+					});
+					void getSharedProjectMemory(workspaceRoot).updateAfterTask({
+						state: {
+							goalOrSpec: existing?.goalOrSpec || payload.prompt.trim().slice(0, 200),
+							tasks: nextTasks,
+							completedSummary: existing?.completedSummary,
+							keyDecisions: existing?.keyDecisions ?? [],
+							openQuestions: existing?.openQuestions ?? [],
+							commands: existing?.commands ?? {},
+							lastChecks: existing?.lastChecks ?? {},
+							lastCheckpointCommit: existing?.lastCheckpointCommit,
+							nextStep: result.interrupted ? 'Inspect interrupted files and continue.' : 'Review changes or send next instruction.',
+							updatedAt: new Date().toISOString()
+						},
+						changedFiles: result.modifiedFiles,
+						finishedTaskLabel: payload.prompt.trim().slice(0, 60)
+					});
+				}
 
 				emit({
 					type: 'done',

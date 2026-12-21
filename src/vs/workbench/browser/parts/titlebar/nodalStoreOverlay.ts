@@ -96,184 +96,148 @@ function mapRemoteTemplate(r: RemoteTemplateRecord): NodalStoreShot | null {
 	};
 }
 
-const DEFAULT_SHOTS: NodalStoreShot[] = [
-	{
-		id: 'shot-fintech-analytics-cockpit',
-		name: 'Neon Pulse — Financial Telemetry',
-		category: 'Fintech & Finance',
-		owner: 'kampus-studio',
-		licence: 'Pexels',
-		sourceLink: 'https://www.pexels.com/photo/black-flat-screen-computer-monitor-6801648/',
-		palette: ['#0B101B', '#141D2E', '#10B981', '#F8FAFC'],
-		fonts: 'Plus Jakarta Sans',
-		imageUrl: 'https://images.pexels.com/photos/6801648/pexels-photo-6801648.jpeg?auto=compress&cs=tinysrgb&w=1200'
-	},
-	{
-		id: 'shot-saas-analytics-bento',
-		name: 'MetricFlow — SaaS Funnel Dashboard',
-		category: 'Dashboards & CRM',
-		owner: 'lukas-blazek',
-		licence: 'Unsplash',
-		sourceLink: 'https://unsplash.com/photos/macbook-pro-displaying-graphs-mcSDtbWXUZU',
-		palette: ['#F1F5F9', '#FFFFFF', '#0EA5E9', '#0F172A'],
-		fonts: 'Inter',
-		imageUrl: 'https://images.unsplash.com/photo-1551288049-bebda4e38f71?auto=format&fit=crop&w=1200&q=80'
-	},
-	{
-		id: 'shot-ai-devtools-code-studio',
-		name: 'VectorIDE — AI Agent Workbench',
-		category: 'AI & Dev Tools',
-		owner: 'ferenc-almasi',
-		licence: 'Unsplash',
-		sourceLink: 'https://unsplash.com/photos/turned-on-imac-beside-macbook-on-table-eYpcLDXHVb0',
-		palette: ['#090D16', '#111827', '#22C55E', '#E5E7EB'],
-		fonts: 'Space Grotesk',
-		imageUrl: 'https://images.unsplash.com/photo-1555066931-4365d14bab8c?auto=format&fit=crop&w=1200&q=80'
-	},
-	{
-		id: 'shot-saas-product-launch-hero',
-		name: 'CloudScale — SaaS Launch & Pricing',
-		category: 'SaaS & Landing',
-		owner: 'carlos-muza',
-		licence: 'Unsplash',
-		sourceLink: 'https://unsplash.com/photos/laptop-computer-on-glass-top-table-hpjSkU2UYSU',
-		palette: ['#0F172A', '#FFFFFF', '#3B82F6', '#1E293B'],
-		fonts: 'Plus Jakarta Sans',
-		imageUrl: 'https://images.unsplash.com/photo-1460925895917-afdab827c52f?auto=format&fit=crop&w=1200&q=80'
-	},
-	{
-		id: 'shot-ecommerce-editorial-storefront',
-		name: 'Atelier — Minimalist D2C Store',
-		category: 'E-Commerce',
-		owner: 'karolina-grabowska',
-		licence: 'Pexels',
-		sourceLink: 'https://www.pexels.com/photo/person-shopping-online-5632402/',
-		palette: ['#FAF8F5', '#F3EFEA', '#C2410C', '#18181B'],
-		fonts: 'Plus Jakarta Sans',
-		imageUrl: 'https://images.pexels.com/photos/5632402/pexels-photo-5632402.jpeg?auto=compress&cs=tinysrgb&w=1200'
-	},
-	{
-		id: 'shot-mobile-banking-cards-tall',
-		name: 'PocketVault — Mobile Card Wallet',
-		category: 'Mobile Apps',
-		owner: 'nathana-reboucas',
-		licence: 'Unsplash',
-		sourceLink: 'https://unsplash.com/photos/person-holding-black-iphone-7-plus-55bVEZSg6tU',
-		palette: ['#F8FAFC', '#FFFFFF', '#4F46E5', '#0F172A'],
-		fonts: 'Inter',
-		imageUrl: 'https://images.unsplash.com/photo-1563986768609-322da13575f3?auto=format&fit=crop&w=1200&q=80'
-	},
-	{
-		id: 'shot-creative-portfolio-editorial',
-		name: 'MonoStudio — Case Study Grid',
-		category: 'Portfolio & Studio',
-		owner: 'tran-mau-tri-tam',
-		licence: 'Unsplash',
-		sourceLink: 'https://unsplash.com/photos/silver-imac-displaying-collage-photos-g-pKprPg5yw',
-		palette: ['#FAFAFA', '#111111', '#84CC16', '#171717'],
-		fonts: 'Syne',
-		imageUrl: 'https://images.unsplash.com/photo-1507238691740-187a5b1d37b8?auto=format&fit=crop&w=1200&q=80'
-	},
-	{
-		id: 'shot-ui-wireframe-design-system',
-		name: 'FigmaCraft — Design System Board',
-		category: 'Logos & Brand Kits',
-		owner: 'hal-gatewood',
-		licence: 'Unsplash',
-		sourceLink: 'https://unsplash.com/photos/assorted-color-abstract-painting-tZc3vjPCk-Q',
-		palette: ['#F9FAFB', '#FFFFFF', '#7C3AED', '#111827'],
-		fonts: 'Inter',
-		imageUrl: 'https://images.unsplash.com/photo-1581291518633-83b4ebd1d83e?auto=format&fit=crop&w=1200&q=80'
-	},
-	{
-		id: 'shot-healthcare-telemedicine-portal',
-		name: 'CareSync — Clinical Patient Portal',
-		category: 'Healthcare',
-		owner: 'national-cancer-institute',
-		licence: 'Unsplash',
-		sourceLink: 'https://unsplash.com/photos/person-using-laptop-computer-NFvdKIhxYlU',
-		palette: ['#F8FAFC', '#ECFDF5', '#0D9488', '#0F172A'],
-		fonts: 'Inter',
-		imageUrl: 'https://images.unsplash.com/photo-1576091160399-112ba8d25d1d?auto=format&fit=crop&w=1200&q=80'
-	},
-	{
-		id: 'shot-logistics-fleet-map-console',
-		name: 'RouteSphere — Fleet & Map Console',
-		category: 'Logistics & Fleet',
-		owner: 'tiger-lily',
-		licence: 'Pexels',
-		sourceLink: 'https://www.pexels.com/photo/warehouse-packages-logistics-4483610/',
-		palette: ['#0A101D', '#151F32', '#F59E0B', '#F8FAFC'],
-		fonts: 'Inter',
-		imageUrl: 'https://images.pexels.com/photos/4483610/pexels-photo-4483610.jpeg?auto=compress&cs=tinysrgb&w=1200'
-	},
-	{
-		id: 'shot-realestate-property-explorer',
-		name: 'HavenMap — Property Split UI',
-		category: 'Real Estate',
-		owner: 'expect-best',
-		licence: 'Pexels',
-		sourceLink: 'https://www.pexels.com/photo/modern-house-architecture-323780/',
-		palette: ['#F5F5F4', '#FFFFFF', '#059669', '#1C1917'],
-		fonts: 'Plus Jakarta Sans',
-		imageUrl: 'https://images.pexels.com/photos/323780/pexels-photo-323780.jpeg?auto=compress&cs=tinysrgb&w=1200'
-	},
-	{
-		id: 'shot-hospitality-dining-reservation',
-		name: 'BistroTable — Dining & Menu UI',
-		category: 'Food & Hospitality',
-		owner: 'chan-walrus',
-		licence: 'Pexels',
-		sourceLink: 'https://www.pexels.com/photo/food-plate-restaurant-958545/',
-		palette: ['#FFFBEB', '#1C1917', '#D97706', '#292524'],
-		fonts: 'Plus Jakarta Sans',
-		imageUrl: 'https://images.pexels.com/photos/958545/pexels-photo-958545.jpeg?auto=compress&cs=tinysrgb&w=1200'
-	},
-	{
-		id: 'shot-edtech-interactive-lms',
-		name: 'SkillForge — Course & Cohort LMS',
-		category: 'Education & LMS',
-		owner: 'julia-m-cameron',
-		licence: 'Pexels',
-		sourceLink: 'https://www.pexels.com/photo/online-learning-laptop-4144923/',
-		palette: ['#F8FAFC', '#EEF2FF', '#6366F1', '#0F172A'],
-		fonts: 'Inter',
-		imageUrl: 'https://images.pexels.com/photos/4144923/pexels-photo-4144923.jpeg?auto=compress&cs=tinysrgb&w=1200'
-	},
-	{
-		id: 'shot-booking-calendar-scheduler',
-		name: 'SlotWise — Studio Booking Flow',
-		category: 'Booking & Services',
-		owner: 'cottonbro-studio',
-		licence: 'Pexels',
-		sourceLink: 'https://www.pexels.com/photo/person-using-tablet-calendar-5082579/',
-		palette: ['#FFFFFF', '#F1F5F9', '#14B8A6', '#0F172A'],
-		fonts: 'Inter',
-		imageUrl: 'https://images.pexels.com/photos/5082579/pexels-photo-5082579.jpeg?auto=compress&cs=tinysrgb&w=1200'
-	},
-	{
-		id: 'shot-social-creator-community-feed',
-		name: 'CircleWave — Creator Community',
-		category: 'Social & Community',
-		owner: 'plann-design',
-		licence: 'Unsplash',
-		sourceLink: 'https://unsplash.com/photos/person-using-macbook-pro-on-table-xzU9L2p7s3c',
-		palette: ['#0D0F18', '#181C2B', '#F43F5E', '#F8FAFC'],
-		fonts: 'Space Grotesk',
-		imageUrl: 'https://images.unsplash.com/photo-1611162617474-5b21e879e113?auto=format&fit=crop&w=1200&q=80'
-	},
-	{
-		id: 'shot-mobile-ux-prototype-grid',
-		name: 'FlowKit — Mobile UX Flows',
-		category: 'Mobile Apps',
-		owner: 'ux-indonesia',
-		licence: 'Unsplash',
-		sourceLink: 'https://unsplash.com/photos/white-printer-paper-beside-green-plant-qC2n6RQU4Vw',
-		palette: ['#F4F6FB', '#FFFFFF', '#2563EB', '#0F172A'],
-		fonts: 'Inter',
-		imageUrl: 'https://images.unsplash.com/photo-1586717791821-3f44a563fa4c?auto=format&fit=crop&w=1200&q=80'
+function escSvgAttr(s: string): string {
+	return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function buildStoreUiPreviewDataUri(name: string, category: string, palette: string[], id: string): string {
+	const bg = palette[0] || '#0B101B';
+	const surface = palette[1] || '#141D2E';
+	const accent = palette[2] || '#22C55E';
+	const fg = palette[3] || '#F8FAFC';
+	const shortTitle = escSvgAttr(name.split('—')[0].trim().slice(0, 22));
+	const catLabel = escSvgAttr(category.slice(0, 24));
+
+	let bodySvg = '';
+	if (/mobile/i.test(category) || /mobile/i.test(id)) {
+		bodySvg = `
+			<rect x="135" y="48" width="160" height="292" rx="22" fill="${surface}" stroke="${fg}" stroke-opacity="0.16" stroke-width="2"/>
+			<rect x="188" y="60" width="54" height="6" rx="3" fill="${fg}" fill-opacity="0.22"/>
+			<rect x="151" y="82" width="128" height="72" rx="12" fill="${accent}"/>
+			<rect x="163" y="96" width="62" height="8" rx="4" fill="#ffffff" fill-opacity="0.85"/>
+			<rect x="163" y="112" width="90" height="16" rx="4" fill="#ffffff"/>
+			<rect x="151" y="168" width="128" height="36" rx="9" fill="${fg}" fill-opacity="0.08"/>
+			<rect x="151" y="214" width="128" height="36" rx="9" fill="${fg}" fill-opacity="0.08"/>
+			<rect x="151" y="260" width="128" height="36" rx="9" fill="${fg}" fill-opacity="0.08"/>
+			<rect x="335" y="68" width="150" height="260" rx="20" fill="${surface}" stroke="${fg}" stroke-opacity="0.14" stroke-width="1.5"/>
+			<circle cx="410" cy="136" r="34" fill="none" stroke="${accent}" stroke-width="8" stroke-dasharray="140 80"/>
+			<rect x="355" y="192" width="110" height="12" rx="4" fill="${fg}" fill-opacity="0.75"/>
+			<rect x="355" y="214" width="84" height="8" rx="4" fill="${fg}" fill-opacity="0.35"/>
+			<rect x="355" y="242" width="110" height="34" rx="10" fill="${accent}" fill-opacity="0.2" stroke="${accent}" stroke-opacity="0.5"/>
+		`;
+	} else if (/ecommerce|store|dining|hospitality/i.test(category) || /ecommerce|storefront/i.test(id)) {
+		bodySvg = `
+			<rect x="28" y="54" width="584" height="86" rx="10" fill="${surface}" stroke="${fg}" stroke-opacity="0.12"/>
+			<rect x="48" y="72" width="170" height="14" rx="4" fill="${fg}" fill-opacity="0.88"/>
+			<rect x="48" y="94" width="230" height="8" rx="4" fill="${fg}" fill-opacity="0.35"/>
+			<rect x="48" y="112" width="84" height="18" rx="9" fill="${accent}"/>
+			<rect x="460" y="68" width="132" height="58" rx="8" fill="${accent}" fill-opacity="0.22"/>
+			<rect x="28" y="156" width="184" height="176" rx="10" fill="${surface}" stroke="${fg}" stroke-opacity="0.12"/>
+			<rect x="40" y="168" width="160" height="96" rx="7" fill="${accent}" fill-opacity="0.18"/>
+			<rect x="40" y="276" width="106" height="10" rx="4" fill="${fg}" fill-opacity="0.8"/>
+			<rect x="40" y="294" width="60" height="8" rx="4" fill="${accent}"/>
+			<rect x="228" y="156" width="184" height="176" rx="10" fill="${surface}" stroke="${fg}" stroke-opacity="0.12"/>
+			<rect x="240" y="168" width="160" height="96" rx="7" fill="${fg}" fill-opacity="0.1"/>
+			<rect x="240" y="276" width="118" height="10" rx="4" fill="${fg}" fill-opacity="0.8"/>
+			<rect x="240" y="294" width="60" height="8" rx="4" fill="${accent}"/>
+			<rect x="428" y="156" width="184" height="176" rx="10" fill="${surface}" stroke="${fg}" stroke-opacity="0.12"/>
+			<rect x="440" y="168" width="160" height="96" rx="7" fill="${accent}" fill-opacity="0.12"/>
+			<rect x="440" y="276" width="98" height="10" rx="4" fill="${fg}" fill-opacity="0.8"/>
+			<rect x="440" y="294" width="60" height="8" rx="4" fill="${accent}"/>
+		`;
+	} else if (/map|estate|logistics|fleet/i.test(category) || /map/i.test(id)) {
+		bodySvg = `
+			<rect x="28" y="54" width="210" height="278" rx="10" fill="${surface}" stroke="${fg}" stroke-opacity="0.12"/>
+			<rect x="42" y="70" width="182" height="24" rx="6" fill="${fg}" fill-opacity="0.08"/>
+			<rect x="42" y="108" width="182" height="58" rx="8" fill="${accent}" fill-opacity="0.16" stroke="${accent}" stroke-opacity="0.5"/>
+			<rect x="42" y="178" width="182" height="58" rx="8" fill="${fg}" fill-opacity="0.06"/>
+			<rect x="42" y="248" width="182" height="58" rx="8" fill="${fg}" fill-opacity="0.06"/>
+			<rect x="252" y="54" width="360" height="278" rx="10" fill="${surface}" stroke="${fg}" stroke-opacity="0.12"/>
+			<path d="M270 110 Q360 150 430 120 T590 190" fill="none" stroke="${accent}" stroke-width="3" stroke-dasharray="6 5"/>
+			<path d="M280 260 Q390 210 510 245 T600 130" fill="none" stroke="${fg}" stroke-opacity="0.2" stroke-width="2"/>
+			<circle cx="355" cy="140" r="8" fill="${accent}"/>
+			<circle cx="485" cy="162" r="8" fill="${accent}"/>
+			<circle cx="420" cy="235" r="7" fill="${fg}" fill-opacity="0.6"/>
+		`;
+	} else if (/ai|dev|code/i.test(category) || /devtools/i.test(id)) {
+		bodySvg = `
+			<rect x="28" y="54" width="110" height="278" rx="8" fill="${surface}" stroke="${fg}" stroke-opacity="0.12"/>
+			<rect x="40" y="72" width="76" height="8" rx="4" fill="${fg}" fill-opacity="0.45"/>
+			<rect x="40" y="92" width="64" height="7" rx="3" fill="${accent}"/>
+			<rect x="40" y="110" width="80" height="7" rx="3" fill="${fg}" fill-opacity="0.25"/>
+			<rect x="40" y="128" width="68" height="7" rx="3" fill="${fg}" fill-opacity="0.25"/>
+			<rect x="150" y="54" width="290" height="278" rx="8" fill="${surface}" stroke="${fg}" stroke-opacity="0.12"/>
+			<rect x="166" y="76" width="120" height="8" rx="4" fill="${accent}"/>
+			<rect x="180" y="98" width="190" height="7" rx="3" fill="${fg}" fill-opacity="0.5"/>
+			<rect x="180" y="116" width="150" height="7" rx="3" fill="${fg}" fill-opacity="0.3"/>
+			<rect x="180" y="134" width="210" height="7" rx="3" fill="${fg}" fill-opacity="0.5"/>
+			<rect x="166" y="160" width="90" height="8" rx="4" fill="${accent}" fill-opacity="0.7"/>
+			<rect x="180" y="182" width="175" height="7" rx="3" fill="${fg}" fill-opacity="0.35"/>
+			<rect x="452" y="54" width="160" height="278" rx="8" fill="${surface}" stroke="${accent}" stroke-opacity="0.45"/>
+			<rect x="466" y="72" width="132" height="54" rx="8" fill="${accent}" fill-opacity="0.15"/>
+			<rect x="466" y="140" width="132" height="86" rx="8" fill="${fg}" fill-opacity="0.06"/>
+			<rect x="466" y="286" width="132" height="32" rx="8" fill="${accent}"/>
+		`;
+	} else {
+		bodySvg = `
+			<rect x="28" y="54" width="118" height="278" rx="10" fill="${surface}" stroke="${fg}" stroke-opacity="0.12"/>
+			<rect x="42" y="72" width="80" height="10" rx="4" fill="${accent}"/>
+			<rect x="42" y="98" width="88" height="22" rx="6" fill="${accent}" fill-opacity="0.16"/>
+			<rect x="42" y="130" width="76" height="8" rx="4" fill="${fg}" fill-opacity="0.28"/>
+			<rect x="42" y="150" width="84" height="8" rx="4" fill="${fg}" fill-opacity="0.22"/>
+			<rect x="42" y="170" width="68" height="8" rx="4" fill="${fg}" fill-opacity="0.22"/>
+			<rect x="160" y="54" width="142" height="74" rx="10" fill="${surface}" stroke="${fg}" stroke-opacity="0.12"/>
+			<rect x="174" y="68" width="54" height="7" rx="3" fill="${fg}" fill-opacity="0.4"/>
+			<rect x="174" y="86" width="88" height="18" rx="4" fill="${fg}" fill-opacity="0.9"/>
+			<rect x="316" y="54" width="142" height="74" rx="10" fill="${surface}" stroke="${fg}" stroke-opacity="0.12"/>
+			<rect x="330" y="68" width="62" height="7" rx="3" fill="${fg}" fill-opacity="0.4"/>
+			<rect x="330" y="86" width="82" height="18" rx="4" fill="${accent}"/>
+			<rect x="472" y="54" width="140" height="74" rx="10" fill="${surface}" stroke="${fg}" stroke-opacity="0.12"/>
+			<rect x="486" y="68" width="58" height="7" rx="3" fill="${fg}" fill-opacity="0.4"/>
+			<rect x="486" y="86" width="76" height="18" rx="4" fill="${fg}" fill-opacity="0.85"/>
+			<rect x="160" y="142" width="452" height="190" rx="10" fill="${surface}" stroke="${fg}" stroke-opacity="0.12"/>
+			<path d="M184 294 L244 252 L304 268 L364 210 L424 226 L484 178 L544 196 L590 162" fill="none" stroke="${accent}" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+			<path d="M184 294 L244 252 L304 268 L364 210 L424 226 L484 178 L544 196 L590 162 L590 310 L184 310 Z" fill="${accent}" fill-opacity="0.14"/>
+		`;
 	}
+
+	const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" width="640" height="360">
+		<rect width="640" height="360" rx="12" fill="${bg}"/>
+		<rect x="0" y="0" width="640" height="38" fill="${surface}" fill-opacity="0.9"/>
+		<circle cx="22" cy="19" r="5" fill="#EF4444" fill-opacity="0.75"/>
+		<circle cx="38" cy="19" r="5" fill="#F59E0B" fill-opacity="0.75"/>
+		<circle cx="54" cy="19" r="5" fill="#22C55E" fill-opacity="0.75"/>
+		<text x="76" y="23" fill="${fg}" fill-opacity="0.88" font-family="Segoe UI,Inter,sans-serif" font-size="12" font-weight="600">${shortTitle}</text>
+		<rect x="478" y="9" width="142" height="20" rx="10" fill="${accent}" fill-opacity="0.18"/>
+		<text x="549" y="23" text-anchor="middle" fill="${accent}" font-family="Segoe UI,Inter,sans-serif" font-size="10" font-weight="600">${catLabel}</text>
+		${bodySvg}
+	</svg>`;
+	return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
+const RAW_DEFAULT_SHOTS: Omit<NodalStoreShot, 'imageUrl'>[] = [
+	{ id: 'shot-fintech-analytics-cockpit', name: 'Neon Pulse — Financial Telemetry', category: 'Fintech & Finance', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#0B101B', '#141D2E', '#10B981', '#F8FAFC'], fonts: 'Plus Jakarta Sans' },
+	{ id: 'shot-saas-analytics-bento', name: 'MetricFlow — SaaS Funnel Dashboard', category: 'Dashboards & CRM', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#0F172A', '#1E293B', '#0EA5E9', '#F8FAFC'], fonts: 'Inter' },
+	{ id: 'shot-ai-devtools-code-studio', name: 'VectorIDE — AI Agent Workbench', category: 'AI & Dev Tools', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#090D16', '#111827', '#22C55E', '#E5E7EB'], fonts: 'Space Grotesk' },
+	{ id: 'shot-saas-product-launch-hero', name: 'CloudScale — SaaS Launch & Pricing', category: 'SaaS & Landing', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#0F172A', '#1E293B', '#3B82F6', '#F8FAFC'], fonts: 'Plus Jakarta Sans' },
+	{ id: 'shot-ecommerce-editorial-storefront', name: 'Atelier — Minimalist D2C Store', category: 'E-Commerce', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#18181B', '#27272A', '#F97316', '#FAFAFA'], fonts: 'Plus Jakarta Sans' },
+	{ id: 'shot-mobile-banking-cards-tall', name: 'PocketVault — Mobile Card Wallet', category: 'Mobile Apps', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#0F172A', '#1E293B', '#6366F1', '#F8FAFC'], fonts: 'Inter' },
+	{ id: 'shot-creative-portfolio-editorial', name: 'MonoStudio — Case Study Grid', category: 'Portfolio & Studio', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#111111', '#1C1C1C', '#84CC16', '#FAFAFA'], fonts: 'Syne' },
+	{ id: 'shot-ui-wireframe-design-system', name: 'FigmaCraft — Design System Board', category: 'Logos & Brand Kits', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#111827', '#1F2937', '#8B5CF6', '#F9FAFB'], fonts: 'Inter' },
+	{ id: 'shot-healthcare-telemedicine-portal', name: 'CareSync — Clinical Patient Portal', category: 'Healthcare', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#0B1718', '#122628', '#14B8A6', '#F0FDFA'], fonts: 'Inter' },
+	{ id: 'shot-logistics-fleet-map-console', name: 'RouteSphere — Fleet & Map Console', category: 'Logistics & Fleet', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#0A101D', '#151F32', '#F59E0B', '#F8FAFC'], fonts: 'Inter' },
+	{ id: 'shot-realestate-property-explorer', name: 'HavenMap — Property Split UI', category: 'Real Estate', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#141715', '#1F2421', '#10B981', '#F5F5F4'], fonts: 'Plus Jakarta Sans' },
+	{ id: 'shot-hospitality-dining-reservation', name: 'BistroTable — Dining & Menu UI', category: 'Food & Hospitality', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#1C1917', '#292524', '#F59E0B', '#FFFBEB'], fonts: 'Plus Jakarta Sans' },
+	{ id: 'shot-edtech-interactive-lms', name: 'SkillForge — Course & Cohort LMS', category: 'Education & LMS', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#0F172A', '#1E1B4B', '#6366F1', '#EEF2FF'], fonts: 'Inter' },
+	{ id: 'shot-booking-calendar-scheduler', name: 'SlotWise — Studio Booking Flow', category: 'Booking & Services', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#0F172A', '#1E293B', '#14B8A6', '#F8FAFC'], fonts: 'Inter' },
+	{ id: 'shot-social-creator-community-feed', name: 'CircleWave — Creator Community', category: 'Social & Community', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#0D0F18', '#181C2B', '#F43F5E', '#F8FAFC'], fonts: 'Space Grotesk' },
+	{ id: 'shot-mobile-ux-prototype-grid', name: 'FlowKit — Mobile UX Flows', category: 'Mobile Apps', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#0F172A', '#1E293B', '#3B82F6', '#F8FAFC'], fonts: 'Inter' }
 ];
+
+const DEFAULT_SHOTS: NodalStoreShot[] = RAW_DEFAULT_SHOTS.map(t => ({
+	...t,
+	imageUrl: buildStoreUiPreviewDataUri(t.name, t.category, t.palette, t.id)
+}));
 
 const CATEGORIES = [
 	'All Designs',

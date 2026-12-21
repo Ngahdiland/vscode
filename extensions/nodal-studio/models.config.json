@@ -1,0 +1,68 @@
+{
+  "roles": {
+    "orchestrator": [
+      { "provider": "google", "model": "gemini-3.5-flash-lite", "sizeB": 15 },
+      { "provider": "groq", "model": "openai/gpt-oss-20b", "sizeB": 20 },
+      { "provider": "mistral", "model": "mistral-small-latest", "sizeB": 24 },
+      { "provider": "openrouter", "model": "openrouter/free", "sizeB": 32 }
+    ],
+    "ui": [
+      { "provider": "google", "model": "gemini-3.5-flash-lite", "sizeB": 15 },
+      { "provider": "groq", "model": "openai/gpt-oss-20b", "sizeB": 20 },
+      { "provider": "mistral", "model": "mistral-small-latest", "sizeB": 24 },
+      { "provider": "openrouter", "model": "openrouter/free", "sizeB": 32 }
+    ],
+    "backend": [
+      { "provider": "google", "model": "gemini-3.5-flash-lite", "sizeB": 15 },
+      { "provider": "groq", "model": "openai/gpt-oss-20b", "sizeB": 20 },
+      { "provider": "mistral", "model": "mistral-small-latest", "sizeB": 24 },
+      { "provider": "openrouter", "model": "openrouter/free", "sizeB": 32 }
+    ],
+    "setup": [
+      { "provider": "google", "model": "gemini-3.5-flash-lite", "sizeB": 15 },
+      { "provider": "groq", "model": "openai/gpt-oss-20b", "sizeB": 20 },
+      { "provider": "mistral", "model": "mistral-small-latest", "sizeB": 24 },
+      { "provider": "openrouter", "model": "openrouter/free", "sizeB": 32 }
+    ],
+    "test": [
+      { "provider": "google", "model": "gemini-3.5-flash-lite", "sizeB": 15 },
+      { "provider": "groq", "model": "openai/gpt-oss-20b", "sizeB": 20 },
+      { "provider": "mistral", "model": "mistral-small-latest", "sizeB": 24 },
+      { "provider": "openrouter", "model": "openrouter/free", "sizeB": 32 }
+    ],
+    "research": [
+      { "provider": "google", "model": "gemini-3.5-flash-lite", "sizeB": 15 },
+      { "provider": "groq", "model": "openai/gpt-oss-20b", "sizeB": 20 },
+      { "provider": "mistral", "model": "mistral-small-latest", "sizeB": 24 },
+      { "provider": "openrouter", "model": "openrouter/free", "sizeB": 32 }
+    ],
+    "reviewer": [
+      { "provider": "google", "model": "gemini-3.5-flash-lite", "sizeB": 15 },
+      { "provider": "groq", "model": "openai/gpt-oss-20b", "sizeB": 20 },
+      { "provider": "mistral", "model": "mistral-small-latest", "sizeB": 24 },
+      { "provider": "openrouter", "model": "openrouter/free", "sizeB": 32 }
+    ],
+    "summarizer": [
+      { "provider": "google", "model": "gemini-3.5-flash-lite", "sizeB": 15 },
+      { "provider": "groq", "model": "openai/gpt-oss-20b", "sizeB": 20 },
+      { "provider": "mistral", "model": "mistral-small-latest", "sizeB": 24 },
+      { "provider": "openrouter", "model": "openrouter/free", "sizeB": 32 }
+    ]
+  },
+  "minimumModelSize": "10B",
+  "fallbackOn": ["429", "timeout", "empty_response", "schema_invalid_twice"],
+  "providerTpmCaps": {
+    "google": 250000,
+    "groq": 8000,
+    "openrouter": 128000,
+    "mistral": 128000,
+    "nvidia": 128000
+  },
+  "providerDailyCaps": {
+    "google": 1000,
+    "groq": 1000,
+    "openrouter": 50,
+    "mistral": 500,
+    "nvidia": 500
+  }
+}

@@ -3,10 +3,20 @@
  *  Licensed under the MIT License.
  *--------------------------------------------------------------------------------------------*/
 
+import * as fs from 'fs';
+import * as path from 'path';
 import * as vscode from 'vscode';
 import { NodalConversationMessage, NodalToolCall, NodalToolDefinition } from './agentTypes';
-import { streamDirectProviderTurn } from './directProviders';
-import { DIRECT_PROVIDERS, getProviderKeyManager, isNodalAutoModel, resolveDirectModelRoute } from './providerKeys';
+import {
+	classifyProviderError,
+	estimateRequestTokens,
+	formatActionableProviderError,
+	ProviderApiError,
+	ProviderErrorClass,
+	streamDirectProviderTurn
+} from './directProviders';
+import { DIRECT_PROVIDERS, DirectProviderId, getProviderKeyManager, isNodalAutoModel, resolveDirectModelRoute } from './providerKeys';
+import { getSharedRunLog } from './runLog';
 
 export interface GatewayTurnRequest {
 	readonly gatewayUrl: string;
@@ -23,9 +33,44 @@ export interface GatewayTurnRequest {
 export interface GatewayTurnResponse {
 	readonly assistantText: string;
 	readonly toolCalls: NodalToolCall[];
+	readonly geminiRawParts?: Array<Record<string, unknown>>;
 	readonly stopReason: 'end_turn' | 'tool_use' | 'max_tokens';
 	readonly creditsUsed: number;
 	readonly creditsRemaining?: number;
+}
+
+const DEFAULT_PROVIDER_TPM_CAPS: Record<DirectProviderId, number> = {
+	gemini: 250_000,
+	groq: 8_000,
+	openrouter: 128_000,
+	mistral: 128_000,
+	nvidia: 128_000
+};
+
+function loadProviderTpmCaps(): Record<DirectProviderId, number> {
+	const caps: Record<DirectProviderId, number> = { ...DEFAULT_PROVIDER_TPM_CAPS };
+	const candidates = [
+		path.resolve(__dirname, '..', '..', 'models.config.json'),
+		path.resolve(__dirname, '..', '..', '..', '..', 'models.config.json')
+	];
+	for (const file of candidates) {
+		try {
+			if (!fs.existsSync(file)) { continue; }
+			const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as { providerTpmCaps?: Record<string, number> };
+			if (parsed.providerTpmCaps) {
+				if (typeof parsed.providerTpmCaps.google === 'number') { caps.gemini = parsed.providerTpmCaps.google; }
+				if (typeof parsed.providerTpmCaps.gemini === 'number') { caps.gemini = parsed.providerTpmCaps.gemini; }
+				if (typeof parsed.providerTpmCaps.groq === 'number') { caps.groq = parsed.providerTpmCaps.groq; }
+				if (typeof parsed.providerTpmCaps.openrouter === 'number') { caps.openrouter = parsed.providerTpmCaps.openrouter; }
+				if (typeof parsed.providerTpmCaps.mistral === 'number') { caps.mistral = parsed.providerTpmCaps.mistral; }
+				if (typeof parsed.providerTpmCaps.nvidia === 'number') { caps.nvidia = parsed.providerTpmCaps.nvidia; }
+			}
+			break;
+		} catch {
+			// Use defaults
+		}
+	}
+	return caps;
 }
 
 const UNREACHABLE_MAX_RETRIES = 7;
@@ -81,10 +126,18 @@ function logModelEvent(
 	provider: string,
 	model: string,
 	status: 'started' | 'succeeded' | 'failed' | 'fallback',
-	reason = ''
+	reason = '',
+	role = 'agent',
+	taskId = '-'
 ): void {
-	const safeReason = reason.replace(/\r?\n/g, ' ').trim();
-	console.log(`[model] provider=${provider} model=${model} status=${status} reason=${safeReason}`);
+	getSharedRunLog().logModelCall({
+		role,
+		taskId,
+		provider,
+		model,
+		status,
+		reason
+	});
 }
 
 /**
@@ -99,21 +152,45 @@ export async function streamGatewayTurn(request: GatewayTurnRequest): Promise<Ga
 	if (isNodalAutoModel(request.model) && keyManager) {
 		const initialCandidates = await keyManager.getAvailableAutoRoutes();
 		if (initialCandidates.length > 0) {
-			let lastErrors: string[] = [];
+			const estimatedTokens = estimateRequestTokens(request.systemPrompt, request.messages, request.tools);
+			const tpmCaps = loadProviderTpmCaps();
+			const skippedProvidersThisRequest = new Set<DirectProviderId>();
+			let lastSummaryLines: string[] = [];
+
 			for (let retryRound = 0; retryRound <= UNREACHABLE_MAX_RETRIES; retryRound++) {
 				if (retryRound > 0) {
 					logModelEvent('nodal', request.model, 'fallback', `retrying in 40s (${retryRound}/${UNREACHABLE_MAX_RETRIES})`);
 					await waitCancellable(UNREACHABLE_RETRY_DELAY_MS, request.cancellationToken);
 				}
 				const candidates = await keyManager.getAvailableAutoRoutes();
-				const errors: string[] = [];
+				const summaryLines: string[] = [];
 				let anyRetryable = false;
 
 				for (let idx = 0; idx < candidates.length; idx++) {
 					const candidate = candidates[idx];
+					const hasNextCandidate = idx < candidates.length - 1;
 					if (request.cancellationToken.isCancellationRequested) {
 						throw new Error('Run cancelled by user.');
 					}
+					if (skippedProvidersThisRequest.has(candidate.provider)) {
+						summaryLines.push(formatActionableProviderError(candidate.label, 'request_too_large'));
+						continue;
+					}
+
+					// Size pre-check: skip providers whose TPM cap is smaller than the estimated request
+					const providerCap = tpmCaps[candidate.provider];
+					if (providerCap > 0 && estimatedTokens > providerCap) {
+						skippedProvidersThisRequest.add(candidate.provider);
+						logModelEvent(
+							candidate.provider,
+							candidate.apiModelId,
+							hasNextCandidate ? 'fallback' : 'failed',
+							`request_too_large (estimated ~${estimatedTokens} tokens > cap ${providerCap})`
+						);
+						summaryLines.push(formatActionableProviderError(candidate.label, 'request_too_large'));
+						continue;
+					}
+
 					let emittedDelta = false;
 					const wrappedRequest: GatewayTurnRequest = {
 						...request,
@@ -139,23 +216,55 @@ export async function streamGatewayTurn(request: GatewayTurnRequest): Promise<Ga
 							logModelEvent(candidate.provider, candidate.apiModelId, 'failed', msg);
 							throw err;
 						}
-						if (isReachabilityOrAvailabilityError(msg)) {
+						const errorClass: ProviderErrorClass = err instanceof ProviderApiError
+							? err.errorClass
+							: classifyProviderError(undefined, msg);
+
+						if (errorClass === 'permanent') {
+							// Mark unavailable for the entire session — no retries
+							keyManager.markModelUnavailableForSession(candidate.provider, candidate.apiModelId, msg);
+						} else if (errorClass === 'request_too_large') {
+							// Skip this provider for this request — no retries
+							skippedProvidersThisRequest.add(candidate.provider);
+						} else if (errorClass === 'malformed_request') {
+							// Log secret-free request shape, treat as bug, do not retry on same provider
+							skippedProvidersThisRequest.add(candidate.provider);
+							if (err instanceof ProviderApiError && err.requestShape) {
+								getSharedRunLog().log('model', `Malformed request shape (${candidate.provider}/${candidate.apiModelId})`, {
+									detail: JSON.stringify(err.requestShape)
+								});
+							}
+						} else if (errorClass === 'rate_limit') {
+							// Short backoff, then move to next model
+							keyManager.markProviderFailed(candidate.provider, candidate.apiModelId, 60_000);
 							anyRetryable = true;
+							if (hasNextCandidate) {
+								await waitCancellable(1500, request.cancellationToken);
+							}
+						} else {
+							keyManager.markProviderFailed(candidate.provider, candidate.apiModelId, 30_000);
+							if (isReachabilityOrAvailabilityError(msg)) {
+								anyRetryable = true;
+							}
 						}
-						keyManager.markProviderFailed(candidate.provider, candidate.apiModelId);
-						const hasNextCandidate = idx < candidates.length - 1;
-						logModelEvent(candidate.provider, candidate.apiModelId, hasNextCandidate ? 'fallback' : 'failed', msg);
-						errors.push(`${candidate.label}: ${msg}`);
+
+						logModelEvent(
+							candidate.provider,
+							candidate.apiModelId,
+							hasNextCandidate ? 'fallback' : 'failed',
+							`${errorClass}: ${msg}`
+						);
+						summaryLines.push(formatActionableProviderError(candidate.label, errorClass));
 					}
 				}
 
-				lastErrors = errors;
+				lastSummaryLines = summaryLines;
 				if (!anyRetryable) {
 					break;
 				}
 			}
 			throw new ModelUnreachableError(
-				`I could not reach any available Nodal model provider after retrying:\n- ${lastErrors.join('\n- ')}`
+				`No Nodal model could complete this request:\n- ${lastSummaryLines.join('\n- ')}`
 			);
 		}
 		if (!request.token || request.token === 'dev-local-session') {

@@ -81,6 +81,20 @@
 					"command": "nodal.openCanvas",
 					"group": "navigation@1"
 				}
+			],
+			"scm/inputBox": [
+				{
+					"command": "nodal.generateCommitMessage",
+					"when": "scmProvider == git",
+					"group": "navigation@1"
+				}
+			],
+			"scm/title": [
+				{
+					"command": "nodal.generateCommitMessage",
+					"when": "scmProvider == git",
+					"group": "navigation@1"
+				}
 			]
 		},
 		"commands": [
@@ -95,6 +109,32 @@
 				"title": "Set Provider API Keys",
 				"category": "Nodal",
 				"icon": "$(key)"
+			},
+			{
+				"command": "nodal.projectMemory.openState",
+				"title": "Open Project State (state.json)",
+				"category": "Nodal"
+			},
+			{
+				"command": "nodal.projectMemory.openHandoff",
+				"title": "Open Project Handoff (handoff.md)",
+				"category": "Nodal"
+			},
+			{
+				"command": "nodal.projectMemory.resume",
+				"title": "Resume Project (Where We Left Off)",
+				"category": "Nodal"
+			},
+			{
+				"command": "nodal.projectMemory.reset",
+				"title": "Start Fresh (Reset Project Memory)",
+				"category": "Nodal"
+			},
+			{
+				"command": "nodal.generateCommitMessage",
+				"title": "Generate Commit Message with Nodal AI",
+				"category": "Nodal",
+				"icon": "$(sparkle)"
 			},
 			{
 				"command": "nodal.openCanvas",

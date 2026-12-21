@@ -17,7 +17,17 @@ export type NodalToolName =
 	| 'web_search'
 	| 'read_web_page'
 	| 'search_templates'
-	| 'get_template';
+	| 'get_template'
+	| 'update_checklist'
+	| 'start_process'
+	| 'read_process_output'
+	| 'stop_process'
+	| 'preview_report';
+
+export interface NodalChecklistStep {
+	readonly title: string;
+	readonly status: 'pending' | 'in_progress' | 'done' | 'failed';
+}
 
 export interface NodalToolDefinition {
 	readonly name: NodalToolName;
@@ -33,6 +43,7 @@ export interface NodalToolCall {
 	readonly id: string;
 	readonly name: string;
 	readonly input: Record<string, unknown>;
+	readonly thoughtSignature?: string;
 }
 
 export interface NodalToolResult {
@@ -56,6 +67,11 @@ export interface NodalConversationMessage {
 	readonly images?: NodalImagePart[];
 	readonly toolCalls?: NodalToolCall[];
 	readonly toolResults?: NodalToolResult[];
+	/**
+	 * Exact raw parts returned by Google Gemini (including thoughtSignature on functionCall parts)
+	 * so subsequent Gemini turns replay them unmodified.
+	 */
+	readonly geminiRawParts?: Array<Record<string, unknown>>;
 }
 
 export interface SnapshotFileEntry {
@@ -341,6 +357,78 @@ export const NODAL_CORE_TOOLS: NodalToolDefinition[] = [
 				id: { type: 'string', description: 'Template ID from search_templates.' }
 			},
 			required: ['id']
+		}
+	},
+	{
+		name: 'update_checklist',
+		description: 'Show and update a live step-by-step checklist plan in the chat UI. After analyzing the user request and workspace for any multi-step build or edit task, call this with 3 to 7 concise steps (mark the active step "in_progress", upcoming ones "pending"). Call it again as each step finishes to tick it "done" and advance the next step to "in_progress", and mark all steps "done" before your final reply.',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				steps: {
+					type: 'array',
+					description: 'Ordered checklist of 3 to 7 short steps.',
+					items: {
+						type: 'object',
+						properties: {
+							title: { type: 'string', description: 'Short imperative step title (2-6 words).' },
+							status: {
+								type: 'string',
+								enum: ['pending', 'in_progress', 'done', 'failed'],
+								description: 'Current status of this step.'
+							}
+						},
+						required: ['title', 'status']
+					}
+				}
+			},
+			required: ['steps']
+		}
+	},
+	{
+		name: 'start_process',
+		description: 'Start a long-running background process (such as a dev server) with stdin closed and CI=1. Waits for its ready message and returns processId, URL, and initial output.',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				command: { type: 'string', description: 'Command to start (for example "npm run dev").' },
+				cwd: { type: 'string', description: 'Optional relative working directory.' },
+				readyTimeoutMs: { type: 'number', description: 'Optional timeout in milliseconds to wait for ready message (default 25000).' }
+			},
+			required: ['command']
+		}
+	},
+	{
+		name: 'read_process_output',
+		description: 'Read the latest buffered output and status of a running or exited background process started with start_process.',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				processId: { type: 'string', description: 'Process ID returned by start_process.' },
+				maxLines: { type: 'number', description: 'Number of trailing lines to return (default 200).' }
+			},
+			required: ['processId']
+		}
+	},
+	{
+		name: 'stop_process',
+		description: 'Stop a background process started with start_process.',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				processId: { type: 'string', description: 'Process ID returned by start_process.' }
+			},
+			required: ['processId']
+		}
+	},
+	{
+		name: 'preview_report',
+		description: 'Inspect a running page in the Nodal preview (or probe a local URL) and return console errors, uncaught exceptions, failed network requests, broken images, and whether the page is blank.',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				url: { type: 'string', description: 'Optional local dev server URL (for example http://localhost:3000).' }
+			}
 		}
 	}
 ];

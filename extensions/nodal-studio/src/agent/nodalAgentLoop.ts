@@ -9,6 +9,7 @@ import * as vscode from 'vscode';
 import {
 	HighlightedElementContext,
 	NODAL_CORE_TOOLS,
+	NodalChecklistStep,
 	NodalConversationMessage,
 	NodalToolResult
 } from './agentTypes';
@@ -80,6 +81,7 @@ export interface NodalAgentRunParams {
 	readonly userMemory?: UserMemoryStore;
 	readonly onMemorySaved?: (items: UserMemoryItem[]) => void;
 	readonly onPreviewRefresh?: (relPath: string) => void;
+	readonly onChecklistUpdate?: (steps: NodalChecklistStep[]) => void;
 	readonly shouldInterrupt?: () => boolean;
 	readonly consumeFollowUps?: () => string[];
 }
@@ -173,7 +175,7 @@ function buildCoreSystemPrompt(
 		'- Never invent URLs, image links, API responses, file paths, or data. If you need a real image or fact, fetch it with web_search or read_web_page, or use a clearly marked placeholder. If you cannot verify it, say so.',
 		'- Do not describe something as real, working, or verified unless you saw it work through a tool result.',
 		'- Verification: before reporting a task as done, run the project checks (build, typecheck, lint, tests if present) and check the preview for console errors and failed requests. Read the actual output. If anything fails, fix it and rerun. Never say a build, test, or page works unless you saw it pass in a tool result.',
-		'- Plan first for large tasks: keep your internal checklist private and brief by default — do NOT dump long tables and stop. If the user explicitly asks to see a short plan before writing code, output that concise plan and then immediately start creating the real files in the same run (do not stop after the plan unless they asked to approve it first).',
+		'- Live Checklist Plan (`update_checklist`): for any build, multi-file edit, or debugging task, first inspect the workspace/spec, then immediately call `update_checklist` with 3 to 7 short imperative steps (set the step you are starting to `"in_progress"` and the rest to `"pending"`). As you finish each step, call `update_checklist` again to tick it `"done"` and move the next step to `"in_progress"`. Mark all steps `"done"` before your final reply. Skip `update_checklist` for simple 1-turn questions or casual chat. Do NOT dump long markdown tables as a substitute for `update_checklist` — start building right away.',
 		'- Spec-driven & multi-part prompts: when the user points to a spec file (such as `*.md`), read it once, list the workspace once, and start building in order (project setup, database/lib, API routes, components, pages, styling, then verification). Never call `list_files` repeatedly when nothing changed. If a prompt both asks to build an app from a spec AND asks to apply an update to a component that does not exist yet in an empty workspace, build the complete app including that updated feature in one clean pass instead of looping looking for missing files.',
 		'- Final reports must list the checks you ran and their results, and anything you could not verify.',
 		'- If the same error repeats twice, stop, explain what you tried, and ask the user instead of looping.',
@@ -230,6 +232,7 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 	const skippedCommands: string[] = [];
 	let emptyTurnRetries = 0;
 	const recentReadCalls = new Map<string, number>();
+	let latestChecklist: NodalChecklistStep[] = [];
 
 	// Wrap safety wall with inline 4-option chat permissions (once / project / app / deny)
 	const effectiveSafetyWall = Object.create(params.safetyWall) as NodalSafetyWall;
@@ -292,6 +295,7 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 		snapshots: params.snapshots,
 		safetyWall: effectiveSafetyWall,
 		getHighlightedElement: params.getHighlightedElement,
+		getPreviewDiagnostics: params.getPreviewDiagnostics,
 		onNarrate: line => {
 			params.stream.progress(line);
 		},
@@ -358,7 +362,8 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 		messages.push({
 			role: 'assistant',
 			content: turn.assistantText,
-			toolCalls: turn.toolCalls.length > 0 ? turn.toolCalls : undefined
+			toolCalls: turn.toolCalls.length > 0 ? turn.toolCalls : undefined,
+			geminiRawParts: turn.geminiRawParts && turn.geminiRawParts.length > 0 ? turn.geminiRawParts : undefined
 		});
 
 		if (isFinalCandidate) {
@@ -487,6 +492,32 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 				break;
 			}
 
+			if (call.name === 'update_checklist') {
+				const raw = Array.isArray(call.input.steps) ? call.input.steps : [];
+				const validStatuses = new Set(['pending', 'in_progress', 'done', 'failed']);
+				const normalized: NodalChecklistStep[] = raw
+					.slice(0, 10)
+					.map((item: unknown) => {
+						const obj = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+						const title = String(obj.title ?? '').trim();
+						const rawStatus = String(obj.status ?? 'pending').trim().toLowerCase();
+						const status = (validStatuses.has(rawStatus) ? rawStatus : 'pending') as NodalChecklistStep['status'];
+						return { title, status };
+					})
+					.filter(s => s.title.length > 0);
+				if (normalized.length > 0) {
+					latestChecklist = normalized;
+					params.onChecklistUpdate?.(normalized);
+				}
+				toolResults.push({
+					toolCallId: call.id,
+					name: call.name,
+					ok: true,
+					output: `Checklist updated (${normalized.length} steps).`
+				});
+				continue;
+			}
+
 			if (call.name === 'propose_plan') {
 				const rawSteps = Array.isArray(call.input.steps) ? call.input.steps : [];
 				const steps: ProposedPlanStep[] = rawSteps.map((s: unknown) => {
@@ -603,6 +634,13 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 	}
 
 	const modifiedFiles = Array.from(modifiedFilesSet);
+	if (completedWithReply && !interrupted && latestChecklist.length > 0) {
+		const finalized: NodalChecklistStep[] = latestChecklist.map(s =>
+			s.status === 'in_progress' ? { ...s, status: 'done' } : s
+		);
+		latestChecklist = finalized;
+		params.onChecklistUpdate?.(finalized);
+	}
 	if (!completedWithReply && !interrupted) {
 		const filesSummary = modifiedFiles.length > 0
 			? `Files created/updated so far: ${modifiedFiles.map(f => `\`${f}\``).join(', ')}.`

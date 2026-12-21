@@ -3,16 +3,19 @@
  *  Licensed under the MIT License.
  *--------------------------------------------------------------------------------------------*/
 
-import { exec } from 'child_process';
+import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
-import { promisify } from 'util';
 import { HighlightedElementContext, NodalToolCall, NodalToolResult } from './agentTypes';
+import { matchesWriteScope } from './fileLockManager';
+import { PreviewDiagnostics } from './finishGate';
+import { NodalProcessManager, tailLines } from './processManager';
+import { getSharedRunLog, NodalRunLog } from './runLog';
 import { NodalSafetyWall } from './safetyWall';
 import { NodalSnapshotManager, SnapshotRestoreHost } from './snapshotManager';
 import { getDacdraftCloudEndpoints } from '../cloudConfig';
 
-const execAsync = promisify(exec);
+const INSTALL_CMD_RE = /\b(npm\s+(ci|install|i)|npx\s+create-|pnpm\s+(install|i|add)|yarn(\s+install|\s+add)?)\b/i;
 
 const IGNORED_DIRS = new Set([
 	'node_modules',
@@ -31,7 +34,12 @@ export interface LocalToolRunnerOptions {
 	readonly workspaceRoot: string;
 	readonly snapshots: NodalSnapshotManager;
 	readonly safetyWall: NodalSafetyWall;
+	readonly writeScope?: readonly string[];
+	readonly processManager?: NodalProcessManager;
+	readonly runLog?: NodalRunLog;
 	readonly getHighlightedElement?: () => HighlightedElementContext | null;
+	readonly getPreviewDiagnostics?: () => PreviewDiagnostics | null;
+	readonly openPreviewUrl?: (url: string) => Promise<void> | void;
 	readonly onNarrate?: (line: string) => void;
 	readonly onFileEdited?: (relPath: string) => void;
 }
@@ -48,7 +56,12 @@ export class NodalLocalToolRunner {
 	private readonly workspaceRoot: string;
 	private readonly snapshots: NodalSnapshotManager;
 	private readonly safetyWall: NodalSafetyWall;
+	private readonly writeScope?: readonly string[];
+	private readonly processManager: NodalProcessManager;
+	private readonly runLog: NodalRunLog;
 	private readonly getHighlightedElement?: () => HighlightedElementContext | null;
+	private readonly getPreviewDiagnostics?: () => PreviewDiagnostics | null;
+	private readonly openPreviewUrl?: (url: string) => Promise<void> | void;
 	private readonly onNarrate?: (line: string) => void;
 	private readonly onFileEdited?: (relPath: string) => void;
 
@@ -56,9 +69,30 @@ export class NodalLocalToolRunner {
 		this.workspaceRoot = options.workspaceRoot;
 		this.snapshots = options.snapshots;
 		this.safetyWall = options.safetyWall;
+		this.writeScope = options.writeScope;
+		this.runLog = options.runLog ?? getSharedRunLog();
+		this.processManager = options.processManager ?? new NodalProcessManager(this.runLog);
 		this.getHighlightedElement = options.getHighlightedElement;
+		this.getPreviewDiagnostics = options.getPreviewDiagnostics;
+		this.openPreviewUrl = options.openPreviewUrl;
 		this.onNarrate = options.onNarrate;
 		this.onFileEdited = options.onFileEdited;
+	}
+
+	private checkWriteScope(call: NodalToolCall, relPath: string): NodalToolResult | null {
+		if (!this.writeScope) {
+			return null;
+		}
+		if (matchesWriteScope(relPath, this.writeScope)) {
+			return null;
+		}
+		return {
+			toolCallId: call.id,
+			name: call.name,
+			ok: false,
+			output: null,
+			error: `Write-scope violation: "${relPath}" is outside allowed write scope [${this.writeScope.join(', ')}].`
+		};
 	}
 
 	public createRestoreHost(): SnapshotRestoreHost {
@@ -97,6 +131,14 @@ export class NodalLocalToolRunner {
 					return await this.runSearchProject(call);
 				case 'run_command':
 					return await this.runCommand(call);
+				case 'start_process':
+					return await this.runStartProcess(call);
+				case 'read_process_output':
+					return this.runReadProcessOutput(call);
+				case 'stop_process':
+					return this.runStopProcess(call);
+				case 'preview_report':
+					return await this.runPreviewReport(call);
 				case 'read_highlighted_element':
 					return this.runReadHighlightedElement(call);
 				case 'web_search':
@@ -239,6 +281,10 @@ export class NodalLocalToolRunner {
 				error: `Safety wall blocked editing protected secret file "${relPath}".`
 			};
 		}
+		const scopeErr = this.checkWriteScope(call, relPath);
+		if (scopeErr) {
+			return scopeErr;
+		}
 
 		const summary = typeof call.input.summary === 'string' && call.input.summary.trim()
 			? call.input.summary.trim()
@@ -332,6 +378,10 @@ export class NodalLocalToolRunner {
 				error: `Safety wall blocked creating protected secret file "${relPath}".`
 			};
 		}
+		const scopeErr = this.checkWriteScope(call, relPath);
+		if (scopeErr) {
+			return scopeErr;
+		}
 
 		const content = typeof call.input.content === 'string' ? call.input.content : '';
 		const baseName = path.basename(relPath);
@@ -385,6 +435,10 @@ export class NodalLocalToolRunner {
 				output: null,
 				error: `Safety wall blocked deleting protected secret file "${relPath}".`
 			};
+		}
+		const scopeErr = this.checkWriteScope(call, relPath);
+		if (scopeErr) {
+			return scopeErr;
 		}
 
 		const reason = typeof call.input.reason === 'string' ? call.input.reason : undefined;
@@ -498,31 +552,172 @@ export class NodalLocalToolRunner {
 			};
 		}
 
+		const timeoutMs = INSTALL_CMD_RE.test(command) ? 300_000 : 120_000;
 		this.onNarrate?.(`Running command: ${command}`);
-		try {
-			const { stdout, stderr } = await execAsync(command, {
+		const result = await new Promise<{ exitCode: number; output: string; timedOut: boolean }>(resolve => {
+			const child = spawn(command, {
 				cwd,
-				timeout: 60000,
-				maxBuffer: 1024 * 1024
+				shell: true,
+				stdio: ['ignore', 'pipe', 'pipe'],
+				env: { ...process.env, CI: '1', FORCE_COLOR: '0' }
 			});
-			const output = `${stdout}${stderr ? `\n${stderr}` : ''}`.trim().slice(0, 8000);
+			let raw = '';
+			let timedOut = false;
+			const timer = setTimeout(() => {
+				timedOut = true;
+				try {
+					child.kill();
+				} catch {
+					// Ignore
+				}
+			}, timeoutMs);
+
+			const append = (chunk: Buffer | string) => {
+				raw += chunk.toString('utf8');
+				if (raw.length > 512 * 1024) {
+					raw = raw.slice(-256 * 1024);
+				}
+			};
+			child.stdout?.on('data', append);
+			child.stderr?.on('data', append);
+			child.on('error', err => {
+				clearTimeout(timer);
+				raw += `\n${err.message}`;
+				resolve({ exitCode: 1, output: tailLines(raw, 200), timedOut });
+			});
+			child.on('close', code => {
+				clearTimeout(timer);
+				const exitCode = timedOut ? 124 : (code ?? 1);
+				if (timedOut) {
+					raw += `\nCommand timed out after ${Math.round(timeoutMs / 1000)}s.`;
+				}
+				resolve({ exitCode, output: tailLines(raw, 200), timedOut });
+			});
+		});
+
+		this.runLog.logCommand(command, result.exitCode, result.output);
+		if (result.exitCode === 0) {
 			return {
 				toolCallId: call.id,
 				name: 'run_command',
 				ok: true,
-				output: { exitCode: 0, output }
-			};
-		} catch (err) {
-			const execErr = err as { code?: number; stdout?: string; stderr?: string; message?: string };
-			const combined = `${execErr.stdout ?? ''}\n${execErr.stderr ?? ''}\n${execErr.message ?? ''}`.trim().slice(0, 8000);
-			return {
-				toolCallId: call.id,
-				name: 'run_command',
-				ok: false,
-				output: { exitCode: execErr.code ?? 1, output: combined },
-				error: `Command exited with code ${execErr.code ?? 1}.`
+				output: { command, exitCode: 0, output: result.output }
 			};
 		}
+		return {
+			toolCallId: call.id,
+			name: 'run_command',
+			ok: false,
+			output: { command, exitCode: result.exitCode, output: result.output },
+			error: `Command exited with code ${result.exitCode}.`
+		};
+	}
+
+	private async runStartProcess(call: NodalToolCall): Promise<NodalToolResult> {
+		const command = String(call.input.command ?? '').trim();
+		if (!command) {
+			return { toolCallId: call.id, name: 'start_process', ok: false, output: null, error: 'Command cannot be empty.' };
+		}
+		let cwd = this.workspaceRoot;
+		if (typeof call.input.cwd === 'string' && call.input.cwd.trim()) {
+			cwd = this.safetyWall.resolveSafeWorkspacePath(this.workspaceRoot, call.input.cwd.trim()).absPath;
+		}
+		this.onNarrate?.(`Waiting for approval to start process: ${command}`);
+		const approved = await this.safetyWall.requestCommandApproval(command);
+		if (!approved) {
+			return { toolCallId: call.id, name: 'start_process', ok: false, output: null, error: `User declined starting process: ${command}` };
+		}
+		const readyTimeoutMs = typeof call.input.readyTimeoutMs === 'number' && call.input.readyTimeoutMs > 0
+			? Math.min(60_000, call.input.readyTimeoutMs)
+			: 25_000;
+		this.onNarrate?.(`Starting background process: ${command}`);
+		const info = await this.processManager.startProcess(command, cwd, { readyTimeoutMs });
+		return {
+			toolCallId: call.id,
+			name: 'start_process',
+			ok: info.running || info.exitCode === 0,
+			output: info,
+			error: (!info.running && info.exitCode !== 0) ? `Process exited early with code ${info.exitCode}.` : undefined
+		};
+	}
+
+	private runReadProcessOutput(call: NodalToolCall): NodalToolResult {
+		const processId = String(call.input.processId ?? '').trim();
+		const maxLines = typeof call.input.maxLines === 'number' && call.input.maxLines > 0 ? Math.min(400, call.input.maxLines) : 200;
+		const info = this.processManager.readProcessOutput(processId, maxLines);
+		if (!info) {
+			return { toolCallId: call.id, name: 'read_process_output', ok: false, output: null, error: `Process "${processId}" not found.` };
+		}
+		return { toolCallId: call.id, name: 'read_process_output', ok: true, output: info };
+	}
+
+	private runStopProcess(call: NodalToolCall): NodalToolResult {
+		const processId = String(call.input.processId ?? '').trim();
+		const res = this.processManager.stopProcess(processId);
+		return {
+			toolCallId: call.id,
+			name: 'stop_process',
+			ok: res.stopped,
+			output: res,
+			error: res.stopped ? undefined : res.message
+		};
+	}
+
+	private async runPreviewReport(call: NodalToolCall): Promise<NodalToolResult> {
+		const url = typeof call.input.url === 'string' ? call.input.url.trim() : '';
+		this.onNarrate?.(url ? `Checking preview at ${url}` : 'Checking preview report');
+
+		if (url && this.openPreviewUrl) {
+			try {
+				await this.openPreviewUrl(url);
+			} catch {
+				// Non-fatal if preview panel isn't open
+			}
+		}
+
+		const diagnostics = this.getPreviewDiagnostics?.() ?? null;
+		let httpStatus: number | null = null;
+		let isBlank: boolean | null = null;
+		let probeError: string | null = null;
+
+		if (url && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i.test(url)) {
+			try {
+				const ctrl = new AbortController();
+				const t = setTimeout(() => ctrl.abort(), 8000);
+				try {
+					const resp = await fetch(url, { signal: ctrl.signal });
+					httpStatus = resp.status;
+					const html = await resp.text();
+					const textOnly = html.replace(/<script[\s\S]*?<\/script>/gi, '').replace(/<style[\s\S]*?<\/style>/gi, '').replace(/<[^>]+>/g, '').trim();
+					isBlank = textOnly.length === 0 && !/<svg|<canvas|<img/i.test(html);
+				} finally {
+					clearTimeout(t);
+				}
+			} catch (err) {
+				probeError = err instanceof Error ? err.message : String(err);
+			}
+		}
+
+		const report = {
+			url: url || null,
+			httpStatus,
+			consoleErrors: diagnostics?.consoleErrors ?? [],
+			uncaughtExceptions: (diagnostics?.consoleErrors ?? []).filter(e => /uncaught|exception|typeerror|referenceerror/i.test(e)),
+			failedRequests: diagnostics?.failedRequests ?? (httpStatus && httpStatus >= 400 ? [`${url} -> HTTP ${httpStatus}`] : []),
+			brokenImages: diagnostics?.imgLoadErrors ?? [],
+			isBlank,
+			previewDiagnosticsAttached: diagnostics !== null,
+			probeError
+		};
+
+		this.runLog.log('preview', `Preview report${url ? ` (${url})` : ''}: status=${httpStatus ?? 'n/a'} consoleErrors=${report.consoleErrors.length} failedRequests=${report.failedRequests.length}`);
+		return {
+			toolCallId: call.id,
+			name: 'preview_report',
+			ok: !probeError,
+			output: report,
+			error: probeError ? `Could not reach preview URL ${url}: ${probeError}` : undefined
+		};
 	}
 
 	private runReadHighlightedElement(call: NodalToolCall): NodalToolResult {
