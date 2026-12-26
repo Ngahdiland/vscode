@@ -18,15 +18,26 @@ import {
 import { DIRECT_PROVIDERS, DirectProviderId, getProviderKeyManager, isNodalAutoModel, resolveDirectModelRoute } from './providerKeys';
 import { getSharedRunLog } from './runLog';
 
+export interface GatewayRequestSettings {
+	readonly maxTokens?: number;
+	readonly temperature?: number;
+	readonly topP?: number;
+	readonly stop?: string[];
+	readonly workspaceName?: string;
+}
+
 export interface GatewayTurnRequest {
 	readonly gatewayUrl: string;
 	readonly token: string;
 	readonly model: string;
+	readonly role?: string;
 	readonly systemPrompt: string;
 	readonly messages: NodalConversationMessage[];
 	readonly tools: NodalToolDefinition[];
+	readonly settings?: GatewayRequestSettings;
 	readonly workspaceName: string;
 	readonly onDelta: (text: string) => void;
+	readonly onAuthExpired?: (message: string) => void | Promise<void>;
 	readonly cancellationToken: vscode.CancellationToken;
 }
 
@@ -37,6 +48,60 @@ export interface GatewayTurnResponse {
 	readonly stopReason: 'end_turn' | 'tool_use' | 'max_tokens';
 	readonly creditsUsed: number;
 	readonly creditsRemaining?: number;
+	readonly provider?: string;
+	readonly model?: string;
+	readonly fallbackUsed?: boolean;
+	readonly usage?: {
+		readonly inputTokens: number;
+		readonly outputTokens: number;
+	};
+}
+
+export interface GatewayHealthResponse {
+	readonly ok: boolean;
+	readonly status: string;
+	readonly providers: Record<string, boolean>;
+	readonly configuredProviders: string[];
+	readonly configuredCount: number;
+	readonly authConfigured: boolean;
+	readonly timestamp: string;
+}
+
+export class GatewayAuthError extends Error {
+	public readonly status = 401;
+	public readonly code?: string;
+
+	constructor(message = 'Your Nodal session has expired or is invalid. Please sign in again.', code?: string) {
+		super(message);
+		this.name = 'GatewayAuthError';
+		this.code = code;
+	}
+}
+
+/**
+ * Checks /api/ai/health from the extension host without exposing any provider keys.
+ */
+export async function checkGatewayHealth(
+	healthUrl: string,
+	cancellationToken?: vscode.CancellationToken
+): Promise<GatewayHealthResponse> {
+	const controller = new AbortController();
+	const cancelSub = cancellationToken?.onCancellationRequested(() => controller.abort());
+	const timeoutId = setTimeout(() => controller.abort(), 10_000);
+	try {
+		const res = await fetch(healthUrl, {
+			method: 'GET',
+			headers: { 'Accept': 'application/json' },
+			signal: controller.signal
+		});
+		if (!res.ok) {
+			throw new Error(`Gateway health check failed (HTTP ${res.status}).`);
+		}
+		return (await res.json()) as GatewayHealthResponse;
+	} finally {
+		clearTimeout(timeoutId);
+		cancelSub?.dispose();
+	}
 }
 
 const DEFAULT_PROVIDER_TPM_CAPS: Record<DirectProviderId, number> = {
@@ -304,27 +369,42 @@ export async function streamGatewayTurn(request: GatewayTurnRequest): Promise<Ga
 		}
 	}
 
+	const trimmedToken = (request.token || '').trim();
+	if (!trimmedToken || trimmedToken === 'dev-local-session') {
+		const authMsg = 'You are not signed in to Nodal. Please sign in to continue.';
+		await request.onAuthExpired?.(authMsg);
+		throw new GatewayAuthError(authMsg, 'MISSING_TOKEN');
+	}
+
 	logModelEvent('dacdraft-gateway', request.model, 'started');
 	const controller = new AbortController();
 	const cancelSub = request.cancellationToken.onCancellationRequested(() => controller.abort());
-	const timeoutId = setTimeout(() => controller.abort(), 45000);
+	const timeoutId = setTimeout(() => controller.abort(), 55000);
 
 	try {
+		const payload: Record<string, unknown> = {
+			model: request.model,
+			systemPrompt: request.systemPrompt,
+			messages: request.messages,
+			tools: request.tools,
+			settings: {
+				...(request.settings ?? {}),
+				workspaceName: request.settings?.workspaceName ?? request.workspaceName
+			}
+		};
+		if (request.role) {
+			payload.role = request.role;
+		}
+
 		let response: Response;
 		try {
 			response = await fetch(request.gatewayUrl, {
 				method: 'POST',
 				headers: {
 					'Content-Type': 'application/json',
-					'Authorization': `Bearer ${request.token}`
+					'Authorization': `Bearer ${trimmedToken}`
 				},
-				body: JSON.stringify({
-					model: request.model,
-					systemPrompt: request.systemPrompt,
-					messages: request.messages,
-					tools: request.tools,
-					workspaceName: request.workspaceName
-				}),
+				body: JSON.stringify(payload),
 				signal: controller.signal
 			});
 		} catch (netErr) {
@@ -342,13 +422,24 @@ export async function streamGatewayTurn(request: GatewayTurnRequest): Promise<Ga
 
 		if (!response.ok) {
 			let detail = `HTTP ${response.status}`;
+			let code: string | undefined;
 			try {
-				const errJson = await response.json() as { error?: string };
+				const errJson = await response.json() as { error?: string; code?: string };
 				if (errJson.error) {
 					detail = errJson.error;
 				}
+				if (errJson.code) {
+					code = errJson.code;
+				}
 			} catch {
 				// Ignore JSON parse error
+			}
+			if (response.status === 401) {
+				const authMsg = detail && detail !== 'HTTP 401'
+					? detail
+					: 'Your Nodal session has expired or is invalid. Please sign in again.';
+				await request.onAuthExpired?.(authMsg);
+				throw new GatewayAuthError(authMsg, code);
 			}
 			throw new Error(detail);
 		}
@@ -365,6 +456,11 @@ export async function streamGatewayTurn(request: GatewayTurnRequest): Promise<Ga
 		let stopReason: 'end_turn' | 'tool_use' | 'max_tokens' = 'end_turn';
 		let creditsUsed = 0;
 		let creditsRemaining: number | undefined;
+		let answeredProvider = response.headers.get('x-nodal-provider') ?? undefined;
+		let answeredModel = response.headers.get('x-nodal-model') ?? undefined;
+		let fallbackUsed = response.headers.get('x-nodal-fallback') === 'true';
+		let geminiRawParts: Array<Record<string, unknown>> | undefined;
+		let usage: { inputTokens: number; outputTokens: number } | undefined;
 
 		while (true) {
 			const { done, value } = await reader.read();
@@ -393,16 +489,33 @@ export async function streamGatewayTurn(request: GatewayTurnRequest): Promise<Ga
 					continue;
 				}
 
-				if (evt.type === 'delta' && typeof evt.text === 'string') {
+				if (evt.type === 'meta') {
+					if (typeof evt.provider === 'string') {
+						answeredProvider = evt.provider;
+					}
+					if (typeof evt.model === 'string') {
+						answeredModel = evt.model;
+					}
+					if (typeof evt.fallbackUsed === 'boolean') {
+						fallbackUsed = evt.fallbackUsed;
+					}
+				} else if (evt.type === 'delta' && typeof evt.text === 'string') {
 					assistantText += evt.text;
 					request.onDelta(evt.text);
 				} else if (evt.type === 'tool_call' && typeof evt.id === 'string' && typeof evt.name === 'string') {
 					toolCalls.push({
 						id: evt.id,
 						name: evt.name,
-						input: (evt.input as Record<string, unknown>) ?? {}
+						input: (evt.input as Record<string, unknown>) ?? {},
+						thoughtSignature: typeof evt.thoughtSignature === 'string' ? evt.thoughtSignature : undefined
 					});
 				} else if (evt.type === 'done') {
+					if (typeof evt.provider === 'string') {
+						answeredProvider = evt.provider;
+					}
+					if (typeof evt.model === 'string') {
+						answeredModel = evt.model;
+					}
 					if (evt.stopReason === 'tool_use' || evt.stopReason === 'max_tokens') {
 						stopReason = evt.stopReason;
 					}
@@ -412,19 +525,33 @@ export async function streamGatewayTurn(request: GatewayTurnRequest): Promise<Ga
 					if (typeof evt.creditsRemaining === 'number') {
 						creditsRemaining = evt.creditsRemaining;
 					}
+					if (Array.isArray(evt.geminiRawParts)) {
+						geminiRawParts = evt.geminiRawParts as Array<Record<string, unknown>>;
+					}
+					if (evt.usage && typeof evt.usage === 'object') {
+						const u = evt.usage as { inputTokens?: unknown; outputTokens?: unknown };
+						if (typeof u.inputTokens === 'number' && typeof u.outputTokens === 'number') {
+							usage = { inputTokens: u.inputTokens, outputTokens: u.outputTokens };
+						}
+					}
 				} else if (evt.type === 'error' && typeof evt.message === 'string') {
 					throw new Error(evt.message);
 				}
 			}
 		}
 
-		logModelEvent('dacdraft-gateway', request.model, 'succeeded');
+		logModelEvent(answeredProvider ?? 'dacdraft-gateway', answeredModel ?? request.model, 'succeeded');
 		return {
 			assistantText,
 			toolCalls,
+			geminiRawParts,
 			stopReason: toolCalls.length > 0 ? 'tool_use' : stopReason,
 			creditsUsed,
-			creditsRemaining
+			creditsRemaining,
+			provider: answeredProvider,
+			model: answeredModel,
+			fallbackUsed,
+			usage
 		};
 	} catch (err) {
 		const msg = err instanceof Error ? err.message : String(err);

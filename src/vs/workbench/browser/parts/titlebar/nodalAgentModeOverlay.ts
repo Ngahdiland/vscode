@@ -387,7 +387,7 @@ let workspaceFileTree: FileTreeNode | null = null;
 let selectedPreviewFile: { path: string; content: string } | null = null;
 const expandedDirs = new Set<string>(['']);
 
-let terminalHistory = 'Windows PowerShell — Nodal Integrated Terminal\nType commands below (git status, dir, npm test, etc.) in the active project folder.\n\n';
+let terminalHistory = 'Windows PowerShell \u2014 Nodal Integrated Terminal\nType commands below (git status, dir, npm test, etc.) in the active project folder.\n\n';
 const terminalCommands: TerminalHistoryEntry[] = [];
 let machineHistoryLoaded = false;
 
@@ -929,7 +929,7 @@ function formatInlineMarkdown(escaped: string): string {
 	// 1. Markdown links [label](https://...)
 	let out = escaped.replace(
 		/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
-		(_m, label, url) => `<a href="#" class="nodal-md-link" data-exturl="${url}" title="Open ${url}">${label} ↗</a>`
+		(_m, label, url) => `<a href="#" class="nodal-md-link" data-exturl="${url}" title="Open ${url}">${label} \u2197</a>`
 	);
 	// 2. Inline code (protect from bold/italic/bare-URL transforms)
 	const codeTokens: string[] = [];
@@ -941,7 +941,7 @@ function formatInlineMarkdown(escaped: string): string {
 	// 3. Bare URLs not already inside an anchor tag
 	out = out.replace(
 		/(^|[\s(])(https?:\/\/[^\s<)]+)/g,
-		(_m, prefix, url) => `${prefix}<a href="#" class="nodal-md-link" data-exturl="${url}" title="Open ${url}">${url} ↗</a>`
+		(_m, prefix, url) => `${prefix}<a href="#" class="nodal-md-link" data-exturl="${url}" title="Open ${url}">${url} \u2197</a>`
 	);
 	// 4. Bold and italic
 	out = out
@@ -1103,7 +1103,7 @@ function renderAssistantMarkdown(raw: string): string {
 			continue;
 		}
 
-		const ulMatch = trimmed.match(/^[-*•]\s+(.+)$/);
+		const ulMatch = trimmed.match(/^[-*\u2022]\s+(.+)$/);
 		if (ulMatch) {
 			if (listType !== 'ul') {
 				closeList();
@@ -2955,7 +2955,7 @@ function renderRightDrawerBody(): string {
 						const p = TOP_AGENT_PLUGINS[selectedPluginIdx];
 						return `
 							<div style="display:flex;flex-direction:column;gap:14px;padding:6px 2px;">
-								<button class="nodal-pill" style="width:fit-content;padding:3px 10px;font-size:11px;" data-openplugin="-1">← Back to Plugins</button>
+								<button class="nodal-pill" style="width:fit-content;padding:3px 10px;font-size:11px;" data-openplugin="-1">\u2190 Back to Plugins</button>
 								<div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;">
 									<div style="display:flex;align-items:center;gap:12px;min-width:0;">
 										<span style="width:44px;height:44px;border-radius:11px;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.1);display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;">${p.logo}</span>
@@ -3289,7 +3289,7 @@ function renderWorkingDetailsInner(m: ChatMessage, isIde: boolean): string {
 						${hasActive
 							? '<span class="nodal-spinner" style="width:12px;height:12px;flex-shrink:0;"></span>'
 							: allDone
-								? '<span style="color:#4ADE80;font-size:12px;font-weight:700;flex-shrink:0;">✓</span>'
+								? '<span style="color:#4ADE80;font-size:12px;font-weight:700;flex-shrink:0;">\u2713</span>'
 								: '<span style="width:7px;height:7px;border-radius:50%;background:#60A5FA;flex-shrink:0;"></span>'
 						}
 						<span style="font-weight:600;letter-spacing:0.01em;">Plan</span>
@@ -3304,11 +3304,11 @@ function renderWorkingDetailsInner(m: ChatMessage, isIde: boolean): string {
 							const isActive = step.status === 'in_progress';
 							const isFailed = step.status === 'failed';
 							const icon = isDone
-								? '<span style="color:#4ADE80;font-size:11.5px;font-weight:700;width:14px;text-align:center;flex-shrink:0;">✓</span>'
+								? '<span style="color:#4ADE80;font-size:11.5px;font-weight:700;width:14px;text-align:center;flex-shrink:0;">\u2713</span>'
 								: isActive
 									? '<span class="nodal-spinner" style="width:12px;height:12px;margin:0 1px;flex-shrink:0;"></span>'
 									: isFailed
-										? '<span style="color:#F87171;font-size:11.5px;font-weight:700;width:14px;text-align:center;flex-shrink:0;">✕</span>'
+										? '<span style="color:#F87171;font-size:11.5px;font-weight:700;width:14px;text-align:center;flex-shrink:0;">\u2715</span>'
 										: '<span style="width:11px;height:11px;margin:0 1.5px;border-radius:50%;border:1.5px solid rgba(148,163,184,0.38);display:inline-block;flex-shrink:0;"></span>';
 							const textColor = isActive ? fgActive : isFailed ? '#FCA5A5' : isDone ? '#94A3B8' : '#64748B';
 							return `
@@ -3357,7 +3357,7 @@ function renderWorkingDetailsInner(m: ChatMessage, isIde: boolean): string {
 								<div style="display:flex;align-items:center;gap:7px;font-size:${fontSize};line-height:1.4;color:${activeRow ? fgActive : '#94A3B8'};">
 									${activeRow
 										? '<span class="nodal-spinner" style="width:12px;height:12px;flex-shrink:0;"></span>'
-										: '<span style="color:#4ADE80;font-size:11px;font-weight:700;width:13px;text-align:center;flex-shrink:0;">✓</span>'
+										: '<span style="color:#4ADE80;font-size:11px;font-weight:700;width:13px;text-align:center;flex-shrink:0;">\u2713</span>'
 									}
 									<span style="font-weight:${activeRow ? '500' : '400'};">${formatStepLabelHtml(act)}</span>
 								</div>
@@ -3553,7 +3553,7 @@ function renderChatStatusBadge(chatId: string): string {
 function formatChatTranscript(proj: ProjectItem, chat: ChatItem, format: 'md' | 'txt'): string {
 	const msgs = chat.messages ?? [];
 	if (format === 'txt') {
-		const lines = [`${proj.name} — ${chat.title}`, '='.repeat(48), ''];
+		const lines = [`${proj.name} \u2014 ${chat.title}`, '='.repeat(48), ''];
 		for (const m of msgs) {
 			lines.push(`[${m.role === 'user' ? 'USER' : 'NODAL AGENT'}${m.time ? ` · ${m.time}` : ''}]`);
 			lines.push(m.text || '');
@@ -3561,7 +3561,7 @@ function formatChatTranscript(proj: ProjectItem, chat: ChatItem, format: 'md' | 
 		}
 		return lines.join('\n');
 	}
-	const lines = [`# ${proj.name} — ${chat.title}`, '', `_Exported from Nodal IDE_`, ''];
+	const lines = [`# ${proj.name} \u2014 ${chat.title}`, '', `_Exported from Nodal IDE_`, ''];
 	for (const m of msgs) {
 		lines.push(`### ${m.role === 'user' ? 'User' : 'Nodal Agent'}${m.time ? ` (${m.time})` : ''}`);
 		lines.push('');
@@ -3586,7 +3586,7 @@ function exportChatDocument(projectId: string, chatId: string, format: 'md' | 't
 		const win = globalThis.open?.('', '_blank', 'width=860,height=720');
 		if (win) {
 			const msgs = chat.messages ?? [];
-			win.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(chat.title)}</title><style>body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;max-width:760px;margin:32px auto;padding:0 20px;color:#0F172A;line-height:1.6}h1{font-size:20px;margin-bottom:4px}.meta{color:#64748B;font-size:12px;margin-bottom:24px}.msg{margin-bottom:18px;padding:12px 14px;border-radius:10px;border:1px solid #E2E8F0}.msg.user{background:#F8FAFC}.role{font-size:11px;font-weight:700;text-transform:uppercase;color:#10B981;margin-bottom:6px}.body{white-space:pre-wrap;font-size:13px}</style></head><body><h1>${escapeHtml(proj.name)} — ${escapeHtml(chat.title)}</h1><div class="meta">Exported from Nodal IDE</div>${msgs.map(m => `<div class="msg ${m.role}"><div class="role">${m.role === 'user' ? 'User' : 'Nodal Agent'}${m.time ? ` · ${escapeHtml(m.time)}` : ''}</div><div class="body">${escapeHtml(m.text || '')}</div></div>`).join('')}</body></html>`);
+			win.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(chat.title)}</title><style>body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;max-width:760px;margin:32px auto;padding:0 20px;color:#0F172A;line-height:1.6}h1{font-size:20px;margin-bottom:4px}.meta{color:#64748B;font-size:12px;margin-bottom:24px}.msg{margin-bottom:18px;padding:12px 14px;border-radius:10px;border:1px solid #E2E8F0}.msg.user{background:#F8FAFC}.role{font-size:11px;font-weight:700;text-transform:uppercase;color:#10B981;margin-bottom:6px}.body{white-space:pre-wrap;font-size:13px}</style></head><body><h1>${escapeHtml(proj.name)} \u2014 ${escapeHtml(chat.title)}</h1><div class="meta">Exported from Nodal IDE</div>${msgs.map(m => `<div class="msg ${m.role}"><div class="role">${m.role === 'user' ? 'User' : 'Nodal Agent'}${m.time ? ` · ${escapeHtml(m.time)}` : ''}</div><div class="body">${escapeHtml(m.text || '')}</div></div>`).join('')}</body></html>`);
 			win.document.close();
 			win.focus();
 			win.print();
@@ -3730,14 +3730,14 @@ function renderNewProjectModal(): string {
 					</form>
 				` : !newProjectShowNameStep ? `
 					<div style="padding:18px;display:flex;flex-direction:column;gap:14px;">
-						<div style="font-size:12px;color:#94A3B8;">Select an existing folder on your computer — Nodal automatically uses the folder name as your project name.</div>
+						<div style="font-size:12px;color:#94A3B8;">Select an existing folder on your computer \u2014 Nodal automatically uses the folder name as your project name.</div>
 						<button type="button" class="nodal-btn-green" style="width:100%;padding:11px 14px;font-size:12.5px;display:inline-flex;align-items:center;justify-content:center;gap:8px;" data-action="openExistingLocalFolder">
 							${ICONS.plus}
 							<span>Add Folder</span>
 						</button>
 						<div style="display:flex;align-items:center;justify-content:space-between;padding-top:4px;border-top:1px solid rgba(255,255,255,0.07);">
 							<span style="font-size:11.5px;color:#64748B;">Don't have a folder yet?</span>
-							<button type="button" class="nodal-pill" style="padding:4px 12px;font-size:11.5px;" data-action="projSkipToCreate">Skip → Create New Folder</button>
+							<button type="button" class="nodal-pill" style="padding:4px 12px;font-size:11.5px;" data-action="projSkipToCreate">Skip \u2192 Create New Folder</button>
 						</div>
 					</div>
 				` : `
@@ -4275,7 +4275,7 @@ function renderOverlay(): void {
 										<span style="color:#F8FAFC;font-weight:600;white-space:nowrap;">Nodal</span>
 										<span style="font-size:10px;color:#4ADE80;">Auto</span>
 									</span>
-									<span style="font-size:11px;color:#4ADE80;">✓</span>
+									<span style="font-size:11px;color:#4ADE80;">\u2713</span>
 								</button>
 								<div style="font-size:10px;color:#64748B;padding:2px 7px 4px;line-height:1.35;">Automatically switches across available providers (Gemini, Groq, Mistral, OpenRouter).</div>
 								<div style="border-top:1px solid rgba(255,255,255,0.07);margin:3px 0;"></div>
@@ -4683,16 +4683,16 @@ function updateVoiceStatusDom(): void {
 		voiceMode === 'dictate'
 			? (voicePhase === 'transcribing'
 				? 'Transcribing speech...'
-				: `Recording ${formatVoiceDuration(voiceRecordSeconds)} — click Stop to transcribe into text box`)
+				: `Recording ${formatVoiceDuration(voiceRecordSeconds)} \u2014 click Stop to transcribe into text box`)
 			: (voicePhase === 'speaking'
-				? 'Speaking reply — speak or click Interrupt anytime'
+				? 'Speaking reply \u2014 speak or click Interrupt anytime'
 				: voicePhase === 'thinking'
-					? 'Agent replying — speak or click Interrupt anytime'
+					? 'Agent replying \u2014 speak or click Interrupt anytime'
 					: voicePhase === 'transcribing'
 						? 'Transcribing your voice...'
 						: voicePhase === 'recording'
-							? `Hearing you (${formatVoiceDuration(voiceRecordSeconds)}) — pause to send`
-							: 'Live Voice ready — speak anytime')
+							? `Hearing you (${formatVoiceDuration(voiceRecordSeconds)}) \u2014 pause to send`
+							: 'Live Voice ready \u2014 speak anytime')
 	);
 	const scale = 1 + Math.min(0.32, (voiceLevel / 100) * 0.32);
 	const orb = doc.getElementById('nodalCallOrb');
@@ -4751,7 +4751,7 @@ function renderVoiceBannerHtml(actionAttr: 'data-action' | 'data-ideact'): strin
 				? 'Processing your voice...'
 				: voicePhase === 'recording'
 					? (voiceInterim || `Listening (${formatVoiceDuration(voiceRecordSeconds)})...`)
-					: (liveCallMicMuted ? 'Microphone muted' : 'Listening — speak anytime...');
+					: (liveCallMicMuted ? 'Microphone muted' : 'Listening \u2014 speak anytime...');
 
 	const transcriptHtml = liveCallTranscript.length > 0
 		? liveCallTranscript.slice(-6).map(t => `
@@ -4832,7 +4832,7 @@ function speakAgentReply(rawMarkdown: string): void {
 	if (!synth || voiceMode !== 'live' || liveCallSpeakerMuted) {
 		if (voiceMode === 'live') {
 			voicePhase = 'listening';
-			voiceInterim = 'Listening — speak anytime...';
+			voiceInterim = 'Listening \u2014 speak anytime...';
 			renderVoiceUiPreservingDraft();
 		}
 		return;
@@ -4840,7 +4840,7 @@ function speakAgentReply(rawMarkdown: string): void {
 	const spoken = cleanTextForSpeech(rawMarkdown);
 	if (!spoken) {
 		voicePhase = 'listening';
-		voiceInterim = 'Live Voice ready — speak anytime';
+		voiceInterim = 'Live Voice ready \u2014 speak anytime';
 		renderVoiceUiPreservingDraft();
 		return;
 	}
@@ -4866,7 +4866,7 @@ function speakAgentReply(rawMarkdown: string): void {
 
 	activeTtsUtterance = utt;
 	voicePhase = 'speaking';
-	voiceInterim = 'Speaking reply — speak or click Interrupt anytime';
+	voiceInterim = 'Speaking reply \u2014 speak or click Interrupt anytime';
 	liveBargeInStartedAt = 0;
 	renderVoiceUiPreservingDraft();
 
@@ -4876,7 +4876,7 @@ function speakAgentReply(rawMarkdown: string): void {
 		}
 		if (token === voiceSessionToken && voiceMode === 'live' && voicePhase === 'speaking') {
 			voicePhase = 'listening';
-			voiceInterim = 'Live Voice ready — speak anytime';
+			voiceInterim = 'Live Voice ready \u2014 speak anytime';
 			renderVoiceUiPreservingDraft();
 		}
 	};
@@ -4918,7 +4918,7 @@ function interruptAgentAndVoice(startListeningImmediately: boolean): void {
 			startLiveTurnRecorder(voiceSessionToken);
 		} else {
 			voicePhase = 'listening';
-			voiceInterim = 'Interrupted — listening for your next instruction...';
+			voiceInterim = 'Interrupted \u2014 listening for your next instruction...';
 			renderVoiceUiPreservingDraft();
 		}
 	} else {
@@ -5146,7 +5146,7 @@ function startOptionalBrowserSpeechPreview(): void {
 			}
 		};
 		rec.onerror = () => {
-			// Silently ignore Chromium network/speech errors — MediaRecorder + AI models are primary
+			// Silently ignore Chromium network/speech errors - MediaRecorder + AI models are primary
 			activeSpeechRec = null;
 		};
 		rec.onend = () => {
@@ -5219,7 +5219,7 @@ function startLiveTurnRecorder(token: number): void {
 	liveSpeechActive = true;
 	liveSpeechStartedAt = Date.now();
 	liveSilenceStartedAt = 0;
-	voiceInterim = 'Hearing you — pause to send';
+	voiceInterim = 'Hearing you \u2014 pause to send';
 	renderVoiceUiPreservingDraft();
 
 	recorder.ondataavailable = (ev) => {
@@ -5239,7 +5239,7 @@ function startLiveTurnRecorder(token: number): void {
 		const blob = new Blob(chunks, { type: recorder.mimeType || mime || 'audio/webm' });
 		if (blob.size < 400) {
 			voicePhase = 'listening';
-			voiceInterim = 'Live Voice ready — speak anytime';
+			voiceInterim = 'Live Voice ready \u2014 speak anytime';
 			renderVoiceUiPreservingDraft();
 			return;
 		}
@@ -5263,12 +5263,12 @@ function startLiveTurnRecorder(token: number): void {
 		const spoken = res.text.trim();
 		if (!spoken || /^(\.|,+|thank you\.?|thanks\.?)$/i.test(spoken) && blob.size < 3500) {
 			voicePhase = 'listening';
-			voiceInterim = 'Live Voice ready — speak anytime';
+			voiceInterim = 'Live Voice ready \u2014 speak anytime';
 			renderVoiceUiPreservingDraft();
 			return;
 		}
 
-		// Pure stop/interrupt phrase — stay interrupted and keep listening
+		// Pure stop/interrupt phrase - stay interrupted and keep listening
 		if (/^(stop|cancel|wait|hold on|abort|pause|be quiet|never mind)[.!?]*$/i.test(spoken)) {
 			interruptAgentAndVoice(false);
 			return;
@@ -5394,7 +5394,7 @@ async function toggleVoiceSession(mode: 'dictate' | 'live'): Promise<void> {
 			return;
 		}
 		activeMediaRecorder = recorder;
-		voiceInterim = 'Recording 0:00 — click Stop to transcribe into text box';
+		voiceInterim = 'Recording 0:00 \u2014 click Stop to transcribe into text box';
 		renderVoiceUiPreservingDraft();
 
 		recorder.ondataavailable = (ev) => {
@@ -5446,7 +5446,7 @@ async function toggleVoiceSession(mode: 'dictate' | 'live'): Promise<void> {
 			}
 			voiceRecordSeconds += 1;
 			if (!activeSpeechFallbackText) {
-				voiceInterim = `Recording ${formatVoiceDuration(voiceRecordSeconds)} — click Stop to transcribe into text box`;
+				voiceInterim = `Recording ${formatVoiceDuration(voiceRecordSeconds)} \u2014 click Stop to transcribe into text box`;
 			}
 			updateVoiceStatusDom();
 		}, 1000) as unknown as number;
@@ -5476,7 +5476,7 @@ async function toggleVoiceSession(mode: 'dictate' | 'live'): Promise<void> {
 	liveCallMicMuted = false;
 	liveCallCollapsed = false;
 	voicePhase = 'listening';
-	voiceInterim = 'Listening — speak anytime...';
+	voiceInterim = 'Listening \u2014 speak anytime...';
 	renderVoiceUiPreservingDraft();
 
 	activeVoiceElapsedTimer = globalThis.setInterval(() => {
@@ -5485,7 +5485,7 @@ async function toggleVoiceSession(mode: 'dictate' | 'live'): Promise<void> {
 		}
 		if (voicePhase === 'recording') {
 			voiceRecordSeconds += 1;
-			voiceInterim = `Hearing you (${formatVoiceDuration(voiceRecordSeconds)}) — pause to send`;
+			voiceInterim = `Hearing you (${formatVoiceDuration(voiceRecordSeconds)}) \u2014 pause to send`;
 			updateVoiceStatusDom();
 		}
 	}, 1000) as unknown as number;
@@ -5859,7 +5859,7 @@ export function handleNodalAgentEvent(ev: NodalAgentOverlayEvent): void {
 		saveProjects();
 		if (voiceMode === 'live' && ev.chatId === activeChatId) {
 			voicePhase = 'listening';
-			voiceInterim = 'Live Voice ready — speak anytime';
+			voiceInterim = 'Live Voice ready \u2014 speak anytime';
 		}
 	}
 	if (overlayVisible) {
@@ -6303,7 +6303,7 @@ function bindOverlayEvents(root: HTMLElement): void {
 			const p = projects.find(x => x.id === pid);
 			const c = p?.chats.find(x => x.id === cid);
 			if (p && c) {
-				const blob = new Blob([`# ${p.name} — ${c.title}\n\nExported from Nodal Agent Mode.\n`], { type: 'text/markdown' });
+				const blob = new Blob([`# ${p.name} \u2014 ${c.title}\n\nExported from Nodal Agent Mode.\n`], { type: 'text/markdown' });
 				const url = URL.createObjectURL(blob);
 				const a = globalThis.document.createElement('a');
 				a.href = url;
@@ -6524,7 +6524,7 @@ function bindOverlayEvents(root: HTMLElement): void {
 					}
 				});
 			} else if (act === 'commandPalette') {
-				// Stay in Agent Mode — open Nodal Overview quick launcher instead of leaving Agent Mode
+				// Stay in Agent Mode - open Nodal Overview quick launcher instead of leaving Agent Mode
 				overviewPopupOpen = true;
 				renderOverlay();
 			} else if (act === 'resetSizes') {
@@ -6572,7 +6572,7 @@ function bindOverlayEvents(root: HTMLElement): void {
 			} else if (act === 'checkUpdates') {
 				void commandServiceRef?.executeCommand('nodal.checkForUpdates');
 			} else if (act === 'openVsSettings') {
-				// Stay in Agent Mode — open Themes & Layout tab inside Nodal Settings
+				// Stay in Agent Mode - open Themes & Layout tab inside Nodal Settings
 				settingsModalOpen = true;
 				settingsTab = 'themes';
 				renderOverlay();
@@ -7001,7 +7001,7 @@ function bindOverlayEvents(root: HTMLElement): void {
 
 	root.querySelectorAll<HTMLElement>('[data-openfile]').forEach(el => {
 		el.onclick = async () => {
-			// Stay in Agent Mode — preview file directly inside the Files drawer instead of leaving Agent Mode
+			// Stay in Agent Mode - preview file directly inside the Files drawer instead of leaving Agent Mode
 			const relPath = el.getAttribute('data-openfile');
 			if (relPath && commandServiceRef) {
 				const activePath = getActiveProject()?.path || workspaceInfo.path || '';
@@ -7396,7 +7396,7 @@ function renderIdeAgentPanel(): void {
 									<span style="color:#F8FAFC;font-weight:600;white-space:nowrap;">Nodal</span>
 									<span style="font-size:10px;color:#4ADE80;">Auto</span>
 								</span>
-								<span style="font-size:11px;color:#4ADE80;">✓</span>
+								<span style="font-size:11px;color:#4ADE80;">\u2713</span>
 							</button>
 							<div style="font-size:10px;color:#64748B;padding:2px 7px 4px;line-height:1.35;">Automatically switches across available providers (Gemini, Groq, Mistral, OpenRouter).</div>
 							<div style="border-top:1px solid rgba(255,255,255,0.07);margin:3px 0;"></div>

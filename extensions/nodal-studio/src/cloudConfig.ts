@@ -17,6 +17,7 @@ export interface DacdraftCloudEndpoints {
 	readonly templatesApiUrl: string;
 	readonly latestReleaseApiUrl: string;
 	readonly agentGatewayUrl: string;
+	readonly aiHealthUrl: string;
 	readonly meApiUrl: string;
 }
 
@@ -46,7 +47,8 @@ export function getDacdraftCloudEndpoints(): DacdraftCloudEndpoints {
 		creditsUrl: `${origin}/pricing`,
 		templatesApiUrl: `${origin}/api/templates`,
 		latestReleaseApiUrl: `${origin}/api/releases/latest`,
-		agentGatewayUrl: `${origin}/api/agent`,
+		agentGatewayUrl: `${origin}/api/ai/chat`,
+		aiHealthUrl: `${origin}/api/ai/health`,
 		meApiUrl: `${origin}/api/auth/me`
 	};
 }

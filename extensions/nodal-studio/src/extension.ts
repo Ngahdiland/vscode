@@ -159,9 +159,10 @@ export function activate(context: vscode.ExtensionContext): void {
 						const session = authService.getSession();
 						const endpoints = getDacdraftCloudEndpoints();
 						const res = await streamGatewayTurn({
-							gatewayUrl: `${endpoints.siteUrl}/api/agent`,
-							token: session?.token || 'dev-local-session',
+							gatewayUrl: endpoints.agentGatewayUrl,
+							token: session?.token ?? '',
 							model: 'nodal',
+							role: 'summarizer',
 							systemPrompt: 'You write concise Git Conventional Commit messages. Output ONLY the single commit message (subject line <= 72 chars, optional short body if needed). No quotes, no markdown fences, no emojis.',
 							messages: [{
 								role: 'user',
@@ -170,6 +171,7 @@ export function activate(context: vscode.ExtensionContext): void {
 							tools: [],
 							workspaceName: path.basename(targetRoot),
 							onDelta: () => { },
+							onAuthExpired: msg => authService.handleSessionExpired(msg),
 							cancellationToken: token
 						});
 						generated = res.assistantText.replace(/^```[\w-]*\n?|\n?```$/g, '').replace(/^["']|["']$/g, '').trim();
@@ -1161,8 +1163,8 @@ export function activate(context: vscode.ExtensionContext): void {
 				const result = await runNodalAgentLoop({
 					prompt: payload.prompt,
 					history,
-					gatewayUrl: `${endpoints.siteUrl}/api/agent`,
-					token: session?.token || 'dev-local-session',
+					gatewayUrl: endpoints.agentGatewayUrl,
+					token: session?.token ?? '',
 					model,
 					workspaceRoot,
 					workspaceName,
@@ -1171,6 +1173,7 @@ export function activate(context: vscode.ExtensionContext): void {
 					snapshots: snapshotManager,
 					safetyWall,
 					tierCoordinator,
+					onAuthExpired: msg => authService.handleSessionExpired(msg),
 					getHighlightedElement: () => NodalCanvasPanel.getHighlightedElement(),
 					getPreviewDiagnostics: () => NodalCanvasPanel.getPreviewDiagnostics(),
 					onRequestPermission: req => new Promise<PermissionDecision>(resolve => {

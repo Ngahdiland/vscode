@@ -84,6 +84,7 @@ export interface NodalAgentRunParams {
 	readonly onChecklistUpdate?: (steps: NodalChecklistStep[]) => void;
 	readonly shouldInterrupt?: () => boolean;
 	readonly consumeFollowUps?: () => string[];
+	readonly onAuthExpired?: (message: string) => void | Promise<void>;
 }
 
 export interface NodalAgentRunResult {
@@ -346,6 +347,7 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 					params.stream.markdown(text);
 				}
 			},
+			onAuthExpired: params.onAuthExpired,
 			cancellationToken: params.cancellationToken
 		});
 

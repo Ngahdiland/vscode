@@ -529,6 +529,7 @@ export class NodalAgentUiController {
 							void wv.postMessage({ type: 'streamDelta', messageId: assistantMsg.id, delta });
 						}
 					},
+					onAuthExpired: msg => this.authService.handleSessionExpired(msg),
 					cancellationToken: cts.token
 				});
 
@@ -540,7 +541,8 @@ export class NodalAgentUiController {
 				history.push({
 					role: 'assistant',
 					content: turn.assistantText,
-					toolCalls: turn.toolCalls.length > 0 ? turn.toolCalls : undefined
+					toolCalls: turn.toolCalls.length > 0 ? turn.toolCalls : undefined,
+					geminiRawParts: turn.geminiRawParts
 				});
 
 				if (turn.toolCalls.length === 0 || turn.stopReason !== 'tool_use' || !toolRunner) {

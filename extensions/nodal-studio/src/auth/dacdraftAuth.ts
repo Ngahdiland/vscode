@@ -26,6 +26,7 @@ export class DacdraftAuthService implements vscode.Disposable {
 	public readonly onDidChangeSession = this._onDidChangeSession.event;
 	private readonly disposables: vscode.Disposable[] = [];
 	private currentSession: DacdraftSession | undefined;
+	private lastAuthPromptAt = 0;
 
 	constructor(private readonly context: vscode.ExtensionContext) {
 		this.disposables.push(this._onDidChangeSession);
@@ -62,6 +63,30 @@ export class DacdraftAuthService implements vscode.Disposable {
 		this.currentSession = undefined;
 		this._onDidChangeSession.fire(undefined);
 		await vscode.commands.executeCommand('nodal.auth.logout');
+	}
+
+	/**
+	 * Called when the AI gateway rejects the current session with HTTP 401.
+	 * Clears the expired token and asks the user to sign in again.
+	 */
+	public async handleSessionExpired(reason?: string): Promise<void> {
+		if (this.currentSession) {
+			await this.context.secrets.delete(SESSION_SECRET_KEY);
+			this.currentSession = undefined;
+			this._onDidChangeSession.fire(undefined);
+		}
+		const now = Date.now();
+		if (now - this.lastAuthPromptAt < 10_000) {
+			return;
+		}
+		this.lastAuthPromptAt = now;
+		const message = reason && reason.trim()
+			? reason.trim()
+			: 'Your Nodal session has expired. Please sign in again.';
+		const choice = await vscode.window.showWarningMessage(message, 'Sign In');
+		if (choice === 'Sign In') {
+			await vscode.commands.executeCommand('nodal.openSetupWizard');
+		}
 	}
 
 	private async restoreSession(): Promise<void> {

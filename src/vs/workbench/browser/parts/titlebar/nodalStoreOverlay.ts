@@ -105,7 +105,7 @@ function buildStoreUiPreviewDataUri(name: string, category: string, palette: str
 	const surface = palette[1] || '#141D2E';
 	const accent = palette[2] || '#22C55E';
 	const fg = palette[3] || '#F8FAFC';
-	const shortTitle = escSvgAttr(name.split('—')[0].trim().slice(0, 22));
+	const shortTitle = escSvgAttr(name.split('\u2014')[0].trim().slice(0, 22));
 	const catLabel = escSvgAttr(category.slice(0, 24));
 
 	let bodySvg = '';
@@ -216,22 +216,22 @@ function buildStoreUiPreviewDataUri(name: string, category: string, palette: str
 }
 
 const RAW_DEFAULT_SHOTS: Omit<NodalStoreShot, 'imageUrl'>[] = [
-	{ id: 'shot-fintech-analytics-cockpit', name: 'Neon Pulse — Financial Telemetry', category: 'Fintech & Finance', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#0B101B', '#141D2E', '#10B981', '#F8FAFC'], fonts: 'Plus Jakarta Sans' },
-	{ id: 'shot-saas-analytics-bento', name: 'MetricFlow — SaaS Funnel Dashboard', category: 'Dashboards & CRM', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#0F172A', '#1E293B', '#0EA5E9', '#F8FAFC'], fonts: 'Inter' },
-	{ id: 'shot-ai-devtools-code-studio', name: 'VectorIDE — AI Agent Workbench', category: 'AI & Dev Tools', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#090D16', '#111827', '#22C55E', '#E5E7EB'], fonts: 'Space Grotesk' },
-	{ id: 'shot-saas-product-launch-hero', name: 'CloudScale — SaaS Launch & Pricing', category: 'SaaS & Landing', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#0F172A', '#1E293B', '#3B82F6', '#F8FAFC'], fonts: 'Plus Jakarta Sans' },
-	{ id: 'shot-ecommerce-editorial-storefront', name: 'Atelier — Minimalist D2C Store', category: 'E-Commerce', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#18181B', '#27272A', '#F97316', '#FAFAFA'], fonts: 'Plus Jakarta Sans' },
-	{ id: 'shot-mobile-banking-cards-tall', name: 'PocketVault — Mobile Card Wallet', category: 'Mobile Apps', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#0F172A', '#1E293B', '#6366F1', '#F8FAFC'], fonts: 'Inter' },
-	{ id: 'shot-creative-portfolio-editorial', name: 'MonoStudio — Case Study Grid', category: 'Portfolio & Studio', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#111111', '#1C1C1C', '#84CC16', '#FAFAFA'], fonts: 'Syne' },
-	{ id: 'shot-ui-wireframe-design-system', name: 'FigmaCraft — Design System Board', category: 'Logos & Brand Kits', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#111827', '#1F2937', '#8B5CF6', '#F9FAFB'], fonts: 'Inter' },
-	{ id: 'shot-healthcare-telemedicine-portal', name: 'CareSync — Clinical Patient Portal', category: 'Healthcare', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#0B1718', '#122628', '#14B8A6', '#F0FDFA'], fonts: 'Inter' },
-	{ id: 'shot-logistics-fleet-map-console', name: 'RouteSphere — Fleet & Map Console', category: 'Logistics & Fleet', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#0A101D', '#151F32', '#F59E0B', '#F8FAFC'], fonts: 'Inter' },
-	{ id: 'shot-realestate-property-explorer', name: 'HavenMap — Property Split UI', category: 'Real Estate', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#141715', '#1F2421', '#10B981', '#F5F5F4'], fonts: 'Plus Jakarta Sans' },
-	{ id: 'shot-hospitality-dining-reservation', name: 'BistroTable — Dining & Menu UI', category: 'Food & Hospitality', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#1C1917', '#292524', '#F59E0B', '#FFFBEB'], fonts: 'Plus Jakarta Sans' },
-	{ id: 'shot-edtech-interactive-lms', name: 'SkillForge — Course & Cohort LMS', category: 'Education & LMS', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#0F172A', '#1E1B4B', '#6366F1', '#EEF2FF'], fonts: 'Inter' },
-	{ id: 'shot-booking-calendar-scheduler', name: 'SlotWise — Studio Booking Flow', category: 'Booking & Services', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#0F172A', '#1E293B', '#14B8A6', '#F8FAFC'], fonts: 'Inter' },
-	{ id: 'shot-social-creator-community-feed', name: 'CircleWave — Creator Community', category: 'Social & Community', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#0D0F18', '#181C2B', '#F43F5E', '#F8FAFC'], fonts: 'Space Grotesk' },
-	{ id: 'shot-mobile-ux-prototype-grid', name: 'FlowKit — Mobile UX Flows', category: 'Mobile Apps', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#0F172A', '#1E293B', '#3B82F6', '#F8FAFC'], fonts: 'Inter' }
+	{ id: 'shot-fintech-analytics-cockpit', name: 'Neon Pulse \u2014 Financial Telemetry', category: 'Fintech & Finance', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#0B101B', '#141D2E', '#10B981', '#F8FAFC'], fonts: 'Plus Jakarta Sans' },
+	{ id: 'shot-saas-analytics-bento', name: 'MetricFlow \u2014 SaaS Funnel Dashboard', category: 'Dashboards & CRM', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#0F172A', '#1E293B', '#0EA5E9', '#F8FAFC'], fonts: 'Inter' },
+	{ id: 'shot-ai-devtools-code-studio', name: 'VectorIDE \u2014 AI Agent Workbench', category: 'AI & Dev Tools', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#090D16', '#111827', '#22C55E', '#E5E7EB'], fonts: 'Space Grotesk' },
+	{ id: 'shot-saas-product-launch-hero', name: 'CloudScale \u2014 SaaS Launch & Pricing', category: 'SaaS & Landing', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#0F172A', '#1E293B', '#3B82F6', '#F8FAFC'], fonts: 'Plus Jakarta Sans' },
+	{ id: 'shot-ecommerce-editorial-storefront', name: 'Atelier \u2014 Minimalist D2C Store', category: 'E-Commerce', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#18181B', '#27272A', '#F97316', '#FAFAFA'], fonts: 'Plus Jakarta Sans' },
+	{ id: 'shot-mobile-banking-cards-tall', name: 'PocketVault \u2014 Mobile Card Wallet', category: 'Mobile Apps', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#0F172A', '#1E293B', '#6366F1', '#F8FAFC'], fonts: 'Inter' },
+	{ id: 'shot-creative-portfolio-editorial', name: 'MonoStudio \u2014 Case Study Grid', category: 'Portfolio & Studio', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#111111', '#1C1C1C', '#84CC16', '#FAFAFA'], fonts: 'Syne' },
+	{ id: 'shot-ui-wireframe-design-system', name: 'FigmaCraft \u2014 Design System Board', category: 'Logos & Brand Kits', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#111827', '#1F2937', '#8B5CF6', '#F9FAFB'], fonts: 'Inter' },
+	{ id: 'shot-healthcare-telemedicine-portal', name: 'CareSync \u2014 Clinical Patient Portal', category: 'Healthcare', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#0B1718', '#122628', '#14B8A6', '#F0FDFA'], fonts: 'Inter' },
+	{ id: 'shot-logistics-fleet-map-console', name: 'RouteSphere \u2014 Fleet & Map Console', category: 'Logistics & Fleet', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#0A101D', '#151F32', '#F59E0B', '#F8FAFC'], fonts: 'Inter' },
+	{ id: 'shot-realestate-property-explorer', name: 'HavenMap \u2014 Property Split UI', category: 'Real Estate', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#141715', '#1F2421', '#10B981', '#F5F5F4'], fonts: 'Plus Jakarta Sans' },
+	{ id: 'shot-hospitality-dining-reservation', name: 'BistroTable \u2014 Dining & Menu UI', category: 'Food & Hospitality', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#1C1917', '#292524', '#F59E0B', '#FFFBEB'], fonts: 'Plus Jakarta Sans' },
+	{ id: 'shot-edtech-interactive-lms', name: 'SkillForge \u2014 Course & Cohort LMS', category: 'Education & LMS', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#0F172A', '#1E1B4B', '#6366F1', '#EEF2FF'], fonts: 'Inter' },
+	{ id: 'shot-booking-calendar-scheduler', name: 'SlotWise \u2014 Studio Booking Flow', category: 'Booking & Services', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#0F172A', '#1E293B', '#14B8A6', '#F8FAFC'], fonts: 'Inter' },
+	{ id: 'shot-social-creator-community-feed', name: 'CircleWave \u2014 Creator Community', category: 'Social & Community', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#0D0F18', '#181C2B', '#F43F5E', '#F8FAFC'], fonts: 'Space Grotesk' },
+	{ id: 'shot-mobile-ux-prototype-grid', name: 'FlowKit \u2014 Mobile UX Flows', category: 'Mobile Apps', owner: 'nodal-studio', licence: 'MIT', sourceLink: 'https://nodal-web-app.vercel.app', palette: ['#0F172A', '#1E293B', '#3B82F6', '#F8FAFC'], fonts: 'Inter' }
 ];
 
 const DEFAULT_SHOTS: NodalStoreShot[] = RAW_DEFAULT_SHOTS.map(t => ({
@@ -483,7 +483,7 @@ function renderStore(): void {
 			${selectedShot ? `
 				<header class="ns-topbar">
 					<div style="display:flex;align-items:center;gap:10px;min-width:0;">
-						<button class="ns-btn" id="nsBackToFeed">← Back to Feed</button>
+						<button class="ns-btn" id="nsBackToFeed">\u2190 Back to Feed</button>
 						<span style="font-weight:600;font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(selectedShot.name)}</span>
 						<span style="font-size:10px;padding:2px 7px;border-radius:99px;background:rgba(34,197,94,0.14);color:#4ADE80;">${esc(selectedShot.licence)}</span>
 					</div>
@@ -526,7 +526,7 @@ function renderStore(): void {
 					<div style="display:flex;align-items:center;gap:8px;">
 						<input id="nsSearchInput" type="text" value="${esc(searchQuery)}" placeholder="Search designs..." style="width:240px;padding:5px 10px;border-radius:7px;border:1px solid rgba(255,255,255,0.11);background:#070B10;color:#F1F5F9;font-size:12px;outline:none;" />
 						<button class="ns-btn" id="nsRefreshCloud" title="Sync latest Full HD designs from MongoDB + Cloudinary">Refresh</button>
-						<button class="ns-btn" id="nsCloseStore">← Back to Editor</button>
+						<button class="ns-btn" id="nsCloseStore">\u2190 Back to Editor</button>
 					</div>
 				</header>
 				<div class="ns-grid">

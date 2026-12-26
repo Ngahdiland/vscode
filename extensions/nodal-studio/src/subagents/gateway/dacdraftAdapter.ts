@@ -60,6 +60,7 @@ export class DacdraftGatewayAdapter implements ModelProviderAdapter {
 				tools,
 				workspaceName: request.workspaceName,
 				onDelta: text => request.onDelta?.(text),
+				onAuthExpired: msg => this.authService.handleSessionExpired(msg),
 				cancellationToken: cts.token
 			});
 
@@ -67,8 +68,8 @@ export class DacdraftGatewayAdapter implements ModelProviderAdapter {
 				assistantText: res.assistantText,
 				toolCalls: res.toolCalls,
 				stopReason: res.stopReason,
-				tokensIn: 0,
-				tokensOut: 0,
+				tokensIn: res.usage?.inputTokens ?? 0,
+				tokensOut: res.usage?.outputTokens ?? 0,
 				creditsUsed: res.creditsUsed
 			};
 		} finally {
