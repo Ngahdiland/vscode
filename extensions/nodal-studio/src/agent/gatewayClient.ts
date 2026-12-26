@@ -88,11 +88,13 @@ export class GatewayCreditsError extends Error {
 export class GatewayRateLimitError extends Error {
 	public readonly status = 429;
 	public readonly retryAfterSeconds?: number;
+	public readonly code?: string;
 
-	constructor(message = 'Too many requests. Please wait a moment before trying again.', retryAfterSeconds?: number) {
+	constructor(message = 'Too many requests. Please wait a moment before trying again.', retryAfterSeconds?: number, code?: string) {
 		super(message);
 		this.name = 'GatewayRateLimitError';
 		this.retryAfterSeconds = retryAfterSeconds;
+		this.code = code;
 	}
 }
 
@@ -271,7 +273,7 @@ export async function streamGatewayTurn(
 				const rateMsg = detail && detail !== 'HTTP 429'
 					? detail
 					: 'Rate limit reached. Please wait a moment and try again.';
-				throw new GatewayRateLimitError(rateMsg, Number.isFinite(parsedRetry) ? parsedRetry : undefined);
+				throw new GatewayRateLimitError(rateMsg, Number.isFinite(parsedRetry) ? parsedRetry : undefined, code);
 			}
 			if (response.status >= 500) {
 				throw new GatewayUnreachableError(detail && detail !== `HTTP ${response.status}`

@@ -104,8 +104,9 @@ export interface AgentTaskTrace {
 	readonly finishedAt: string;
 	readonly durationMs: number;
 	readonly status: 'completed' | 'failed' | 'errored' | 'interrupted';
-	readonly errorClass?: 'rate_limit' | 'timeout' | 'network' | 'auth' | 'credits' | 'agent_error';
+	readonly errorClass?: 'rate_limit' | 'daily_cap' | 'timeout' | 'network' | 'auth' | 'credits' | 'agent_error';
 	readonly errorMessage?: string;
+	readonly retryAfterSeconds?: number;
 	readonly input: {
 		readonly prompt: string;
 		readonly workspaceRoot: string;
@@ -142,10 +143,17 @@ function classifyError(err: unknown): {
 	status: 'errored' | 'failed';
 	errorClass: NonNullable<AgentTaskTrace['errorClass']>;
 	errorMessage: string;
+	retryAfterSeconds?: number;
 } {
 	const msg = err instanceof Error ? err.message : String(err);
 	if (err instanceof GatewayRateLimitError) {
-		return { status: 'errored', errorClass: 'rate_limit', errorMessage: msg };
+		const isDailyCap = err.code === 'DAILY_CAP_EXCEEDED' || /daily\s+ai\s+(token|request)\s+cap/i.test(msg);
+		return {
+			status: 'errored',
+			errorClass: isDailyCap ? 'daily_cap' : 'rate_limit',
+			errorMessage: msg,
+			retryAfterSeconds: err.retryAfterSeconds
+		};
 	}
 	if (err instanceof GatewayAuthError) {
 		return { status: 'errored', errorClass: 'auth', errorMessage: msg };
@@ -353,8 +361,13 @@ export async function runAgentTask(input: RunAgentTaskInput): Promise<AgentTaskT
 		};
 	} catch (err) {
 		const finishedAt = new Date().toISOString();
-		const classified = timedOut
-			? { status: 'errored' as const, errorClass: 'timeout' as const, errorMessage: `Headless run exceeded timeout of ${timeoutMs}ms.` }
+		const classified: {
+			status: 'errored' | 'failed';
+			errorClass: NonNullable<AgentTaskTrace['errorClass']>;
+			errorMessage: string;
+			retryAfterSeconds?: number;
+		} = timedOut
+			? { status: 'errored', errorClass: 'timeout', errorMessage: `Headless run exceeded timeout of ${timeoutMs}ms.` }
 			: classifyError(err);
 
 		return {
@@ -366,6 +379,7 @@ export async function runAgentTask(input: RunAgentTaskInput): Promise<AgentTaskT
 			status: classified.status,
 			errorClass: classified.errorClass,
 			errorMessage: classified.errorMessage,
+			retryAfterSeconds: classified.retryAfterSeconds,
 			input: baseInput,
 			systemPromptHash,
 			systemPromptChars,
