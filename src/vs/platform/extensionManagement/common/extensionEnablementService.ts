@@ -10,6 +10,12 @@ import { DISABLED_EXTENSIONS_STORAGE_PATH, IExtensionIdentifier, IExtensionManag
 import { areSameExtensions } from './extensionManagementUtil.js';
 import { IProfileStorageValueChangeEvent, IStorageService, StorageScope, StorageTarget } from '../../storage/common/storage.js';
 
+const NODAL_REQUIRED_BUILTIN_IDS = new Set(['nodal.nodal-studio', 'nodal.theme-nodal']);
+
+function isRequiredNodalBuiltin(identifier: IExtensionIdentifier): boolean {
+	return NODAL_REQUIRED_BUILTIN_IDS.has(identifier.id.toLowerCase());
+}
+
 export class GlobalExtensionEnablementService extends Disposable implements IGlobalExtensionEnablementService {
 
 	declare readonly _serviceBrand: undefined;
@@ -30,6 +36,12 @@ export class GlobalExtensionEnablementService extends Disposable implements IGlo
 				this._removeFromDisabledExtensions(local.identifier); /* Reset migrated extensions */
 			}
 		})));
+		// Heal any existing profile where core built-in Nodal extensions were disabled
+		const rawDisabled = this._getExtensions(DISABLED_EXTENSIONS_STORAGE_PATH);
+		const healed = rawDisabled.filter(e => !isRequiredNodalBuiltin(e));
+		if (healed.length !== rawDisabled.length) {
+			this._setDisabledExtensions(healed);
+		}
 	}
 
 	async enableExtension(extension: IExtensionIdentifier, source?: string): Promise<boolean> {
@@ -49,7 +61,7 @@ export class GlobalExtensionEnablementService extends Disposable implements IGlo
 	}
 
 	getDisabledExtensions(): IExtensionIdentifier[] {
-		return this._getExtensions(DISABLED_EXTENSIONS_STORAGE_PATH);
+		return this._getExtensions(DISABLED_EXTENSIONS_STORAGE_PATH).filter(e => !isRequiredNodalBuiltin(e));
 	}
 
 	async getDisabledExtensionsAsync(): Promise<IExtensionIdentifier[]> {
@@ -57,6 +69,9 @@ export class GlobalExtensionEnablementService extends Disposable implements IGlo
 	}
 
 	private _addToDisabledExtensions(identifier: IExtensionIdentifier): boolean {
+		if (isRequiredNodalBuiltin(identifier)) {
+			return false;
+		}
 		const disabledExtensions = this.getDisabledExtensions();
 		if (disabledExtensions.every(e => !areSameExtensions(e, identifier))) {
 			disabledExtensions.push(identifier);

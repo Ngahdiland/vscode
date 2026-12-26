@@ -6,14 +6,13 @@
 import * as vscode from 'vscode';
 import { NodalConversationMessage, NodalToolDefinition, NodalToolName } from '../../agent/agentTypes';
 import { streamGatewayTurn } from '../../agent/gatewayClient';
-import { getProviderKeyManager } from '../../agent/providerKeys';
 import { DacdraftAuthService } from '../../auth/dacdraftAuth';
 import { getDacdraftCloudEndpoints } from '../../cloudConfig';
 import { ModelCallRequest, ModelCallResponse, ModelProviderAdapter } from './modelGateway';
 
 /**
- * Production ModelProviderAdapter routing through direct provider keys (when configured)
- * or the existing DACdraft AI Gateway via VS Code SecretStorage (never hard-coded keys).
+ * Production ModelProviderAdapter routing every model call through the
+ * Nodal website gateway (/api/ai/chat) using the signed-in user's session token.
  */
 export class DacdraftGatewayAdapter implements ModelProviderAdapter {
 	public readonly id = 'dacdraft-gateway';
@@ -22,9 +21,10 @@ export class DacdraftGatewayAdapter implements ModelProviderAdapter {
 
 	public async call(request: ModelCallRequest): Promise<ModelCallResponse> {
 		const session = this.authService.getSession();
-		const hasDirectKey = await getProviderKeyManager()?.hasKeyForModel(request.model);
-		if (!session?.token && !hasDirectKey) {
-			throw new Error('Not signed in to Nodal and no direct API key is configured for this model. Set a provider key via "Nodal: Set Provider API Keys" or sign in via Settings.');
+		if (!session?.token) {
+			const msg = 'You are not signed in to Nodal. Please sign in to continue.';
+			await this.authService.handleSessionExpired(msg);
+			throw new Error(msg);
 		}
 
 		const endpoints = getDacdraftCloudEndpoints();

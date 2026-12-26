@@ -347,6 +347,9 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 					params.stream.markdown(text);
 				}
 			},
+			onFallback: info => {
+				params.stream.progress(`Model fallback: switched to ${info.provider}/${info.model}.`);
+			},
 			onAuthExpired: params.onAuthExpired,
 			cancellationToken: params.cancellationToken
 		});

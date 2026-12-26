@@ -6,6 +6,7 @@
 import { ILocalizedString, localize, localize2 } from '../../../../nls.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
+import { INodalAuthService, type NodalAuthSession } from '../../../contrib/welcomeOnboarding/browser/nodalAuthService.js';
 import { registerWorkbenchContribution2, WorkbenchPhase, type IWorkbenchContribution } from '../../../common/contributions.js';
 import { handleNodalAgentEvent, initNodalWindowSync, openNodalAgentModeOverlay, openNodalSettingsModal, setNodalAuthOverlayState, submitNodalPromptExternal, syncNodalThemeFromIde, syncNodalWorkspaceFromIde, syncSidebarSignedOutSplash, type NodalAgentOverlayEvent, type NodalAuthOverlayState } from './nodalAgentModeOverlay.js';
 import { mainWindow } from '../../../../base/browser/window.js';
@@ -449,13 +450,36 @@ class NodalWorkbenchBootstrapContribution implements IWorkbenchContribution {
 	static readonly ID = 'workbench.contrib.nodalBootstrap';
 	constructor(
 		@ICommandService commandService: ICommandService,
-		@IHostService hostService: IHostService
+		@IHostService hostService: IHostService,
+		@INodalAuthService nodalAuthService: INodalAuthService
 	) {
 		initNodalWindowSync(commandService, () => {
 			void hostService.focus(mainWindow, { mode: FocusMode.Force });
 		});
 		syncSidebarSignedOutSplash(commandService);
 		hookTemplateStoreActivityBarIcon(commandService);
+
+		const syncSessionToExtension = (session: NodalAuthSession | undefined) => {
+			if (!session?.accessToken) {
+				return;
+			}
+			setNodalAuthOverlayState({
+				signedIn: true,
+				token: session.accessToken,
+				email: session.user.email,
+				name: session.user.name,
+				provider: session.user.provider
+			}, commandService);
+			void commandService.executeCommand('nodal.internal.completeWebAuth', {
+				token: session.accessToken,
+				provider: session.user.provider,
+				email: session.user.email,
+				name: session.user.name
+			}).catch(() => { /* Extension host may still be starting; token is also passed on runAgentTurn */ });
+		};
+
+		void nodalAuthService.initialize().then(() => syncSessionToExtension(nodalAuthService.currentSession));
+		nodalAuthService.onDidChangeSession(session => syncSessionToExtension(session));
 	}
 }
 

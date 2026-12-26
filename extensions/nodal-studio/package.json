@@ -25,10 +25,11 @@
 	},
 	"main": "./out/extension",
 	"activationEvents": [
+		"*",
 		"onStartupFinished",
 		"onCommand:nodal.signOut",
 		"onCommand:nodal.openSettings",
-		"onCommand:nodal.setApiKeys",
+		"onCommand:nodal.checkGatewayHealth",
 		"onCommand:nodal.openSubagents",
 		"onCommand:nodal.openCanvas",
 		"onCommand:nodal.openTemplateStore",
@@ -105,10 +106,10 @@
 				"icon": "$(settings-gear)"
 			},
 			{
-				"command": "nodal.setApiKeys",
-				"title": "Set Provider API Keys",
+				"command": "nodal.checkGatewayHealth",
+				"title": "Check Cloud Gateway Health",
 				"category": "Nodal",
-				"icon": "$(key)"
+				"icon": "$(pulse)"
 			},
 			{
 				"command": "nodal.projectMemory.openState",
@@ -227,7 +228,12 @@
 					"nodal.cloud.siteUrl": {
 						"type": "string",
 						"default": "https://nodal-web-app.vercel.app",
-						"description": "Nodal web portal URL for account sign-in, AI gateway, credits, templates, and release checks."
+						"description": "Production Nodal website and AI gateway base URL (used for /api/ai/chat, /api/ai/health, sign-in, and credits)."
+					},
+					"nodal.cloud.localDevUrl": {
+						"type": "string",
+						"default": "",
+						"description": "Optional local development gateway base URL override (e.g. http://localhost:3000). When set, overrides nodal.cloud.siteUrl."
 					},
 					"nodal.agent.mode": {
 						"type": "string",

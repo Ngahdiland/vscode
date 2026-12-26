@@ -20,6 +20,7 @@ export interface NodalModelUsageRow {
 
 export interface NodalAuthOverlayState {
 	signedIn: boolean;
+	token?: string;
 	name?: string;
 	email?: string;
 	provider?: string;
@@ -3818,10 +3819,9 @@ function renderSettingsModal(): string {
 							return `
 							<div style="display:flex;align-items:center;justify-content:space-between;padding:10px 12px;border-radius:9px;border:1px solid rgba(34,197,94,0.3);background:rgba(34,197,94,0.06);">
 								<div>
-									<div style="font-weight:600;font-size:12.5px;color:#E2E8F0;">Direct Provider API Keys (Testing)</div>
-									<div style="font-size:11px;color:#94A3B8;margin-top:2px;">Connect Gemini, Mistral, Groq, or OpenRouter keys securely via SecretStorage or .env.local</div>
+									<div style="font-weight:600;font-size:12.5px;color:#E2E8F0;">Nodal Cloud Model Gateway</div>
+									<div style="font-size:11px;color:#94A3B8;margin-top:2px;">All models route through the Nodal Cloud gateway using your signed-in account. No API keys are stored locally.</div>
 								</div>
-								<button class="nodal-pill" style="padding:5px 11px;font-size:11px;background:#22C55E;color:#071009;border-color:#22C55E;font-weight:600;" data-action="setApiKeys">Set API Keys</button>
 							</div>
 							${MODELS.map(m => {
 								const used = authState.modelUsage?.find(u => u.modelId === m.id);
@@ -5020,9 +5020,19 @@ function stopVoiceSession(preserveError = false): void {
 	renderVoiceUiPreservingDraft();
 }
 
+const MAX_VOICE_RECORD_SECONDS = 90;
+const MAX_VOICE_AUDIO_BYTES = 2_800_000; // ~2.8 MB raw -> safely under Vercel's ~4.5 MB JSON body limit
+
 async function transcribeRecordedBlob(blob: Blob): Promise<{ ok: boolean; text: string; error?: string }> {
 	if (!commandServiceRef) {
 		return { ok: false, text: '', error: 'Command service unavailable.' };
+	}
+	if (blob.size > MAX_VOICE_AUDIO_BYTES) {
+		return {
+			ok: false,
+			text: '',
+			error: `Recording is too large to upload (max ~2.8 MB / ${MAX_VOICE_RECORD_SECONDS}s). Please record a shorter clip.`
+		};
 	}
 	try {
 		const audioBase64 = await blobToBase64(blob);
@@ -5222,9 +5232,20 @@ function startLiveTurnRecorder(token: number): void {
 	voiceInterim = 'Hearing you \u2014 pause to send';
 	renderVoiceUiPreservingDraft();
 
+	let liveTurnBytes = 0;
 	recorder.ondataavailable = (ev) => {
 		if (ev.data && ev.data.size > 0) {
 			chunks.push(ev.data);
+			liveTurnBytes += ev.data.size;
+			const elapsedMs = Date.now() - liveSpeechStartedAt;
+			if (
+				(liveTurnBytes >= MAX_VOICE_AUDIO_BYTES || elapsedMs >= MAX_VOICE_RECORD_SECONDS * 1000) &&
+				recorder.state !== 'inactive'
+			) {
+				voiceInterim = 'Reached 90s / 2.8 MB limit \u2014 transcribing...';
+				updateVoiceStatusDom();
+				try { recorder.stop(); } catch { /* ignore */ }
+			}
 		}
 	};
 
@@ -5397,9 +5418,15 @@ async function toggleVoiceSession(mode: 'dictate' | 'live'): Promise<void> {
 		voiceInterim = 'Recording 0:00 \u2014 click Stop to transcribe into text box';
 		renderVoiceUiPreservingDraft();
 
+		let dictateBytes = 0;
 		recorder.ondataavailable = (ev) => {
 			if (ev.data && ev.data.size > 0) {
 				chunks.push(ev.data);
+				dictateBytes += ev.data.size;
+				if (dictateBytes >= MAX_VOICE_AUDIO_BYTES && voicePhase === 'recording') {
+					voiceInterim = 'Reached 2.8 MB upload limit \u2014 transcribing...';
+					finishDictationRecording();
+				}
 			}
 		};
 
@@ -5445,8 +5472,14 @@ async function toggleVoiceSession(mode: 'dictate' | 'live'): Promise<void> {
 				return;
 			}
 			voiceRecordSeconds += 1;
+			if (voiceRecordSeconds >= MAX_VOICE_RECORD_SECONDS) {
+				voiceInterim = `Reached ${MAX_VOICE_RECORD_SECONDS}-second recording limit \u2014 transcribing...`;
+				updateVoiceStatusDom();
+				finishDictationRecording();
+				return;
+			}
 			if (!activeSpeechFallbackText) {
-				voiceInterim = `Recording ${formatVoiceDuration(voiceRecordSeconds)} \u2014 click Stop to transcribe into text box`;
+				voiceInterim = `Recording ${formatVoiceDuration(voiceRecordSeconds)} / 1:30 \u2014 click Stop to transcribe into text box`;
 			}
 			updateVoiceStatusDom();
 		}, 1000) as unknown as number;
@@ -5735,8 +5768,17 @@ function submitAgentPrompt(text: string): void {
 		messageId: assistantId,
 		prompt: fullPrompt,
 		model: activeModel,
+		token: authState.token || '',
 		workspacePath: proj.path || workspaceInfo.path || '',
 		history
+	}).catch((err: unknown) => {
+		const detail = err instanceof Error ? err.message : String(err);
+		handleNodalAgentEvent({
+			chatId: chat.id,
+			messageId: assistantId,
+			type: 'error',
+			error: detail || 'Nodal Agent backend could not be reached. Please reload the window and try again.'
+		});
 	});
 }
 
@@ -6576,8 +6618,6 @@ function bindOverlayEvents(root: HTMLElement): void {
 				settingsModalOpen = true;
 				settingsTab = 'themes';
 				renderOverlay();
-			} else if (act === 'setApiKeys') {
-				void commandServiceRef?.executeCommand('nodal.setApiKeys');
 			} else if (act === 'refreshFiles') {
 				void loadWorkspaceData(false);
 			} else if (act === 'voiceDictate') {
@@ -8173,7 +8213,8 @@ export function setNodalAuthOverlayState(state: NodalAuthOverlayState, commandSe
 	}
 	ensureAuthHandoffListener();
 	ensureWindowSync();
-	authState = { ...state };
+	const prevToken = authState.token;
+	authState = { ...state, token: state.token ?? (state.signedIn ? prevToken : undefined) };
 	consumeLocalAuthHandoff();
 	if (!overlayVisible && isDedicatedAgentWindow) {
 		overlayVisible = true;

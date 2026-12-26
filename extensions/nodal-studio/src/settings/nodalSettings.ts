@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as vscode from 'vscode';
-import { DirectProviderId, NodalProviderKeyManager } from '../agent/providerKeys';
 import { MemoryScope, UserMemoryItem, UserMemoryStore } from '../agent/userMemory';
 import { DacdraftAuthService } from '../auth/dacdraftAuth';
 import { getDacdraftCloudEndpoints } from '../cloudConfig';
@@ -17,7 +16,6 @@ import { DEFAULT_NODAL_MODEL_ID, NODAL_MODELS } from '../models/nodalModels';
 export async function openNodalSettingsPicker(
 	context: vscode.ExtensionContext,
 	authService: DacdraftAuthService,
-	providerKeyManager?: NodalProviderKeyManager,
 	userMemoryStore?: UserMemoryStore
 ): Promise<void> {
 	const choice = await vscode.window.showQuickPick(
@@ -48,13 +46,12 @@ export async function openNodalSettingsPicker(
 		return;
 	}
 
-	openNodalSettingsPanel(context, authService, providerKeyManager, userMemoryStore);
+	openNodalSettingsPanel(context, authService, userMemoryStore);
 }
 
 function openNodalSettingsPanel(
 	context: vscode.ExtensionContext,
 	authService: DacdraftAuthService,
-	providerKeyManager?: NodalProviderKeyManager,
 	userMemoryStore?: UserMemoryStore
 ): void {
 	const panel = vscode.window.createWebviewPanel(
@@ -71,31 +68,6 @@ function openNodalSettingsPanel(
 		const model = config.get<string>('agent.model', DEFAULT_NODAL_MODEL_ID);
 		const mode = config.get<string>('agent.mode', 'large');
 		const viewMode = config.get<string>('canvas.defaultViewMode', 'split');
-		const keyStatuses = providerKeyManager ? await providerKeyManager.getStatus() : [];
-		const validatedModels = providerKeyManager ? providerKeyManager.getValidatedModelsSnapshot() : {};
-		const apiKeysHtml = keyStatuses.map(k => {
-			const statusText = k.configured
-				? `Configured (${k.source === 'secretStorage' ? 'SecretStorage' : k.source === 'env' ? 'Env var' : '.env.local'})`
-				: `Not set (${k.envVar})`;
-			const statusColor = k.configured ? '#22C55E' : '#8FA396';
-			const valInfo = validatedModels[k.id];
-			const modelsLine = valInfo
-				? (valInfo.error
-					? `<div class="meta" style="color:#F59E0B;">Model check: ${escapeHtml(valInfo.error)}</div>`
-					: `<div class="meta" style="color:#94A3B8;">Valid IDs (${valInfo.validIds.length}): ${escapeHtml(valInfo.validIds.slice(0, 6).join(', '))}${valInfo.validIds.length > 6 ? ', ...' : ''}</div>`)
-				: '';
-			return `<div class="row" style="justify-content:space-between; padding:8px 0; border-bottom:1px solid #1F2A22;">
-				<div>
-					<strong>${escapeHtml(k.label)}</strong>
-					<div class="meta" style="color:${statusColor};">${escapeHtml(statusText)}</div>
-					${modelsLine}
-				</div>
-				<div class="row">
-					<button onclick="send('setApiKey', '${escapeHtml(k.id)}')">${k.configured ? 'Update Key' : 'Set Key'}</button>
-					${k.configured && k.source === 'secretStorage' ? `<button class="secondary" onclick="send('clearApiKey', '${escapeHtml(k.id)}')">Clear</button>` : ''}
-				</div>
-			</div>`;
-		}).join('');
 		const modelOptionsHtml = NODAL_MODELS.map(
 			m => `<option value="${m.id}" ${model === m.id ? 'selected' : ''}>${escapeHtml(m.label)} (${escapeHtml(m.badge)})</option>`
 		).join('');
@@ -150,9 +122,13 @@ function openNodalSettingsPanel(
 	</div>
 
 	<div class="card">
-		<strong>Direct Provider API Keys (Testing / BYOK)</strong>
-		<p class="desc">Connect Gemini, Mistral, Groq, or OpenRouter directly. Keys are stored encrypted in VS Code SecretStorage (or read from gitignored <code>.env.local</code>) and never written to source files.</p>
-		${apiKeysHtml || '<div class="meta">Run "Nodal: Set Provider API Keys" from the Command Palette.</div>'}
+		<strong>Nodal Cloud Model Gateway</strong>
+		<p class="desc">All model requests are routed through the Nodal website gateway (<code>${escapeHtml(endpoints.agentGatewayUrl)}</code>). No provider API keys are stored in the desktop app.</p>
+		<div class="row">
+			<span class="meta">${endpoints.isLocalOverride ? 'Using local development override' : 'Using production gateway'}</span>
+			<button class="secondary" onclick="send('openGatewaySettings')">Configure Gateway URL</button>
+			<button class="secondary" onclick="send('checkGatewayHealth')">Check Gateway Health</button>
+		</div>
 	</div>
 
 	<div class="card">
@@ -218,26 +194,18 @@ function openNodalSettingsPanel(
 	void render();
 
 	const sub = authService.onDidChangeSession(() => { void render(); });
-	const keySub = providerKeyManager?.onDidChange(() => { void render(); });
 	panel.onDidDispose(() => {
 		sub.dispose();
-		keySub?.dispose();
 	}, undefined, context.subscriptions);
 
 	panel.webview.onDidReceiveMessage(async message => {
 		const config = vscode.workspace.getConfiguration('nodal');
 		switch (message.type) {
-			case 'setApiKey':
-				if (providerKeyManager && typeof message.value === 'string') {
-					await providerKeyManager.promptSetKey(message.value as DirectProviderId);
-					void render();
-				}
+			case 'openGatewaySettings':
+				await vscode.commands.executeCommand('workbench.action.openSettings', 'nodal.cloud');
 				break;
-			case 'clearApiKey':
-				if (providerKeyManager && typeof message.value === 'string') {
-					await providerKeyManager.deleteKey(message.value as DirectProviderId);
-					void render();
-				}
+			case 'checkGatewayHealth':
+				await vscode.commands.executeCommand('nodal.checkGatewayHealth');
 				break;
 			case 'editMemory':
 				if (userMemoryStore && message.value && typeof message.value === 'object') {

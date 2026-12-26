@@ -148,12 +148,20 @@ function renderVoiceWebview(mode: 'dictate' | 'live'): string {
 	<script>
 		const vscode = acquireVsCodeApi();
 		const isLive = ${isLive ? 'true' : 'false'};
+		const MAX_RECORDING_SECONDS = 90;
+		const MAX_AUDIO_BYTES = 2800000;
 		let mediaRecorder = null;
 		let mediaStream = null;
 		let chunks = [];
+		let totalBytes = 0;
+		let elapsedSeconds = 0;
+		let elapsedTimer = null;
+		let stopNotice = '';
 		let active = false;
 
 		function setStatus(msg) { document.getElementById('status').textContent = msg; }
+		function fmtSec(s) { return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); }
+		function clearTimer() { if (elapsedTimer) { clearInterval(elapsedTimer); elapsedTimer = null; } }
 
 		window.addEventListener('message', (event) => {
 			const msg = event.data;
@@ -162,33 +170,54 @@ function renderVoiceWebview(mode: 'dictate' | 'live'): string {
 				const ta = document.getElementById('transcript');
 				ta.value = ta.value.trim() ? (ta.value.trim() + ' ' + msg.text) : msg.text;
 				ta.focus();
-				setStatus('Transcribed — edit or send');
+				setStatus(stopNotice ? (stopNotice + ' Transcribed — edit or send') : 'Transcribed — edit or send');
+				stopNotice = '';
 				if (isLive) {
 					vscode.postMessage({ type: 'sendLiveTurn', text: msg.text });
 				}
 			} else {
 				setStatus(msg.error || 'Could not transcribe audio.');
+				stopNotice = '';
 			}
 		});
 
 		async function toggleRecording() {
 			const btn = document.getElementById('recBtn');
 			if (active && mediaRecorder) {
+				clearTimer();
 				mediaRecorder.stop();
 				return;
 			}
 			try {
 				mediaStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
 				chunks = [];
+				totalBytes = 0;
+				elapsedSeconds = 0;
+				stopNotice = '';
 				mediaRecorder = new MediaRecorder(mediaStream);
-				mediaRecorder.ondataavailable = (e) => { if (e.data && e.data.size > 0) chunks.push(e.data); };
+				mediaRecorder.ondataavailable = (e) => {
+					if (e.data && e.data.size > 0) {
+						chunks.push(e.data);
+						totalBytes += e.data.size;
+						if (totalBytes >= MAX_AUDIO_BYTES && active && mediaRecorder && mediaRecorder.state !== 'inactive') {
+							stopNotice = 'Reached 2.8 MB upload limit.';
+							clearTimer();
+							mediaRecorder.stop();
+						}
+					}
+				};
 				mediaRecorder.onstop = () => {
+					clearTimer();
 					active = false;
 					btn.textContent = 'Start Recording';
 					btn.classList.remove('recording');
 					if (mediaStream) { mediaStream.getTracks().forEach(t => t.stop()); mediaStream = null; }
 					const blob = new Blob(chunks, { type: mediaRecorder.mimeType || 'audio/webm' });
-					setStatus('Transcribing...');
+					if (blob.size > MAX_AUDIO_BYTES) {
+						setStatus('Recording is too large to upload (max ~2.8 MB / 90s). Please record a shorter clip.');
+						return;
+					}
+					setStatus(stopNotice ? (stopNotice + ' Transcribing...') : 'Transcribing...');
 					const reader = new FileReader();
 					reader.onloadend = () => {
 						const res = String(reader.result || '');
@@ -201,7 +230,19 @@ function renderVoiceWebview(mode: 'dictate' | 'live'): string {
 				active = true;
 				btn.textContent = 'Stop & Transcribe';
 				btn.classList.add('recording');
-				setStatus('Recording...');
+				setStatus('Recording 0:00 / 1:30...');
+				elapsedTimer = setInterval(() => {
+					elapsedSeconds += 1;
+					if (elapsedSeconds >= MAX_RECORDING_SECONDS) {
+						stopNotice = 'Reached 90-second recording limit.';
+						clearTimer();
+						if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+							mediaRecorder.stop();
+						}
+						return;
+					}
+					setStatus('Recording ' + fmtSec(elapsedSeconds) + ' / 1:30...');
+				}, 1000);
 			} catch (err) {
 				setStatus('Microphone access denied or unavailable.');
 			}

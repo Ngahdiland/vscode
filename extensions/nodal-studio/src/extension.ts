@@ -14,8 +14,7 @@ const execFileAsync = promisify(execFile);
 import { NodalLocalToolRunner } from './agent/localToolRunner';
 import { NodalConversationMessage, HighlightedElementContext } from './agent/agentTypes';
 import { runNodalAgentLoop } from './agent/nodalAgentLoop';
-import { ModelUnreachableError, streamGatewayTurn } from './agent/gatewayClient';
-import { DirectProviderId, NodalProviderKeyManager, registerProviderKeyManager } from './agent/providerKeys';
+import { checkGatewayHealth, ModelUnreachableError, streamGatewayTurn } from './agent/gatewayClient';
 import { NodalProcessManager } from './agent/processManager';
 import {
 	getProjectMemoryPaths,
@@ -39,7 +38,7 @@ import { NodalAgentModePanel, NodalAgentSidebarProvider } from './views/agentWor
 import { NodalCanvasPanel } from './views/canvasPanel';
 import { fetchNodalTemplates, NodalStoreEditorPanel, NodalStoreTabState, NodalTemplateStoreViewProvider } from './views/sidebarViews';
 import { NodalVoiceController } from './voice/nodalVoice';
-import { transcribeAudioWithModels } from './voice/voiceTranscriber';
+import { transcribeAudioWithGateway } from './voice/voiceTranscriber';
 import { SubagentsFoundationRuntime } from './subagents/ui/subagentsRuntime';
 import { NodalSubagentsPanel } from './subagents/ui/subagentsPanel';
 import { NodalSubagentsCompactViewProvider } from './subagents/ui/subagentsCompactView';
@@ -48,9 +47,6 @@ import { DacdraftGatewayAdapter } from './subagents/gateway/dacdraftAdapter';
 
 export function activate(context: vscode.ExtensionContext): void {
 	const authService = new DacdraftAuthService(context);
-	const providerKeyManager = new NodalProviderKeyManager(context.secrets, context.extensionPath);
-	registerProviderKeyManager(providerKeyManager);
-	void providerKeyManager.validateConfiguredModelsOnStartup();
 	const userMemoryStore = new UserMemoryStore(context.globalStorageUri.fsPath);
 	const updaterService = new NodalUpdaterService(context);
 	const voiceController = new NodalVoiceController(context);
@@ -74,7 +70,7 @@ export function activate(context: vscode.ExtensionContext): void {
 		storageDir: subagentsStorageDir,
 		defaultWorkspaceRoot,
 		modelProvider: new DacdraftGatewayAdapter(authService),
-		getKnownSecrets: () => providerKeyManager.getKnownSecrets(),
+		getKnownSecrets: () => [],
 		isolateWorkspaces: true,
 		onNotification: note => {
 			if (!note.isBackgroundSession && note.kind === 'completed') {
@@ -94,9 +90,40 @@ export function activate(context: vscode.ExtensionContext): void {
 
 	const subagentsFileDecorations = new SubagentFileDecorationProvider(subagentsRuntime.store);
 
+	const runStartupHealthCheck = async (interactive = false): Promise<boolean> => {
+		const endpoints = getDacdraftCloudEndpoints();
+		try {
+			const health = await checkGatewayHealth(endpoints.aiHealthUrl);
+			if (!health.ok) {
+				throw new Error('Nodal Cloud service reported an unhealthy status.');
+			}
+			if (interactive) {
+				const count = health.configuredCount ?? health.configuredProviders?.length ?? 0;
+				void vscode.window.showInformationMessage(
+					`Nodal Cloud gateway is reachable (${endpoints.siteUrl}, ${count} provider${count === 1 ? '' : 's'} configured).`
+				);
+			}
+			return true;
+		} catch {
+			const choice = await vscode.window.showWarningMessage(
+				`Nodal Cloud service is unreachable (${endpoints.siteUrl}). Check your internet connection or gateway URL setting.`,
+				'Retry',
+				'Gateway Settings'
+			);
+			if (choice === 'Retry') {
+				return runStartupHealthCheck(true);
+			}
+			if (choice === 'Gateway Settings') {
+				await vscode.commands.executeCommand('workbench.action.openSettings', 'nodal.cloud');
+			}
+			return false;
+		}
+	};
+
+	void runStartupHealthCheck(false);
+
 	context.subscriptions.push(
 		authService,
-		providerKeyManager,
 		updaterService,
 		voiceController,
 		subagentsFileDecorations,
@@ -350,13 +377,18 @@ export function activate(context: vscode.ExtensionContext): void {
 			if (!payload || typeof payload.audioBase64 !== 'string') {
 				return { ok: false, text: '', error: 'Missing audio payload.' };
 			}
-			return transcribeAudioWithModels(
+			const endpoints = getDacdraftCloudEndpoints();
+			return transcribeAudioWithGateway(
 				{
 					audioBase64: payload.audioBase64,
 					mimeType: payload.mimeType || 'audio/webm',
 					language: payload.language || 'en'
 				},
-				provider => providerKeyManager.resolveKey(provider)
+				{
+					transcribeUrl: endpoints.aiTranscribeUrl,
+					token: authService.getSession()?.token ?? '',
+					onAuthExpired: msg => authService.handleSessionExpired(msg)
+				}
 			);
 		}),
 		vscode.commands.registerCommand('nodal.internal.gitStatusAndLog', async (workspacePath?: string) => {
@@ -430,8 +462,8 @@ export function activate(context: vscode.ExtensionContext): void {
 		vscode.commands.registerCommand('nodal.enterAgentMode', () => NodalAgentModePanel.enter(context, agentUiController)),
 		vscode.commands.registerCommand('nodal.enterIdeMode', () => NodalAgentModePanel.exitToIde()),
 
-		vscode.commands.registerCommand('nodal.openSettings', () => openNodalSettingsPicker(context, authService, providerKeyManager, userMemoryStore)),
-		vscode.commands.registerCommand('nodal.setApiKeys', (provider?: DirectProviderId) => providerKeyManager.promptSetKey(provider)),
+		vscode.commands.registerCommand('nodal.openSettings', () => openNodalSettingsPicker(context, authService, userMemoryStore)),
+		vscode.commands.registerCommand('nodal.checkGatewayHealth', () => runStartupHealthCheck(true)),
 		vscode.commands.registerCommand('nodal.internal.getMemory', (workspacePath?: string) => {
 			const root = (workspacePath && fs.existsSync(workspacePath))
 				? workspacePath
@@ -1080,6 +1112,7 @@ export function activate(context: vscode.ExtensionContext): void {
 			messageId: string;
 			prompt: string;
 			model?: string;
+			token?: string;
 			workspacePath?: string;
 			history?: Array<{ role: 'user' | 'assistant'; content: string }>;
 		}) => {
@@ -1098,6 +1131,10 @@ export function activate(context: vscode.ExtensionContext): void {
 				: (folder?.uri.fsPath || defaultWorkspaceRoot);
 			const workspaceName = folder?.name || (workspaceRoot ? path.basename(workspaceRoot) : 'Nodal Workspace');
 			const session = authService.getSession();
+			const effectiveToken = (session?.token || payload.token || '').trim();
+			if (!session?.token && effectiveToken) {
+				await authService.setSessionFromWebHandoff({ token: effectiveToken });
+			}
 			const endpoints = getDacdraftCloudEndpoints();
 			const model = payload.model || 'nodal';
 
@@ -1164,7 +1201,7 @@ export function activate(context: vscode.ExtensionContext): void {
 					prompt: payload.prompt,
 					history,
 					gatewayUrl: endpoints.agentGatewayUrl,
-					token: session?.token ?? '',
+					token: effectiveToken,
 					model,
 					workspaceRoot,
 					workspaceName,

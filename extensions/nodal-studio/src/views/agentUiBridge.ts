@@ -13,8 +13,13 @@ import {
 	NodalConversationMessage,
 	NodalToolResult
 } from '../agent/agentTypes';
-import { streamGatewayTurn } from '../agent/gatewayClient';
-import { getProviderKeyManager } from '../agent/providerKeys';
+import {
+	GatewayAuthError,
+	GatewayCreditsError,
+	GatewayRateLimitError,
+	GatewayUnreachableError,
+	streamGatewayTurn
+} from '../agent/gatewayClient';
 import { NodalLocalToolRunner } from '../agent/localToolRunner';
 import { NodalSafetyWall } from '../agent/safetyWall';
 import { NodalSnapshotManager } from '../agent/snapshotManager';
@@ -418,9 +423,17 @@ export class NodalAgentUiController {
 		const config = vscode.workspace.getConfiguration('nodal');
 		const model = config.get<string>('agent.model', DEFAULT_NODAL_MODEL_ID);
 		const session = this.authService.getSession();
-		const hasDirectKey = await getProviderKeyManager()?.hasKeyForModel(model);
-		if (!session && !hasDirectKey) {
-			await vscode.commands.executeCommand('nodal.setApiKeys');
+		if (!session?.token) {
+			const msg = 'You are not signed in to Nodal. Please sign in to use the AI agent.';
+			const conv = this.getActiveConversation();
+			conv.messages.push({
+				id: `a_${Date.now().toString(36)}`,
+				role: 'assistant',
+				content: msg,
+				timestamp: Date.now()
+			});
+			this.broadcastState();
+			await this.authService.handleSessionExpired(msg);
 			return;
 		}
 
@@ -529,6 +542,10 @@ export class NodalAgentUiController {
 							void wv.postMessage({ type: 'streamDelta', messageId: assistantMsg.id, delta });
 						}
 					},
+					onFallback: info => {
+						assistantMsg.narration?.push(`Model fallback: switched to ${info.provider}/${info.model}.`);
+						this.broadcastState();
+					},
 					onAuthExpired: msg => this.authService.handleSessionExpired(msg),
 					cancellationToken: cts.token
 				});
@@ -578,8 +595,31 @@ export class NodalAgentUiController {
 			];
 		} catch (error) {
 			if (!cts.token.isCancellationRequested) {
-				const detail = error instanceof Error ? error.message : String(error);
-				assistantMsg.content += `\n\n${detail}`;
+				if (error instanceof GatewayAuthError) {
+					assistantMsg.content += `\n\nSign-in required: ${error.message}`;
+				} else if (error instanceof GatewayCreditsError) {
+					assistantMsg.content += `\n\nOut of AI credits: ${error.message}`;
+					void vscode.window.showWarningMessage(error.message, 'Manage Credits').then(choice => {
+						if (choice === 'Manage Credits') {
+							void vscode.env.openExternal(vscode.Uri.parse(endpoints.creditsUrl));
+						}
+					});
+				} else if (error instanceof GatewayRateLimitError) {
+					const waitHint = error.retryAfterSeconds ? ` (retry in ~${error.retryAfterSeconds}s)` : '';
+					assistantMsg.content += `\n\nRate limited: ${error.message}${waitHint}`;
+				} else if (error instanceof GatewayUnreachableError) {
+					assistantMsg.content += `\n\nCloud gateway unreachable: ${error.message}`;
+					void vscode.window.showWarningMessage(error.message, 'Retry Health Check', 'Gateway Settings').then(choice => {
+						if (choice === 'Retry Health Check') {
+							void vscode.commands.executeCommand('nodal.checkGatewayHealth');
+						} else if (choice === 'Gateway Settings') {
+							void vscode.commands.executeCommand('workbench.action.openSettings', 'nodal.cloud');
+						}
+					});
+				} else {
+					const detail = error instanceof Error ? error.message : String(error);
+					assistantMsg.content += `\n\n${detail}`;
+				}
 			}
 		} finally {
 			this.isRunning = false;

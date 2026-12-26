@@ -5,15 +5,71 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { DirectProviderId } from '../providerKeys';
-import {
-	classifyProviderError,
-	formatActionableProviderError,
-	ProviderApiError,
-	ProviderErrorClass
-} from '../directProviders';
 import { getSharedRunLog, NodalRunLog } from '../runLog';
 import { AgentRole } from './messageBus';
+
+export type DirectProviderId = 'gemini' | 'mistral' | 'groq' | 'openrouter' | 'nvidia';
+
+export type ProviderErrorClass =
+	| 'permanent'
+	| 'rate_limit'
+	| 'request_too_large'
+	| 'malformed_request'
+	| 'transient';
+
+export class ProviderApiError extends Error {
+	public readonly errorClass: ProviderErrorClass;
+	public readonly httpStatus?: number;
+	public readonly provider: DirectProviderId;
+	public readonly model: string;
+
+	constructor(params: {
+		message: string;
+		errorClass: ProviderErrorClass;
+		httpStatus?: number;
+		provider: DirectProviderId;
+		model: string;
+	}) {
+		super(params.message);
+		this.name = 'ProviderApiError';
+		this.errorClass = params.errorClass;
+		this.httpStatus = params.httpStatus;
+		this.provider = params.provider;
+		this.model = params.model;
+	}
+}
+
+export function classifyProviderError(httpStatus: number | undefined, message: string): ProviderErrorClass {
+	const lower = (message || '').toLowerCase();
+	if (httpStatus === 413 || lower.includes('request too large') || lower.includes('context length exceeded')) {
+		return 'request_too_large';
+	}
+	if (httpStatus === 401 || httpStatus === 402 || httpStatus === 403 || httpStatus === 404 || lower.includes('model not found')) {
+		return 'permanent';
+	}
+	if (httpStatus === 429 || lower.includes('rate limit') || lower.includes('too many requests')) {
+		return 'rate_limit';
+	}
+	if (httpStatus === 400) {
+		return 'malformed_request';
+	}
+	return 'transient';
+}
+
+export function formatActionableProviderError(label: string, errorClass: ProviderErrorClass): string {
+	switch (errorClass) {
+		case 'permanent':
+			return `${label} [permanent]: Model unavailable on Nodal Cloud gateway.`;
+		case 'rate_limit':
+			return `${label} [rate_limit]: Rate limit reached — please wait a moment.`;
+		case 'request_too_large':
+			return `${label} [request_too_large]: Request exceeds context cap — shorten the prompt.`;
+		case 'malformed_request':
+			return `${label} [malformed_request]: Request rejected (HTTP 400).`;
+		default:
+			return `${label} [transient]: Temporary network or gateway error — retry shortly.`;
+	}
+}
 
 export type ConfigProviderName = 'google' | 'gemini' | 'nvidia' | 'groq' | 'openrouter' | 'mistral';
 

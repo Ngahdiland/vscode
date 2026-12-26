@@ -3,110 +3,101 @@
  *  Licensed under the MIT License.
  *--------------------------------------------------------------------------------------------*/
 
-import { describe, it } from 'node:test';
-import * as assert from 'node:assert/strict';
-import { cleanMarkdownForSpeech, transcribeAudioWithModels, FetchFn } from '../voiceTranscriber';
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { transcribeAudioWithGateway } from '../voiceTranscriber';
 
-const SAMPLE_AUDIO_B64 = Buffer.alloc(512, 0x42).toString('base64');
+function createValidWavBuffer(durationMs = 200, sampleRate = 16000): Buffer {
+	const numSamples = Math.floor((sampleRate * durationMs) / 1000);
+	const dataSize = numSamples * 2;
+	const buf = Buffer.alloc(44 + dataSize);
+	buf.write('RIFF', 0, 'ascii');
+	buf.writeUInt32LE(36 + dataSize, 4);
+	buf.write('WAVE', 8, 'ascii');
+	buf.write('fmt ', 12, 'ascii');
+	buf.writeUInt32LE(16, 16);
+	buf.writeUInt16LE(1, 20); // PCM
+	buf.writeUInt16LE(1, 22); // mono
+	buf.writeUInt32LE(sampleRate, 24);
+	buf.writeUInt32LE(sampleRate * 2, 28);
+	buf.writeUInt16LE(2, 32);
+	buf.writeUInt16LE(16, 34);
+	buf.write('data', 36, 'ascii');
+	buf.writeUInt32LE(dataSize, 40);
+	for (let i = 0; i < numSamples; i++) {
+		const sample = Math.round(Math.sin((2 * Math.PI * 440 * i) / sampleRate) * 8000);
+		buf.writeInt16LE(sample, 44 + i * 2);
+	}
+	return buf;
+}
 
-describe('voiceTranscriber', () => {
-	it('transcribes audio using Groq Whisper when Groq key is available', async () => {
-		let capturedUrl = '';
-		const fakeFetch: FetchFn = (async (input: string | URL | Request) => {
-			capturedUrl = String(input);
-			return new Response(JSON.stringify({ text: 'Build me a homepage for HS Hospital Cameroon.' }), {
-				status: 200,
-				headers: { 'Content-Type': 'application/json' }
-			});
-		}) as FetchFn;
+test('transcribeAudioWithGateway rejects empty audio or missing token without calling fetch', async () => {
+	let called = false;
+	let authExpired = false;
+	const fakeFetch: typeof fetch = async () => {
+		called = true;
+		return new Response('', { status: 200 });
+	};
 
-		const res = await transcribeAudioWithModels(
-			{ audioBase64: SAMPLE_AUDIO_B64, mimeType: 'audio/webm;codecs=opus', language: 'en' },
-			async provider => provider === 'groq' ? { key: 'gsk_test_secret_123456' } : null,
-			fakeFetch
-		);
+	const emptyAudio = await transcribeAudioWithGateway(
+		{ audioBase64: '', mimeType: 'audio/wav' },
+		{ transcribeUrl: 'http://localhost:3000/api/ai/transcribe', token: 'tok', fetchImpl: fakeFetch }
+	);
+	assert.equal(emptyAudio.ok, false);
+	assert.equal(called, false);
 
-		assert.equal(res.ok, true);
-		assert.equal(res.provider, 'groq');
-		assert.equal(res.text, 'Build me a homepage for HS Hospital Cameroon.');
-		assert.ok(capturedUrl.includes('api.groq.com/openai/v1/audio/transcriptions'));
-	});
+	const noToken = await transcribeAudioWithGateway(
+		{ audioBase64: createValidWavBuffer().toString('base64'), mimeType: 'audio/wav' },
+		{
+			transcribeUrl: 'http://localhost:3000/api/ai/transcribe',
+			token: '',
+			onAuthExpired: () => { authExpired = true; },
+			fetchImpl: fakeFetch
+		}
+	);
+	assert.equal(noToken.ok, false);
+	assert.equal(authExpired, true);
+	assert.equal(called, false);
+});
 
-	it('falls back to Gemini audio transcription when Groq fails or is unconfigured', async () => {
-		let calledGemini = false;
-		const fakeFetch: FetchFn = (async (input: string | URL | Request) => {
-			const url = String(input);
-			if (url.includes('generativelanguage.googleapis.com')) {
-				calledGemini = true;
-				return new Response(JSON.stringify({
-					candidates: [{ content: { parts: [{ text: 'Hello from Gemini voice transcription.' }] } }]
-				}), { status: 200, headers: { 'Content-Type': 'application/json' } });
+test('transcribeAudioWithGateway posts real WAV audio to /api/ai/transcribe and handles 401/402/429', async () => {
+	const wavBase64 = createValidWavBuffer().toString('base64');
+
+	const okRes = await transcribeAudioWithGateway(
+		{ audioBase64: wavBase64, mimeType: 'audio/wav', language: 'en' },
+		{
+			transcribeUrl: 'http://localhost:3000/api/ai/transcribe',
+			token: 'valid-token',
+			fetchImpl: async (input, init) => {
+				assert.equal(String(input), 'http://localhost:3000/api/ai/transcribe');
+				const headers = init?.headers as Record<string, string>;
+				assert.equal(headers.Authorization, 'Bearer valid-token');
+				const sent = JSON.parse(String(init?.body)) as { audioBase64: string; mimeType: string; language: string };
+				assert.equal(sent.mimeType, 'audio/wav');
+				assert.equal(sent.language, 'en');
+				assert.equal(Buffer.from(sent.audioBase64, 'base64').subarray(0, 4).toString('ascii'), 'RIFF');
+				return new Response(
+					JSON.stringify({ ok: true, text: 'Hello Nodal', provider: 'groq', model: 'whisper-large-v3-turbo' }),
+					{ status: 200, headers: { 'Content-Type': 'application/json' } }
+				);
 			}
-			return new Response('rate limited', { status: 429 });
-		}) as FetchFn;
+		}
+	);
+	assert.equal(okRes.ok, true);
+	assert.equal(okRes.text, 'Hello Nodal');
+	assert.equal(okRes.provider, 'groq');
+	assert.equal(okRes.model, 'whisper-large-v3-turbo');
 
-		const res = await transcribeAudioWithModels(
-			{ audioBase64: SAMPLE_AUDIO_B64, mimeType: 'audio/webm' },
-			async provider => {
-				if (provider === 'groq') { return { key: 'gsk_secret_fail' }; }
-				if (provider === 'gemini') { return { key: 'AIzaSyTestSecretKey999' }; }
-				return null;
-			},
-			fakeFetch
-		);
-
-		assert.equal(calledGemini, true);
-		assert.equal(res.ok, true);
-		assert.equal(res.provider, 'gemini');
-		assert.equal(res.text, 'Hello from Gemini voice transcription.');
-	});
-
-	it('never leaks API keys in error messages when providers fail', async () => {
-		const secretKey = 'AIzaSySUPER_SECRET_KEY_VALUE';
-		const fakeFetch: FetchFn = (async () => {
-			throw new Error(`Request failed with key ${secretKey}`);
-		}) as FetchFn;
-
-		const res = await transcribeAudioWithModels(
-			{ audioBase64: SAMPLE_AUDIO_B64, mimeType: 'audio/webm' },
-			async provider => provider === 'gemini' ? { key: secretKey } : null,
-			fakeFetch
-		);
-
-		assert.equal(res.ok, false);
-		assert.ok(res.error && !res.error.includes(secretKey));
-		assert.ok(res.error.includes('[REDACTED]'));
-	});
-
-	it('returns a clear error when no voice provider key is configured', async () => {
-		const res = await transcribeAudioWithModels(
-			{ audioBase64: SAMPLE_AUDIO_B64, mimeType: 'audio/webm' },
-			async () => null
-		);
-		assert.equal(res.ok, false);
-		assert.ok((res.error || '').includes('Groq or Gemini'));
-	});
-
-	it('cleans markdown and code blocks for natural TTS speech', () => {
-		const raw = [
-			'## Homepage Created',
-			'',
-			'I built **index.html** with [animations](https://example.com) and `styles.css`.',
-			'',
-			'```html',
-			'<h1>Hello</h1>',
-			'```',
-			'',
-			'- Added hero section',
-			'- Added doctor profile'
-		].join('\n');
-
-		const spoken = cleanMarkdownForSpeech(raw);
-		assert.ok(!spoken.includes('```'));
-		assert.ok(!spoken.includes('**'));
-		assert.ok(!spoken.includes('https://example.com'));
-		assert.ok(spoken.includes('Homepage Created'));
-		assert.ok(spoken.includes('I have included a code snippet in the chat.'));
-		assert.ok(spoken.includes('Added hero section'));
-	});
+	let expiredTriggered = false;
+	const unauth = await transcribeAudioWithGateway(
+		{ audioBase64: wavBase64, mimeType: 'audio/wav' },
+		{
+			transcribeUrl: 'http://localhost:3000/api/ai/transcribe',
+			token: 'expired-token',
+			onAuthExpired: () => { expiredTriggered = true; },
+			fetchImpl: async () => new Response(JSON.stringify({ error: 'Session expired' }), { status: 401 })
+		}
+	);
+	assert.equal(unauth.ok, false);
+	assert.equal(expiredTriggered, true);
 });
