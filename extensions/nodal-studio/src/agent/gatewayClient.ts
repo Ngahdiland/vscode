@@ -3,7 +3,7 @@
  *  Licensed under the MIT License.
  *--------------------------------------------------------------------------------------------*/
 
-import * as vscode from 'vscode';
+import type * as vscode from 'vscode';
 import { NodalConversationMessage, NodalToolCall, NodalToolDefinition } from './agentTypes';
 import { getSharedRunLog } from './runLog';
 
@@ -13,6 +13,7 @@ export interface GatewayRequestSettings {
 	readonly topP?: number;
 	readonly stop?: string[];
 	readonly workspaceName?: string;
+	readonly disableFallback?: boolean;
 }
 
 export interface GatewayFallbackInfo {

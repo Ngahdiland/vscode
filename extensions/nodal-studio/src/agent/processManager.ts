@@ -59,7 +59,7 @@ export class NodalProcessManager {
 	public async startProcess(
 		command: string,
 		cwd: string,
-		options?: { readyTimeoutMs?: number }
+		options?: { readyTimeoutMs?: number; env?: NodeJS.ProcessEnv }
 	): Promise<ManagedProcessInfo> {
 		const readyTimeoutMs = options?.readyTimeoutMs ?? 25_000;
 		this.seq += 1;
@@ -69,7 +69,7 @@ export class NodalProcessManager {
 			cwd,
 			shell: true,
 			stdio: ['ignore', 'pipe', 'pipe'],
-			env: { ...process.env, CI: '1', FORCE_COLOR: '0' }
+			env: options?.env ?? { ...process.env, CI: '1', FORCE_COLOR: '0' }
 		});
 
 		const record: InternalProcess = {

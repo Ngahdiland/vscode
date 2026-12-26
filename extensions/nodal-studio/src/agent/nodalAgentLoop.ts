@@ -5,7 +5,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import * as vscode from 'vscode';
+import type * as vscode from 'vscode';
 import {
 	HighlightedElementContext,
 	NODAL_CORE_TOOLS,
@@ -25,7 +25,7 @@ import {
 } from './finishGate';
 import { UserMemoryItem, UserMemoryStore } from './userMemory';
 import { NodalLocalToolRunner } from './localToolRunner';
-import { NodalSafetyWall, PermissionPromptHandler } from './safetyWall';
+import { NodalSafetyWall, NodalPermissionMode, PermissionPromptHandler } from './safetyWall';
 import { NodalSnapshotManager } from './snapshotManager';
 import { DiagnosisOption, NodalTierCoordinator, ProposedPlanStep, TIER_CLASSIFICATION_PROMPT } from './tierCoordinator';
 import { detectWorkspaceProject } from '../canvas/projectDetector';
@@ -62,12 +62,63 @@ export function buildUiSelfReviewPrompt(modifiedUiFiles: string[]): string {
 	].join('\n');
 }
 
+export interface NodalAgentTraceHooks {
+	readonly onSystemPromptBuilt?: (systemPrompt: string) => void;
+	readonly onTurnComplete?: (turn: {
+		stepIndex: number;
+		startedAt: string;
+		latencyMs: number;
+		provider?: string;
+		model?: string;
+		fallbackUsed: boolean;
+		stopReason: 'end_turn' | 'tool_use' | 'max_tokens';
+		usage?: { inputTokens: number; outputTokens: number };
+		creditsUsed: number;
+		assistantText: string;
+		toolCalls: Array<{ id: string; name: string; input: Record<string, unknown> }>;
+	}) => void;
+	readonly onToolExecuted?: (entry: {
+		stepIndex: number;
+		toolCallId: string;
+		name: string;
+		input: Record<string, unknown>;
+		ok: boolean;
+		output: unknown;
+		error?: string;
+		affectedPath?: string;
+		durationMs: number;
+	}) => void;
+	readonly onPermissionEvent?: (event: {
+		timestamp: string;
+		kind: 'command' | 'delete' | 'edit' | 'create' | 'external_access';
+		commandOrPath: string;
+		riskLevel: 'low' | 'medium' | 'high';
+		mode: NodalPermissionMode;
+		prompted: boolean;
+		decision: 'once' | 'project' | 'app' | 'deny' | 'auto';
+	}) => void;
+	readonly onSecurityBlock?: (event: {
+		timestamp: string;
+		tool: string;
+		target: string;
+		reason: string;
+	}) => void;
+	readonly onFinishGateComplete?: (results: FinishGateCheckResult[]) => void;
+}
+
 export interface NodalAgentRunParams {
 	readonly prompt: string;
 	readonly history: NodalConversationMessage[];
 	readonly gatewayUrl: string;
 	readonly token: string;
 	readonly model: string;
+	readonly role?: string;
+	readonly disableFallback?: boolean;
+	readonly permissionMode?: NodalPermissionMode;
+	readonly sandboxShell?: boolean;
+	readonly sanitizedShellEnv?: boolean;
+	readonly templatesApiUrl?: string;
+	readonly traceHooks?: NodalAgentTraceHooks;
 	readonly workspaceRoot: string;
 	readonly workspaceName: string;
 	readonly stream: vscode.ChatResponseStream;
@@ -157,7 +208,7 @@ function discoverProjectStack(workspaceRoot: string): string {
 	}
 }
 
-function buildCoreSystemPrompt(
+export function buildCoreSystemPrompt(
 	workspaceRoot: string,
 	highlighted: HighlightedElementContext | null,
 	userMemory?: UserMemoryStore
@@ -235,14 +286,73 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 	const recentReadCalls = new Map<string, number>();
 	let latestChecklist: NodalChecklistStep[] = [];
 
-	// Wrap safety wall with inline 4-option chat permissions (once / project / app / deny)
+	const permissionMode: NodalPermissionMode = params.permissionMode ?? 'risky-only';
+
+	// Wrap safety wall with permissionMode + inline 4-option chat permissions (once / project / app / deny)
 	const effectiveSafetyWall = Object.create(params.safetyWall) as NodalSafetyWall;
-	effectiveSafetyWall.requestCommandApproval = async (command: string): Promise<boolean> => {
-		if (params.safetyWall.isCommandPreApproved(command, params.workspaceRoot)) {
+	effectiveSafetyWall.requestFileWriteApproval = async (kind: 'create' | 'edit', relPath: string): Promise<boolean> => {
+		if (permissionMode !== 'ask-every-time') {
+			params.traceHooks?.onPermissionEvent?.({
+				timestamp: new Date().toISOString(),
+				kind,
+				commandOrPath: relPath,
+				riskLevel: 'low',
+				mode: permissionMode,
+				prompted: false,
+				decision: 'auto'
+			});
 			return true;
 		}
 		if (params.onRequestPermission) {
-			const assessment = params.safetyWall.assessCommandRisk(command);
+			const decision = await params.onRequestPermission({
+				id: `perm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+				kind,
+				title: kind === 'create' ? 'Permission to Create File' : 'Permission to Edit File',
+				detail: `${kind === 'create' ? 'Create' : 'Edit'} "${relPath}" inside the workspace.`,
+				commandOrPath: relPath,
+				riskLevel: 'low'
+			});
+			params.traceHooks?.onPermissionEvent?.({
+				timestamp: new Date().toISOString(),
+				kind,
+				commandOrPath: relPath,
+				riskLevel: 'low',
+				mode: permissionMode,
+				prompted: true,
+				decision
+			});
+			return decision === 'once' || decision === 'project' || decision === 'app';
+		}
+		return false;
+	};
+	effectiveSafetyWall.requestCommandApproval = async (command: string): Promise<boolean> => {
+		const assessment = params.safetyWall.assessCommandRisk(command);
+		const isDestructive = assessment.riskLevel === 'high';
+		if (permissionMode === 'full-auto' && !isDestructive) {
+			params.traceHooks?.onPermissionEvent?.({
+				timestamp: new Date().toISOString(),
+				kind: 'command',
+				commandOrPath: command,
+				riskLevel: assessment.riskLevel,
+				mode: permissionMode,
+				prompted: false,
+				decision: 'auto'
+			});
+			return true;
+		}
+		if (permissionMode !== 'ask-every-time' && !isDestructive && params.safetyWall.isCommandPreApproved(command, params.workspaceRoot)) {
+			params.traceHooks?.onPermissionEvent?.({
+				timestamp: new Date().toISOString(),
+				kind: 'command',
+				commandOrPath: command,
+				riskLevel: assessment.riskLevel,
+				mode: permissionMode,
+				prompted: false,
+				decision: 'auto'
+			});
+			return true;
+		}
+		if (params.onRequestPermission) {
 			const decision = await params.onRequestPermission({
 				id: `perm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
 				kind: 'command',
@@ -251,11 +361,20 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 				commandOrPath: command,
 				riskLevel: assessment.riskLevel
 			});
-			if (decision === 'project' || decision === 'app') {
+			params.traceHooks?.onPermissionEvent?.({
+				timestamp: new Date().toISOString(),
+				kind: 'command',
+				commandOrPath: command,
+				riskLevel: assessment.riskLevel,
+				mode: permissionMode,
+				prompted: true,
+				decision
+			});
+			if ((decision === 'project' || decision === 'app') && permissionMode !== 'ask-every-time' && !isDestructive) {
 				params.safetyWall.rememberCommandApproval(command, decision, params.workspaceRoot);
 				return true;
 			}
-			if (decision === 'once') {
+			if (decision === 'once' || decision === 'project' || decision === 'app') {
 				return true;
 			}
 			if (!skippedCommands.includes(command)) {
@@ -264,13 +383,32 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 			return false;
 		}
 		const ok = await params.safetyWall.requestCommandApproval(command);
+		params.traceHooks?.onPermissionEvent?.({
+			timestamp: new Date().toISOString(),
+			kind: 'command',
+			commandOrPath: command,
+			riskLevel: assessment.riskLevel,
+			mode: permissionMode,
+			prompted: true,
+			decision: ok ? 'once' : 'deny'
+		});
 		if (!ok && !skippedCommands.includes(command)) {
 			skippedCommands.push(command);
 		}
 		return ok;
 	};
 	effectiveSafetyWall.requestDeleteApproval = async (relPath: string, reason?: string): Promise<boolean> => {
-		if (params.safetyWall.isDeletePreApproved(params.workspaceRoot)) {
+		// Destructive delete ALWAYS requires explicit approval, including in full-auto
+		if (permissionMode === 'risky-only' && params.safetyWall.isDeletePreApproved(params.workspaceRoot)) {
+			params.traceHooks?.onPermissionEvent?.({
+				timestamp: new Date().toISOString(),
+				kind: 'delete',
+				commandOrPath: relPath,
+				riskLevel: 'high',
+				mode: permissionMode,
+				prompted: false,
+				decision: 'auto'
+			});
 			return true;
 		}
 		if (params.onRequestPermission) {
@@ -282,19 +420,47 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 				commandOrPath: relPath,
 				riskLevel: 'high'
 			});
-			if (decision === 'project' || decision === 'app') {
+			params.traceHooks?.onPermissionEvent?.({
+				timestamp: new Date().toISOString(),
+				kind: 'delete',
+				commandOrPath: relPath,
+				riskLevel: 'high',
+				mode: permissionMode,
+				prompted: true,
+				decision
+			});
+			if ((decision === 'project' || decision === 'app') && permissionMode === 'risky-only') {
 				params.safetyWall.rememberDeleteApproval(decision, params.workspaceRoot);
 				return true;
 			}
-			return decision === 'once';
+			return decision === 'once' || decision === 'project' || decision === 'app';
 		}
-		return params.safetyWall.requestDeleteApproval(relPath, reason);
+		const ok = await params.safetyWall.requestDeleteApproval(relPath, reason);
+		params.traceHooks?.onPermissionEvent?.({
+			timestamp: new Date().toISOString(),
+			kind: 'delete',
+			commandOrPath: relPath,
+			riskLevel: 'high',
+			mode: permissionMode,
+			prompted: true,
+			decision: ok ? 'once' : 'deny'
+		});
+		return ok;
 	};
 
 	const toolRunner = new NodalLocalToolRunner({
 		workspaceRoot: params.workspaceRoot,
 		snapshots: params.snapshots,
 		safetyWall: effectiveSafetyWall,
+		sandboxShell: params.sandboxShell,
+		sanitizedShellEnv: params.sanitizedShellEnv,
+		templatesApiUrl: params.templatesApiUrl,
+		onSecurityBlock: ev => {
+			params.traceHooks?.onSecurityBlock?.({
+				timestamp: new Date().toISOString(),
+				...ev
+			});
+		},
 		getHighlightedElement: params.getHighlightedElement,
 		getPreviewDiagnostics: params.getPreviewDiagnostics,
 		onNarrate: line => {
@@ -308,6 +474,7 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 
 	const highlighted = params.getHighlightedElement?.() ?? null;
 	const systemPrompt = buildCoreSystemPrompt(params.workspaceRoot, highlighted, params.userMemory);
+	params.traceHooks?.onSystemPromptBuilt?.(systemPrompt);
 
 	const messages: NodalConversationMessage[] = [
 		...params.history,
@@ -332,13 +499,18 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 		const bufferForFinishGate = modifiedFilesSet.size > 0;
 		let bufferedTurnText = '';
 
+		const turnStartedAtMs = Date.now();
+		const turnStartedAtIso = new Date(turnStartedAtMs).toISOString();
+
 		const turn = await streamGatewayTurn({
 			gatewayUrl: params.gatewayUrl,
 			token: params.token,
 			model: params.model,
+			role: params.role,
 			systemPrompt,
 			messages,
 			tools: NODAL_CORE_TOOLS,
+			settings: params.disableFallback !== undefined ? { disableFallback: params.disableFallback } : undefined,
 			workspaceName: params.workspaceName,
 			onDelta: text => {
 				if (bufferForFinishGate) {
@@ -352,6 +524,20 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 			},
 			onAuthExpired: params.onAuthExpired,
 			cancellationToken: params.cancellationToken
+		});
+
+		params.traceHooks?.onTurnComplete?.({
+			stepIndex,
+			startedAt: turnStartedAtIso,
+			latencyMs: Math.max(1, Date.now() - turnStartedAtMs),
+			provider: turn.provider,
+			model: turn.model,
+			fallbackUsed: Boolean(turn.fallbackUsed),
+			stopReason: turn.stopReason,
+			usage: turn.usage,
+			creditsUsed: turn.creditsUsed,
+			assistantText: turn.assistantText,
+			toolCalls: turn.toolCalls.map(tc => ({ id: tc.id, name: tc.name, input: tc.input }))
 		});
 
 		creditsSpent += turn.creditsUsed;
@@ -566,7 +752,19 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 				break;
 			}
 
+			const toolStart = Date.now();
 			const result = await toolRunner.execute(call, stepSnapshot.id);
+			params.traceHooks?.onToolExecuted?.({
+				stepIndex,
+				toolCallId: call.id,
+				name: call.name,
+				input: call.input,
+				ok: result.ok,
+				output: result.output,
+				error: result.error,
+				affectedPath: result.affectedPath,
+				durationMs: Math.max(1, Date.now() - toolStart)
+			});
 
 			// Guard against models repeatedly calling the exact same read-only tool with no changes in between
 			if (call.name === 'list_files' || call.name === 'read_file' || call.name === 'search_workspace') {
@@ -678,11 +876,30 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 		}
 	}
 
+	if (lastGateResults.length > 0) {
+		params.traceHooks?.onFinishGateComplete?.(lastGateResults);
+	}
+
 	// Post-task memory extraction (strictly bounded to 10s so the chat never hangs loading)
 	if (!interrupted && params.userMemory && !params.cancellationToken.isCancellationRequested) {
-		const extractCts = new vscode.CancellationTokenSource();
-		const parentSub = params.cancellationToken.onCancellationRequested(() => extractCts.cancel());
-		const extractTimer = setTimeout(() => extractCts.cancel(), 10000);
+		const listeners: Array<() => void> = [];
+		let cancelled = false;
+		const extractToken: vscode.CancellationToken = {
+			get isCancellationRequested() { return cancelled; },
+			onCancellationRequested: ((cb: (e: unknown) => unknown) => {
+				listeners.push(() => cb(undefined));
+				return { dispose: () => { } };
+			}) as vscode.Event<unknown>
+		};
+		const cancelExtract = () => {
+			if (cancelled) { return; }
+			cancelled = true;
+			for (const fn of listeners) {
+				try { fn(); } catch { /* ignore */ }
+			}
+		};
+		const parentSub = params.cancellationToken.onCancellationRequested(cancelExtract);
+		const extractTimer = setTimeout(cancelExtract, 10000);
 		try {
 			const memRes = await params.userMemory.extractFromConversation({
 				messages,
@@ -691,7 +908,7 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 				gatewayUrl: params.gatewayUrl,
 				token: params.token,
 				model: 'nodal',
-				cancellationToken: extractCts.token
+				cancellationToken: extractToken
 			});
 			if (memRes.added.length > 0) {
 				params.stream.markdown('\n\nI have noted that preference.');
@@ -703,7 +920,6 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 		} finally {
 			clearTimeout(extractTimer);
 			parentSub.dispose();
-			extractCts.dispose();
 		}
 	}
 

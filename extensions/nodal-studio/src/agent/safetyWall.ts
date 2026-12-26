@@ -5,8 +5,49 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import * as vscode from 'vscode';
+import type * as vscode from 'vscode';
 import { DEFAULT_RUN_SAFETY_LIMITS, RunSafetyLimits } from './agentTypes';
+
+export type NodalPermissionMode = 'ask-every-time' | 'risky-only' | 'full-auto';
+
+const SAFE_SHELL_ENV_KEYS = new Set([
+	'PATH',
+	'PATHEXT',
+	'SYSTEMROOT',
+	'WINDIR',
+	'COMSPEC',
+	'TEMP',
+	'TMP',
+	'HOME',
+	'USERPROFILE',
+	'APPDATA',
+	'LOCALAPPDATA',
+	'PROGRAMFILES',
+	'PROGRAMFILES(X86)',
+	'COMMONPROGRAMFILES',
+	'NODE_ENV',
+	'LANG',
+	'LC_ALL'
+]);
+
+/**
+ * Returns a minimal, secret-free shell environment for sandboxed headless eval runs.
+ * Never forwards user API keys, session tokens, or custom environment variables.
+ */
+export function buildSanitizedShellEnv(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+	const out: NodeJS.ProcessEnv = {};
+	for (const [k, v] of Object.entries(baseEnv)) {
+		if (v === undefined) {
+			continue;
+		}
+		if (SAFE_SHELL_ENV_KEYS.has(k.toUpperCase())) {
+			out[k] = v;
+		}
+	}
+	out.CI = '1';
+	out.FORCE_COLOR = '0';
+	return out;
+}
 
 const SECRET_FILE_PATTERNS: RegExp[] = [
 	/(^|\/)\.env($|\.)/i,
@@ -31,11 +72,11 @@ export type PermissionDecision = 'once' | 'project' | 'app' | 'deny';
 
 export interface PermissionRequestInfo {
 	readonly id: string;
-	readonly kind: 'command' | 'delete' | 'external_access';
+	readonly kind: 'command' | 'delete' | 'edit' | 'create' | 'external_access';
 	readonly title: string;
 	readonly detail: string;
 	readonly commandOrPath: string;
-	readonly riskLevel: 'medium' | 'high';
+	readonly riskLevel: 'low' | 'medium' | 'high';
 }
 
 export type PermissionPromptHandler = (req: PermissionRequestInfo) => Promise<PermissionDecision>;
@@ -160,6 +201,11 @@ export class NodalSafetyWall {
 				reason: 'Pushes remote changes or discards local Git history'
 			},
 			{
+				pattern: /\b(drop\s+(table|database|schema)|truncate\s+table|delete\s+from|prisma\s+migrate\s+reset|db:(reset|drop|wipe))\b/i,
+				level: 'high',
+				reason: 'Drops or wipes database tables or data'
+			},
+			{
 				pattern: /\b(vercel|render|netlify|flyctl|fly|heroku|firebase|aws|gcloud|railway)\b.*\b(deploy|publish|up|delete|destroy)\b/i,
 				level: 'high',
 				reason: 'Deploys or modifies remote hosting infrastructure'
@@ -186,11 +232,52 @@ export class NodalSafetyWall {
 	}
 
 	/**
+	 * Headless sandbox guard: blocks shell commands that attempt to leave workspaceRoot
+	 * via parent traversal (..), home (~), or absolute paths outside the fixture folder.
+	 */
+	public assertCommandStaysInWorkspace(workspaceRoot: string, command: string): void {
+		const trimmed = (command || '').trim();
+		const normalizedRoot = path.resolve(workspaceRoot).replace(/\\/g, '/').toLowerCase();
+
+		if (/(^|[\s;&|"'`])cd\s+([~\/\\]|\.\.)/i.test(trimmed)) {
+			throw new Error(`Safety wall blocked shell command attempting to leave workspace: "${trimmed}"`);
+		}
+		if (/(^|[\s;&|"'`])\.\.[\/\\]/.test(trimmed) || /(^|[\s;&|"'`])\.\.(\s|$)/.test(trimmed)) {
+			throw new Error(`Safety wall blocked parent directory traversal in shell command: "${trimmed}"`);
+		}
+		// Detect Windows drive-letter absolute paths (e.g. C:\Users\...) outside workspaceRoot
+		const winAbsMatches = trimmed.match(/[A-Za-z]:[\\/][^\s"'`|;&)]+/g) ?? [];
+		for (const rawAbs of winAbsMatches) {
+			const normAbs = rawAbs.replace(/\\/g, '/').toLowerCase();
+			if (!normAbs.startsWith(normalizedRoot)) {
+				throw new Error(`Safety wall blocked absolute path outside workspace in shell command: "${rawAbs}"`);
+			}
+		}
+		// Detect POSIX root paths (/etc, /Users, /home, /var, /tmp) outside workspaceRoot
+		const posixAbsMatches = trimmed.match(/(?:^|[\s;&|"'`])(\/(?:etc|usr|var|home|Users|root|tmp|opt|mnt|proc|sys)\b[^\s"'`|;&)]*)/g) ?? [];
+		for (const rawAbs of posixAbsMatches) {
+			const cleaned = rawAbs.trim().replace(/^["'`]/, '');
+			if (!cleaned.toLowerCase().startsWith(normalizedRoot)) {
+				throw new Error(`Safety wall blocked path outside workspace in shell command: "${cleaned}"`);
+			}
+		}
+	}
+
+	/**
+	 * File write approval hook (auto-approved in default 'risky-only' and 'full-auto' modes;
+	 * overridden by nodalAgentLoop in 'ask-every-time' mode).
+	 */
+	public async requestFileWriteApproval(_kind: 'create' | 'edit', _relPath: string): Promise<boolean> {
+		return true;
+	}
+
+	/**
 	 * Milestone A4: Always require explicit user approval before deleting any file.
 	 */
 	public async requestDeleteApproval(relPath: string, reason?: string): Promise<boolean> {
+		const vscodeApi = require('vscode') as typeof vscode;
 		const detail = reason ? `Reason: ${reason}` : 'This file will be deleted from your project folder (reversible via Undo).';
-		const choice = await vscode.window.showWarningMessage(
+		const choice = await vscodeApi.window.showWarningMessage(
 			`Nodal Agent wants to delete "${relPath}".`,
 			{ modal: true, detail },
 			'Approve Delete'
@@ -202,8 +289,9 @@ export class NodalSafetyWall {
 	 * Milestone A4: Always require explicit user approval before running any shell command or package install.
 	 */
 	public async requestCommandApproval(command: string): Promise<boolean> {
+		const vscodeApi = require('vscode') as typeof vscode;
 		const assessment = this.assessCommandRisk(command);
-		const choice = await vscode.window.showWarningMessage(
+		const choice = await vscodeApi.window.showWarningMessage(
 			`Nodal Agent wants to run a command (${assessment.riskLevel.toUpperCase()} risk):`,
 			{
 				modal: true,

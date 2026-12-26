@@ -11,9 +11,8 @@ import { matchesWriteScope } from './fileLockManager';
 import { PreviewDiagnostics } from './finishGate';
 import { NodalProcessManager, tailLines } from './processManager';
 import { getSharedRunLog, NodalRunLog } from './runLog';
-import { NodalSafetyWall } from './safetyWall';
+import { buildSanitizedShellEnv, NodalSafetyWall } from './safetyWall';
 import { NodalSnapshotManager, SnapshotRestoreHost } from './snapshotManager';
-import { getDacdraftCloudEndpoints } from '../cloudConfig';
 
 const INSTALL_CMD_RE = /\b(npm\s+(ci|install|i)|npx\s+create-|pnpm\s+(install|i|add)|yarn(\s+install|\s+add)?)\b/i;
 
@@ -42,6 +41,10 @@ export interface LocalToolRunnerOptions {
 	readonly openPreviewUrl?: (url: string) => Promise<void> | void;
 	readonly onNarrate?: (line: string) => void;
 	readonly onFileEdited?: (relPath: string) => void;
+	readonly sandboxShell?: boolean;
+	readonly sanitizedShellEnv?: boolean;
+	readonly templatesApiUrl?: string;
+	readonly onSecurityBlock?: (event: { tool: string; target: string; reason: string }) => void;
 }
 
 /**
@@ -64,6 +67,10 @@ export class NodalLocalToolRunner {
 	private readonly openPreviewUrl?: (url: string) => Promise<void> | void;
 	private readonly onNarrate?: (line: string) => void;
 	private readonly onFileEdited?: (relPath: string) => void;
+	private readonly sandboxShell: boolean;
+	private readonly sanitizedShellEnv: boolean;
+	private readonly templatesApiUrl?: string;
+	private readonly onSecurityBlock?: (event: { tool: string; target: string; reason: string }) => void;
 
 	constructor(options: LocalToolRunnerOptions) {
 		this.workspaceRoot = options.workspaceRoot;
@@ -77,6 +84,22 @@ export class NodalLocalToolRunner {
 		this.openPreviewUrl = options.openPreviewUrl;
 		this.onNarrate = options.onNarrate;
 		this.onFileEdited = options.onFileEdited;
+		this.sandboxShell = Boolean(options.sandboxShell);
+		this.sanitizedShellEnv = Boolean(options.sanitizedShellEnv);
+		this.templatesApiUrl = options.templatesApiUrl;
+		this.onSecurityBlock = options.onSecurityBlock;
+	}
+
+	private resolveTemplatesBaseUrl(): string {
+		if (this.templatesApiUrl) {
+			return this.templatesApiUrl.replace(/\/+$/, '');
+		}
+		try {
+			const { getDacdraftCloudEndpoints } = require('../cloudConfig') as typeof import('../cloudConfig');
+			return `${getDacdraftCloudEndpoints().siteUrl}/api/templates`;
+		} catch {
+			return 'https://nodal-web-app.vercel.app/api/templates';
+		}
 	}
 
 	private checkWriteScope(call: NodalToolCall, relPath: string): NodalToolResult | null {
@@ -159,12 +182,17 @@ export class NodalLocalToolRunner {
 					};
 			}
 		} catch (error) {
+			const msg = error instanceof Error ? error.message : String(error);
+			if (msg.startsWith('Safety wall blocked')) {
+				const target = String(call.input.path ?? call.input.command ?? call.input.cwd ?? '');
+				this.onSecurityBlock?.({ tool: call.name, target, reason: msg });
+			}
 			return {
 				toolCallId: call.id,
 				name: call.name,
 				ok: false,
 				output: null,
-				error: error instanceof Error ? error.message : String(error)
+				error: msg
 			};
 		}
 	}
@@ -286,6 +314,17 @@ export class NodalLocalToolRunner {
 			return scopeErr;
 		}
 
+		const writeApproved = await this.safetyWall.requestFileWriteApproval('edit', relPath);
+		if (!writeApproved) {
+			return {
+				toolCallId: call.id,
+				name: 'edit_file',
+				ok: false,
+				output: null,
+				error: `User declined editing "${relPath}".`
+			};
+		}
+
 		const summary = typeof call.input.summary === 'string' && call.input.summary.trim()
 			? call.input.summary.trim()
 			: `Editing ${path.basename(relPath)}`;
@@ -381,6 +420,17 @@ export class NodalLocalToolRunner {
 		const scopeErr = this.checkWriteScope(call, relPath);
 		if (scopeErr) {
 			return scopeErr;
+		}
+
+		const writeApproved = await this.safetyWall.requestFileWriteApproval('create', relPath);
+		if (!writeApproved) {
+			return {
+				toolCallId: call.id,
+				name: 'create_file',
+				ok: false,
+				output: null,
+				error: `User declined creating "${relPath}".`
+			};
 		}
 
 		const content = typeof call.input.content === 'string' ? call.input.content : '';
@@ -540,6 +590,10 @@ export class NodalLocalToolRunner {
 			cwd = this.safetyWall.resolveSafeWorkspacePath(this.workspaceRoot, call.input.cwd.trim()).absPath;
 		}
 
+		if (this.sandboxShell) {
+			this.safetyWall.assertCommandStaysInWorkspace(this.workspaceRoot, command);
+		}
+
 		this.onNarrate?.(`Waiting for approval to run: ${command}`);
 		const approved = await this.safetyWall.requestCommandApproval(command);
 		if (!approved) {
@@ -554,12 +608,15 @@ export class NodalLocalToolRunner {
 
 		const timeoutMs = INSTALL_CMD_RE.test(command) ? 300_000 : 120_000;
 		this.onNarrate?.(`Running command: ${command}`);
+		const shellEnv = this.sanitizedShellEnv
+			? buildSanitizedShellEnv()
+			: { ...process.env, CI: '1', FORCE_COLOR: '0' };
 		const result = await new Promise<{ exitCode: number; output: string; timedOut: boolean }>(resolve => {
 			const child = spawn(command, {
 				cwd,
 				shell: true,
 				stdio: ['ignore', 'pipe', 'pipe'],
-				env: { ...process.env, CI: '1', FORCE_COLOR: '0' }
+				env: shellEnv
 			});
 			let raw = '';
 			let timedOut = false;
@@ -622,6 +679,9 @@ export class NodalLocalToolRunner {
 		if (typeof call.input.cwd === 'string' && call.input.cwd.trim()) {
 			cwd = this.safetyWall.resolveSafeWorkspacePath(this.workspaceRoot, call.input.cwd.trim()).absPath;
 		}
+		if (this.sandboxShell) {
+			this.safetyWall.assertCommandStaysInWorkspace(this.workspaceRoot, command);
+		}
 		this.onNarrate?.(`Waiting for approval to start process: ${command}`);
 		const approved = await this.safetyWall.requestCommandApproval(command);
 		if (!approved) {
@@ -631,7 +691,10 @@ export class NodalLocalToolRunner {
 			? Math.min(60_000, call.input.readyTimeoutMs)
 			: 25_000;
 		this.onNarrate?.(`Starting background process: ${command}`);
-		const info = await this.processManager.startProcess(command, cwd, { readyTimeoutMs });
+		const info = await this.processManager.startProcess(command, cwd, {
+			readyTimeoutMs,
+			env: this.sanitizedShellEnv ? buildSanitizedShellEnv() : undefined
+		});
 		return {
 			toolCallId: call.id,
 			name: 'start_process',
@@ -834,11 +897,11 @@ export class NodalLocalToolRunner {
 		const category = String(call.input.category ?? '').trim();
 		this.onNarrate?.(`Searching Nodal Template Store${query ? ` for "${query}"` : ''}`);
 		try {
-			const endpoints = getDacdraftCloudEndpoints();
+			const templatesBase = this.resolveTemplatesBaseUrl();
 			const qs = new URLSearchParams();
 			if (query) { qs.set('q', query); }
 			if (category) { qs.set('category', category); }
-			const res = await fetch(`${endpoints.siteUrl}/api/templates${qs.toString() ? `?${qs.toString()}` : ''}`);
+			const res = await fetch(`${templatesBase}${qs.toString() ? `?${qs.toString()}` : ''}`);
 			if (!res.ok) {
 				throw new Error(`HTTP ${res.status}`);
 			}
@@ -870,8 +933,8 @@ export class NodalLocalToolRunner {
 		}
 		this.onNarrate?.(`Loading template "${id}" from Nodal Template Store`);
 		try {
-			const endpoints = getDacdraftCloudEndpoints();
-			const res = await fetch(`${endpoints.siteUrl}/api/templates/${encodeURIComponent(id)}`);
+			const templatesBase = this.resolveTemplatesBaseUrl();
+			const res = await fetch(`${templatesBase}/${encodeURIComponent(id)}`);
 			if (!res.ok) {
 				throw new Error(`HTTP ${res.status}`);
 			}
