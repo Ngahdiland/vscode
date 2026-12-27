@@ -646,8 +646,24 @@ export function activate(context: vscode.ExtensionContext): void {
 			if (!cwd || !command?.trim()) {
 				return { output: 'No project folder path available.', exitCode: 1, cwd: cwd ?? '' };
 			}
+			const trimmed = command.trim();
+			// Long-running dev servers (e.g. npm run dev / next dev / vite) never exit under execAsync
+			const isDevServerCmd = /\b(npm\s+run\s+dev|pnpm\s+(run\s+)?dev|yarn\s+dev|npx\s+next\s+dev|next\s+dev|vite(\s|$)|npm\s+start)\b/i.test(trimmed);
+			if (isDevServerCmd) {
+				const term = vscode.window.createTerminal({
+					name: `Nodal: ${path.basename(cwd)}`,
+					cwd
+				});
+				term.show(true);
+				term.sendText(trimmed, true);
+				return {
+					output: `Started dev server in IDE Terminal: ${trimmed}\nWorking directory: ${cwd}\nTip: Open the Preview / Web tab once the server is listening (e.g. http://localhost:3000).`,
+					exitCode: 0,
+					cwd
+				};
+			}
 			try {
-				const { stdout, stderr } = await execAsync(command.trim(), {
+				const { stdout, stderr } = await execAsync(trimmed, {
 					cwd,
 					timeout: 30000,
 					maxBuffer: 512 * 1024

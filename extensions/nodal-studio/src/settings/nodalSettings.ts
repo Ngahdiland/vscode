@@ -9,184 +9,558 @@ import { DacdraftAuthService } from '../auth/dacdraftAuth';
 import { getDacdraftCloudEndpoints } from '../cloudConfig';
 import { DEFAULT_NODAL_MODEL_ID, NODAL_MODELS } from '../models/nodalModels';
 
+let activeSettingsPanel: vscode.WebviewPanel | undefined;
+
 /**
- * Prompts the user to choose between Nodal Settings (account, credits, AI models, rules)
- * and General Settings (standard VS Code workbench settings and themes).
+ * Opens the Nodal Settings editor tab directly (classic IDE tabbed Settings experience).
+ * Users can also jump to standard VS Code General Settings from inside the tab.
  */
 export async function openNodalSettingsPicker(
 	context: vscode.ExtensionContext,
 	authService: DacdraftAuthService,
 	userMemoryStore?: UserMemoryStore
 ): Promise<void> {
-	const choice = await vscode.window.showQuickPick(
-		[
-			{
-				label: '$(sparkle) Nodal Settings',
-				description: 'DACdraft account, AI credits, default agent model, and preference rules',
-				id: 'nodal'
-			},
-			{
-				label: '$(settings-gear) General Settings',
-				description: 'Editor preferences, themes, keybindings, and core workbench settings',
-				id: 'general'
-			}
-		],
-		{
-			title: 'Settings',
-			placeHolder: 'Choose Nodal Settings or General Settings'
-		}
-	);
-
-	if (!choice) {
-		return;
-	}
-
-	if (choice.id === 'general') {
-		await vscode.commands.executeCommand('workbench.action.openSettings');
-		return;
-	}
-
 	openNodalSettingsPanel(context, authService, userMemoryStore);
 }
 
-function openNodalSettingsPanel(
+export function openNodalSettingsPanel(
 	context: vscode.ExtensionContext,
 	authService: DacdraftAuthService,
 	userMemoryStore?: UserMemoryStore
 ): void {
+	if (activeSettingsPanel) {
+		activeSettingsPanel.reveal(vscode.ViewColumn.Active);
+		return;
+	}
+
 	const panel = vscode.window.createWebviewPanel(
 		'nodal.settings',
 		'Nodal Settings',
 		vscode.ViewColumn.Active,
-		{ enableScripts: true }
+		{
+			enableScripts: true,
+			retainContextWhenHidden: true
+		}
 	);
+	activeSettingsPanel = panel;
 
 	const render = async () => {
 		const session = authService.getSession();
 		const config = vscode.workspace.getConfiguration('nodal');
+		const wbConfig = vscode.workspace.getConfiguration();
 		const endpoints = getDacdraftCloudEndpoints();
+
 		const model = config.get<string>('agent.model', DEFAULT_NODAL_MODEL_ID);
 		const mode = config.get<string>('agent.mode', 'large');
 		const viewMode = config.get<string>('canvas.defaultViewMode', 'split');
-		const modelOptionsHtml = NODAL_MODELS.map(
-			m => `<option value="${m.id}" ${model === m.id ? 'selected' : ''}>${escapeHtml(m.label)} (${escapeHtml(m.badge)})</option>`
-		).join('');
-		const modelRosterHtml = NODAL_MODELS.map(
-			m => `<li style="margin-bottom:6px;"><strong>${escapeHtml(m.label)}</strong> <span class="meta">(${escapeHtml(m.badge)})</span> — <span class="meta">${escapeHtml(m.bestFor)}</span></li>`
-		).join('');
+		const sendShortcut = config.get<string>('agent.sendShortcut', 'enter');
+		const queueBehavior = config.get<string>('agent.queueBehavior', 'queue');
+		const autoOpenAgent = wbConfig.get<string>('workbench.secondarySideBar.defaultVisibility', 'visible') !== 'hidden';
+		const currentTheme = wbConfig.get<string>('workbench.colorTheme', 'Nodal Dark');
+		const fontSize = wbConfig.get<number>('editor.fontSize', 14);
+		const notifyComplete = config.get<boolean>('notifications.taskComplete', true);
+		const notifyApproval = config.get<boolean>('notifications.approvalPrompt', true);
+		const approvalMode = config.get<string>('agent.approvalMode', 'risky');
+		const previewUrl = config.get<string>('canvas.defaultPreviewUrl', 'http://localhost:3000');
+
 		const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-		const memData = userMemoryStore ? userMemoryStore.loadAll(workspaceRoot) : { global: [] as UserMemoryItem[], project: [] as UserMemoryItem[] };
+		const memData = userMemoryStore
+			? userMemoryStore.loadAll(workspaceRoot)
+			: { global: [] as UserMemoryItem[], project: [] as UserMemoryItem[] };
+
+		const displayName = session?.displayName || session?.email?.split('@')[0] || 'Guest Account';
+		const displayEmail = session?.email || 'Not signed in';
+		const initials = displayName.slice(0, 1).toUpperCase();
+
+		const modelRosterHtml = NODAL_MODELS.map(m => `
+			<div class="setting-row">
+				<div class="setting-info">
+					<div class="setting-title">${escapeHtml(m.label)} <span class="badge">${escapeHtml(m.badge)}</span></div>
+					<div class="setting-desc">${escapeHtml(m.bestFor)}</div>
+				</div>
+				<button class="${model === m.id ? 'btn-primary' : 'btn-secondary'}" onclick="selectModel(this, '${escapeHtml(m.id)}')">${model === m.id ? 'Active' : 'Use'}</button>
+			</div>
+		`).join('');
+
 		const renderMemList = (items: UserMemoryItem[], scope: MemoryScope) => items.length === 0
-			? '<div class="meta" style="padding:6px 0;">No items saved yet.</div>'
-			: items.map(item => `<div class="row" style="justify-content:space-between; padding:6px 0; border-bottom:1px solid #1F2A22;">
-				<div style="flex:1; min-width:0;">
-					<div>${escapeHtml(item.text)}</div>
-					<div class="meta">${escapeHtml(item.status)} · seen ${item.seenCount}x</div>
+			? '<div class="empty-note">No items saved yet.</div>'
+			: items.map(item => `
+				<div class="setting-row">
+					<div class="setting-info">
+						<div class="setting-title">${escapeHtml(item.text)}</div>
+						<div class="setting-desc">${escapeHtml(item.status)} · seen ${item.seenCount}x</div>
+					</div>
+					<div class="btn-group">
+						<button class="btn-secondary" onclick="send('editMemory', { id: '${escapeHtml(item.id)}', scope: '${scope}', text: ${JSON.stringify(item.text)} })">Edit</button>
+						<button class="btn-danger" onclick="send('deleteMemory', { id: '${escapeHtml(item.id)}', scope: '${scope}' })">Delete</button>
+					</div>
 				</div>
-				<div class="row">
-					<button class="secondary" onclick="send('editMemory', { id: '${escapeHtml(item.id)}', scope: '${scope}', text: ${JSON.stringify(item.text)} })">Edit</button>
-					<button class="secondary" onclick="send('deleteMemory', { id: '${escapeHtml(item.id)}', scope: '${scope}' })">Delete</button>
-				</div>
-			</div>`).join('');
+			`).join('');
 
 		panel.webview.html = `<!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="UTF-8">
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Nodal Settings</title>
 <style>
-	body { font-family: var(--vscode-font-family); color: #E6EDE8; background: #0B0F0C; padding: 24px; margin: 0; }
-	h1 { font-size: 18px; margin: 0 0 8px 0; }
-	p.desc { color: #8FA396; font-size: 13px; margin: 4px 0 14px 0; line-height: 1.5; }
-	.card { background: #121A14; border: 1px solid #1F2A22; border-radius: 8px; padding: 16px; margin-bottom: 16px; }
-	.row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-	button { background: #22C55E; color: #0B0F0C; border: none; border-radius: 6px; padding: 8px 14px; font-weight: 600; cursor: pointer; }
-	button.secondary { background: #1F2A22; color: #E6EDE8; }
-	select { background: #0B0F0C; color: #E6EDE8; border: 1px solid #1F2A22; border-radius: 6px; padding: 6px 10px; }
-	.meta { color: #8FA396; font-size: 12px; }
+	:root {
+		--bg: var(--vscode-editor-background, #181818);
+		--sidebar-bg: var(--vscode-sideBar-background, #141414);
+		--card-bg: var(--vscode-editorWidget-background, #1E1E1E);
+		--border: var(--vscode-panel-border, rgba(255, 255, 255, 0.09));
+		--text: var(--vscode-foreground, #E6EDE8);
+		--muted: var(--vscode-descriptionForeground, #8FA396);
+		--active-bg: var(--vscode-list-activeSelectionBackground, rgba(255, 255, 255, 0.08));
+		--hover-bg: var(--vscode-list-hoverBackground, rgba(255, 255, 255, 0.05));
+		--accent: #22C55E;
+		--input-bg: var(--vscode-input-background, #111413);
+	}
+	* { box-sizing: border-box; }
+	html, body {
+		margin: 0; padding: 0; width: 100%; height: 100%;
+		background: var(--bg); color: var(--text);
+		font-family: var(--vscode-font-family, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+		font-size: 13px; overflow: hidden;
+	}
+	.layout { display: flex; width: 100%; height: 100vh; }
+	.sidebar {
+		width: 224px; min-width: 224px; background: var(--sidebar-bg);
+		border-right: 1px solid var(--border);
+		display: flex; flex-direction: column; justify-content: space-between;
+		padding: 14px 10px 12px;
+	}
+	.nav-scroll { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; }
+	.nav-group-label {
+		font-size: 10.5px; font-weight: 600; letter-spacing: 0.06em;
+		color: var(--muted); text-transform: uppercase; padding: 2px 10px 4px;
+	}
+	.nav-list { display: flex; flex-direction: column; gap: 2px; }
+	.nav-item {
+		display: flex; align-items: center; gap: 9px; width: 100%;
+		padding: 7px 10px; border: none; border-radius: 6px;
+		background: transparent; color: var(--muted);
+		font-size: 12.5px; font-weight: 500; text-align: left; cursor: pointer;
+		transition: background 120ms ease, color 120ms ease;
+	}
+	.nav-item:hover { background: var(--hover-bg); color: var(--text); }
+	.nav-item.active { background: var(--active-bg); color: var(--text); font-weight: 600; }
+	.nav-item svg { width: 14px; height: 14px; flex-shrink: 0; opacity: 0.85; }
+	.sidebar-footer {
+		border-top: 1px solid var(--border); padding-top: 10px;
+		display: flex; flex-direction: column; gap: 6px;
+	}
+	.account-chip {
+		display: flex; align-items: center; gap: 9px; padding: 7px 8px;
+		border-radius: 7px; border: none; background: transparent;
+		color: var(--text); text-align: left; cursor: pointer; width: 100%;
+		transition: background 120ms ease;
+	}
+	.account-chip:hover { background: var(--hover-bg); }
+	.avatar {
+		width: 28px; height: 28px; border-radius: 50%; flex-shrink: 0;
+		background: rgba(34, 197, 94, 0.18); border: 1px solid rgba(34, 197, 94, 0.4);
+		color: #4ADE80; font-weight: 700; font-size: 12px;
+		display: inline-flex; align-items: center; justify-content: center;
+	}
+	.account-meta { min-width: 0; flex: 1; }
+	.account-name { font-size: 12px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+	.account-email { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+	.content { flex: 1; overflow-y: auto; padding: 28px 36px; }
+	.content-inner { max-width: 760px; }
+	.section { display: none; }
+	.section.active { display: block; }
+	h1 { font-size: 20px; font-weight: 600; margin: 0 0 6px; letter-spacing: -0.01em; }
+	.subtitle { color: var(--muted); font-size: 13px; margin: 0 0 22px; line-height: 1.5; }
+	.group-heading { font-size: 13px; font-weight: 600; color: var(--text); margin: 18px 0 8px; }
+	.card {
+		background: var(--card-bg); border: 1px solid var(--border);
+		border-radius: 9px; overflow: hidden; margin-bottom: 16px;
+	}
+	.setting-row {
+		display: flex; align-items: center; justify-content: space-between;
+		gap: 16px; padding: 14px 16px;
+		border-bottom: 1px solid var(--border);
+	}
+	.setting-row:last-child { border-bottom: none; }
+	.setting-info { flex: 1; min-width: 0; }
+	.setting-title { font-size: 13px; font-weight: 500; color: var(--text); }
+	.setting-desc { font-size: 12px; color: var(--muted); margin-top: 3px; line-height: 1.45; }
+	.badge {
+		display: inline-block; font-size: 10.5px; padding: 1px 6px; border-radius: 4px;
+		background: rgba(34, 197, 94, 0.14); color: #4ADE80; margin-left: 6px; font-weight: 600;
+	}
+	.segmented {
+		display: inline-flex; padding: 2px; border-radius: 6px;
+		background: var(--input-bg); border: 1px solid var(--border); flex-shrink: 0;
+	}
+	.seg-btn {
+		border: none; background: transparent; color: var(--muted);
+		padding: 5px 11px; font-size: 12px; font-weight: 500; border-radius: 4px; cursor: pointer;
+	}
+	.seg-btn.active { background: var(--active-bg); color: var(--text); font-weight: 600; }
+	select, input[type="text"], input[type="number"] {
+		background: var(--input-bg); color: var(--text);
+		border: 1px solid var(--border); border-radius: 6px;
+		padding: 6px 10px; font-size: 12.5px; outline: none;
+	}
+	.btn-primary {
+		background: var(--accent); color: #071009; border: none; border-radius: 6px;
+		padding: 6px 13px; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap;
+	}
+	.btn-secondary {
+		background: var(--input-bg); color: var(--text); border: 1px solid var(--border);
+		border-radius: 6px; padding: 6px 12px; font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap;
+	}
+	.btn-secondary:hover { background: var(--hover-bg); }
+	.btn-danger {
+		background: rgba(239, 68, 68, 0.12); color: #FCA5A5; border: 1px solid rgba(239, 68, 68, 0.35);
+		border-radius: 6px; padding: 6px 12px; font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap;
+	}
+	.btn-group { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+	.empty-note { padding: 14px 16px; color: var(--muted); font-size: 12px; }
 </style>
 </head>
 <body>
-	<h1>Nodal Settings</h1>
-	<p class="desc">Manage your DACdraft account, AI credits, default agent model, and visual canvas defaults. Core editor themes and keybindings remain under General Settings.</p>
+<div class="layout">
+	<aside class="sidebar">
+		<div class="nav-scroll">
+			<div>
+				<div class="nav-group-label">Preferences</div>
+				<div class="nav-list">
+					<button class="nav-item active" data-tab="general">
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+						<span>General</span>
+					</button>
+					<button class="nav-item" data-tab="appearance">
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18V3z"/></svg>
+						<span>Appearance</span>
+					</button>
+					<button class="nav-item" data-tab="notifications">
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+						<span>Notifications</span>
+					</button>
+				</div>
+			</div>
 
-	<div class="card">
-		<strong>DACdraft Account and Credits</strong>
-		<p class="desc">Sign in through DACdraft (${escapeHtml(endpoints.siteUrl)}) with Google, GitHub, or Microsoft Entra ID to sync your account and AI credit balance.</p>
-		<div class="row">
-			${session
-				? `<span class="meta">Signed in via ${escapeHtml(session.provider)} (${escapeHtml(session.displayName ?? session.email ?? 'Active session')})</span>
-				   <button class="secondary" onclick="send('signOut')">Sign Out</button>`
-				: `<button onclick="send('signIn')">Sign in with DACdraft</button>`}
-			<button class="secondary" onclick="send('openCredits')">Manage Credits</button>
-		</div>
-	</div>
+			<div>
+				<div class="nav-group-label">Agent</div>
+				<div class="nav-list">
+					<button class="nav-item" data-tab="models">
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 2l2.4 7.4H22l-6.2 4.5 2.4 7.4L12 16.8l-6.2 4.5 2.4-7.4L2 9.4h7.6z"/></svg>
+						<span>Models</span>
+					</button>
+					<button class="nav-item" data-tab="usage">
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 20V10"/><path d="M12 20V4"/><path d="M6 20v-6"/></svg>
+						<span>Usage &amp; Credits</span>
+					</button>
+					<button class="nav-item" data-tab="permissions">
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+						<span>Permissions</span>
+					</button>
+					<button class="nav-item" data-tab="browser">
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+						<span>Browser &amp; Canvas</span>
+					</button>
+				</div>
+			</div>
 
-	<div class="card">
-		<strong>Nodal Cloud Model Gateway</strong>
-		<p class="desc">All model requests are routed through the Nodal website gateway (<code>${escapeHtml(endpoints.agentGatewayUrl)}</code>). No provider API keys are stored in the desktop app.</p>
-		<div class="row">
-			<span class="meta">${endpoints.isLocalOverride ? 'Using local development override' : 'Using production gateway'}</span>
-			<button class="secondary" onclick="send('openGatewaySettings')">Configure Gateway URL</button>
-			<button class="secondary" onclick="send('checkGatewayHealth')">Check Gateway Health</button>
+			<div>
+				<div class="nav-group-label">Workspace</div>
+				<div class="nav-list">
+					<button class="nav-item" data-tab="memory">
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="7" y1="9" x2="17" y2="9"/><line x1="7" y1="13" x2="13" y2="13"/></svg>
+						<span>Memory</span>
+					</button>
+					<button class="nav-item" onclick="send('openGeneral')">
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+						<span>VS Code Settings</span>
+					</button>
+				</div>
+			</div>
 		</div>
-	</div>
 
-	<div class="card">
-		<strong>AI Agent Defaults</strong>
-		<p class="desc">Choose which model runs through the DACdraft AI gateway and whether the agent drafts a full multi-step plan (Large mode) or runs a single targeted edit (Small mode).</p>
-		<div class="row">
-			<label class="meta">Model
-				<select onchange="send('setModel', this.value)">
-					${modelOptionsHtml}
-				</select>
-			</label>
-			<label class="meta">Mode
-				<select onchange="send('setMode', this.value)">
-					<option value="large" ${mode === 'large' ? 'selected' : ''}>Large (Plan First)</option>
-					<option value="small" ${mode === 'small' ? 'selected' : ''}>Small (Single Step)</option>
-				</select>
-			</label>
+		<div class="sidebar-footer">
+			<button class="account-chip" data-tab="account">
+				<span class="avatar">${escapeHtml(initials)}</span>
+				<div class="account-meta">
+					<div class="account-name">${escapeHtml(displayName)}</div>
+					<div class="account-email">${escapeHtml(displayEmail)}</div>
+				</div>
+			</button>
 		</div>
-		<ul style="padding-left:18px; margin:12px 0 0 0; font-size:12px;">
-			${modelRosterHtml}
-		</ul>
-	</div>
+	</aside>
 
-	<div class="card">
-		<div class="row" style="justify-content:space-between;">
-			<strong>Memory (Local Preferences)</strong>
-			<button class="secondary" onclick="send('clearMemory', 'all')">Clear All</button>
-		</div>
-		<p class="desc">Stored locally only (never sent to any server). Global preferences apply across workspaces; Project memory lives in <code>.nodal/memory.json</code>.</p>
-		<div class="row" style="justify-content:space-between; margin-top:8px;">
-			<span class="meta"><strong>Global Preferences (${memData.global.length})</strong></span>
-			<button class="secondary" onclick="send('clearMemory', 'global')">Clear Global</button>
-		</div>
-		${renderMemList(memData.global, 'global')}
-		<div class="row" style="justify-content:space-between; margin-top:12px;">
-			<span class="meta"><strong>Project Memory (${memData.project.length})</strong></span>
-			<button class="secondary" onclick="send('clearMemory', 'project')">Clear Project</button>
-		</div>
-		${renderMemList(memData.project, 'project')}
-	</div>
+	<main class="content">
+		<div class="content-inner">
+			<!-- GENERAL -->
+			<section class="section active" id="sec-general">
+				<h1>General</h1>
+				<p class="subtitle">Configure your interface layout, chat input, application behavior, and workspace defaults.</p>
 
-	<div class="card">
-		<strong>Canvas Default Layout</strong>
-		<p class="desc">Select how the Nodal Visual Canvas opens by default: Split view shows code and live preview together, Code focuses on files, and Preview maximizes the canvas.</p>
-		<div class="row">
-			<select onchange="send('setViewMode', this.value)">
-				<option value="split" ${viewMode === 'split' ? 'selected' : ''}>Split (Code + Preview)</option>
-				<option value="code" ${viewMode === 'code' ? 'selected' : ''}>Code Only</option>
-				<option value="preview" ${viewMode === 'preview' ? 'selected' : ''}>Preview Only</option>
-			</select>
-			<button class="secondary" onclick="send('openGeneral')">Open General Settings</button>
-		</div>
-	</div>
+				<div class="group-heading">Input Box</div>
+				<div class="card">
+					<div class="setting-row">
+						<div class="setting-info">
+							<div class="setting-title">Queued messages</div>
+							<div class="setting-desc">Configure when follow-up messages are sent while an agent turn is running.</div>
+						</div>
+						<div class="segmented" data-seg="queueBehavior">
+							<button class="seg-btn ${queueBehavior === 'queue' ? 'active' : ''}" onclick="setSeg('queueBehavior', 'queue', this)">Queue</button>
+							<button class="seg-btn ${queueBehavior === 'immediate' ? 'active' : ''}" onclick="setSeg('queueBehavior', 'immediate', this)">Send Immediately</button>
+						</div>
+					</div>
+					<div class="setting-row">
+						<div class="setting-info">
+							<div class="setting-title">Send message</div>
+							<div class="setting-desc">Choose which key sends a message in the chat composer.</div>
+						</div>
+						<div class="segmented" data-seg="sendShortcut">
+							<button class="seg-btn ${sendShortcut === 'enter' ? 'active' : ''}" onclick="setSeg('sendShortcut', 'enter', this)">Enter</button>
+							<button class="seg-btn ${sendShortcut === 'ctrl+enter' ? 'active' : ''}" onclick="setSeg('sendShortcut', 'ctrl+enter', this)">Ctrl+Enter</button>
+						</div>
+					</div>
+				</div>
 
-	<script>
-		const vscode = acquireVsCodeApi();
-		function send(type, value) { vscode.postMessage({ type, value }); }
-	</script>
+				<div class="group-heading">Startup &amp; Agent Mode</div>
+				<div class="card">
+					<div class="setting-row">
+						<div class="setting-info">
+							<div class="setting-title">Agent section active on startup</div>
+							<div class="setting-desc">Keep the Nodal Agent panel open automatically when opening the IDE.</div>
+						</div>
+						<div class="segmented" data-seg="autoOpenAgent">
+							<button class="seg-btn ${autoOpenAgent ? 'active' : ''}" onclick="setSeg('autoOpenAgent', 'visible', this)">Active</button>
+							<button class="seg-btn ${!autoOpenAgent ? 'active' : ''}" onclick="setSeg('autoOpenAgent', 'hidden', this)">Hidden</button>
+						</div>
+					</div>
+					<div class="setting-row">
+						<div class="setting-info">
+							<div class="setting-title">Default execution mode</div>
+							<div class="setting-desc">Choose whether Nodal plans multi-step edits first or runs single-step quick edits.</div>
+						</div>
+						<select onchange="send('setMode', this.value)">
+							<option value="large" ${mode === 'large' ? 'selected' : ''}>Large (Plan First)</option>
+							<option value="small" ${mode === 'small' ? 'selected' : ''}>Small (Single Step)</option>
+						</select>
+					</div>
+				</div>
+			</section>
+
+			<!-- APPEARANCE -->
+			<section class="section" id="sec-appearance">
+				<h1>Appearance</h1>
+				<p class="subtitle">Synchronize themes, typography, and visual styling across the IDE and Agent Mode.</p>
+				<div class="card">
+					<div class="setting-row">
+						<div class="setting-info">
+							<div class="setting-title">Color Theme</div>
+							<div class="setting-desc">Applies immediately to both the editor workbench and Nodal Agent UI.</div>
+						</div>
+						<select onchange="send('setTheme', this.value)">
+							<option value="Nodal Dark" ${currentTheme === 'Nodal Dark' ? 'selected' : ''}>Nodal Dark</option>
+							<option value="Default Dark Modern" ${currentTheme === 'Default Dark Modern' ? 'selected' : ''}>Dark Modern</option>
+							<option value="Dark+" ${currentTheme === 'Dark+' ? 'selected' : ''}>Dark+</option>
+							<option value="Default Light Modern" ${currentTheme === 'Default Light Modern' ? 'selected' : ''}>Light Modern</option>
+						</select>
+					</div>
+					<div class="setting-row">
+						<div class="setting-info">
+							<div class="setting-title">Editor Font Size</div>
+							<div class="setting-desc">Controls font size (px) in code editors and terminal previews.</div>
+						</div>
+						<input type="number" min="10" max="26" value="${fontSize}" style="width:84px;" onchange="send('setFontSize', Number(this.value))" />
+					</div>
+				</div>
+			</section>
+
+			<!-- NOTIFICATIONS -->
+			<section class="section" id="sec-notifications">
+				<h1>Notifications</h1>
+				<p class="subtitle">Control alerts when agent runs finish or request approval.</p>
+				<div class="card">
+					<div class="setting-row">
+						<div class="setting-info">
+							<div class="setting-title">Task completion alerts</div>
+							<div class="setting-desc">Notify when a background or multi-step agent task completes.</div>
+						</div>
+						<div class="segmented" data-seg="notifyComplete">
+							<button class="seg-btn ${notifyComplete ? 'active' : ''}" onclick="setSeg('notifyComplete', true, this)">On</button>
+							<button class="seg-btn ${!notifyComplete ? 'active' : ''}" onclick="setSeg('notifyComplete', false, this)">Off</button>
+						</div>
+					</div>
+					<div class="setting-row">
+						<div class="setting-info">
+							<div class="setting-title">Approval request alerts</div>
+							<div class="setting-desc">Alert when the agent pauses to ask permission for a command or destructive action.</div>
+						</div>
+						<div class="segmented" data-seg="notifyApproval">
+							<button class="seg-btn ${notifyApproval ? 'active' : ''}" onclick="setSeg('notifyApproval', true, this)">On</button>
+							<button class="seg-btn ${!notifyApproval ? 'active' : ''}" onclick="setSeg('notifyApproval', false, this)">Off</button>
+						</div>
+					</div>
+				</div>
+			</section>
+
+			<!-- MODELS -->
+			<section class="section" id="sec-models">
+				<h1>Models</h1>
+				<p class="subtitle">All model calls route securely through the Nodal Cloud Gateway — no API keys are stored on this device.</p>
+				<div class="card">
+					<div class="setting-row">
+						<div class="setting-info">
+							<div class="setting-title">Nodal Cloud Model Gateway</div>
+							<div class="setting-desc"><code>${escapeHtml(endpoints.agentGatewayUrl)}</code> · ${endpoints.isLocalOverride ? 'Local development override' : 'Production gateway'}</div>
+						</div>
+						<div class="btn-group">
+							<button class="btn-secondary" onclick="send('checkGatewayHealth')">Check Health</button>
+							<button class="btn-secondary" onclick="send('openGatewaySettings')">Gateway URL</button>
+						</div>
+					</div>
+				</div>
+				<div class="group-heading">Available Models</div>
+				<div class="card">
+					${modelRosterHtml}
+				</div>
+			</section>
+
+			<!-- USAGE -->
+			<section class="section" id="sec-usage">
+				<h1>Usage &amp; Credits</h1>
+				<p class="subtitle">Track your Nodal Cloud credits and view full usage history on the web console.</p>
+				<div class="card">
+					<div class="setting-row">
+						<div class="setting-info">
+							<div class="setting-title">Nodal Cloud Console</div>
+							<div class="setting-desc">View real-time credits remaining, total credits used, model breakdown, and daily consumption graphs.</div>
+						</div>
+						<button class="btn-primary" onclick="send('openCredits')">Open Usage Console</button>
+					</div>
+				</div>
+			</section>
+
+			<!-- PERMISSIONS -->
+			<section class="section" id="sec-permissions">
+				<h1>Permissions</h1>
+				<p class="subtitle">Control what commands and edits Nodal Agent can execute automatically.</p>
+				<div class="card">
+					<div class="setting-row">
+						<div class="setting-info">
+							<div class="setting-title">Terminal &amp; tool approval policy</div>
+							<div class="setting-desc">Destructive actions (file deletes, git resets, dropping data) always require explicit confirmation.</div>
+						</div>
+						<select onchange="send('setApprovalMode', this.value)">
+							<option value="risky" ${approvalMode === 'risky' ? 'selected' : ''}>Ask on risky actions (Default)</option>
+							<option value="always" ${approvalMode === 'always' ? 'selected' : ''}>Always ask before commands</option>
+						</select>
+					</div>
+				</div>
+			</section>
+
+			<!-- BROWSER & CANVAS -->
+			<section class="section" id="sec-browser">
+				<h1>Browser &amp; Canvas</h1>
+				<p class="subtitle">Configure the Nodal Visual Canvas, live preview proxy, and Canvas Prompt Picker defaults.</p>
+				<div class="card">
+					<div class="setting-row">
+						<div class="setting-info">
+							<div class="setting-title">Default Canvas Layout</div>
+							<div class="setting-desc">Choose how the Visual Canvas opens alongside your editor.</div>
+						</div>
+						<select onchange="send('setViewMode', this.value)">
+							<option value="split" ${viewMode === 'split' ? 'selected' : ''}>Split (Code + Preview)</option>
+							<option value="preview" ${viewMode === 'preview' ? 'selected' : ''}>Preview Only</option>
+							<option value="code" ${viewMode === 'code' ? 'selected' : ''}>Code Only</option>
+						</select>
+					</div>
+					<div class="setting-row">
+						<div class="setting-info">
+							<div class="setting-title">Default Localhost URL</div>
+							<div class="setting-desc">Used when opening Visual Canvas before a dev server port is auto-detected.</div>
+						</div>
+						<input type="text" value="${escapeHtml(previewUrl)}" style="width:220px;" onchange="send('setPreviewUrl', this.value)" />
+					</div>
+				</div>
+			</section>
+
+			<!-- MEMORY -->
+			<section class="section" id="sec-memory">
+				<h1>Memory</h1>
+				<p class="subtitle">Stored locally only (never sent to any server). Global preferences apply across workspaces; project memory lives in <code>.nodal/memory.json</code>.</p>
+				<div class="group-heading" style="display:flex;justify-content:space-between;align-items:center;">
+					<span>Global Preferences (${memData.global.length})</span>
+					<button class="btn-secondary" onclick="send('clearMemory', 'global')">Clear Global</button>
+				</div>
+				<div class="card">${renderMemList(memData.global, 'global')}</div>
+
+				<div class="group-heading" style="display:flex;justify-content:space-between;align-items:center;">
+					<span>Project Memory (${memData.project.length})</span>
+					<button class="btn-secondary" onclick="send('clearMemory', 'project')">Clear Project</button>
+				</div>
+				<div class="card">${renderMemList(memData.project, 'project')}</div>
+			</section>
+
+			<!-- ACCOUNT -->
+			<section class="section" id="sec-account">
+				<h1>Account</h1>
+				<p class="subtitle">Manage your DACdraft sign-in session and cloud synchronization.</p>
+				<div class="card">
+					<div class="setting-row">
+						<div class="setting-info">
+							<div class="setting-title">${escapeHtml(displayName)}</div>
+							<div class="setting-desc">${session ? `Signed in via ${escapeHtml(session.provider)} · ${escapeHtml(displayEmail)}` : `Sign in at ${escapeHtml(endpoints.siteUrl)} to unlock cloud models and sync credits.`}</div>
+						</div>
+						<div class="btn-group">
+							${session
+								? `<button class="btn-secondary" onclick="send('openCredits')">Manage Credits</button><button class="btn-danger" onclick="send('signOut')">Sign Out</button>`
+								: `<button class="btn-primary" onclick="send('signIn')">Sign in with DACdraft</button>`}
+						</div>
+					</div>
+				</div>
+			</section>
+		</div>
+	</main>
+</div>
+
+<script>
+	const vscode = acquireVsCodeApi();
+	function send(type, value) { vscode.postMessage({ type, value }); }
+
+	function activateTab(tabId) {
+		document.querySelectorAll('.nav-item[data-tab], .account-chip[data-tab]').forEach(el => {
+			el.classList.toggle('active', el.getAttribute('data-tab') === tabId);
+		});
+		document.querySelectorAll('.section').forEach(sec => {
+			sec.classList.toggle('active', sec.id === 'sec-' + tabId);
+		});
+	}
+
+	document.querySelectorAll('[data-tab]').forEach(el => {
+		el.addEventListener('click', () => activateTab(el.getAttribute('data-tab')));
+	});
+
+	function setSeg(key, val, btn) {
+		const wrap = btn.closest('.segmented');
+		if (wrap) {
+			wrap.querySelectorAll('.seg-btn').forEach(b => b.classList.remove('active'));
+			btn.classList.add('active');
+		}
+		send('setSetting', { key, value: val });
+	}
+
+	function selectModel(btn, modelId) {
+		document.querySelectorAll('#sec-models .btn-primary, #sec-models .btn-secondary').forEach(b => {
+			if (b.textContent === 'Active' || b.textContent === 'Use') {
+				b.className = 'btn-secondary';
+				b.textContent = 'Use';
+			}
+		});
+		btn.className = 'btn-primary';
+		btn.textContent = 'Active';
+		send('setModel', modelId);
+	}
+</script>
 </body>
 </html>`;
 	};
@@ -196,10 +570,14 @@ function openNodalSettingsPanel(
 	const sub = authService.onDidChangeSession(() => { void render(); });
 	panel.onDidDispose(() => {
 		sub.dispose();
+		if (activeSettingsPanel === panel) {
+			activeSettingsPanel = undefined;
+		}
 	}, undefined, context.subscriptions);
 
 	panel.webview.onDidReceiveMessage(async message => {
 		const config = vscode.workspace.getConfiguration('nodal');
+		const wbConfig = vscode.workspace.getConfiguration();
 		switch (message.type) {
 			case 'openGatewaySettings':
 				await vscode.commands.executeCommand('workbench.action.openSettings', 'nodal.cloud');
@@ -253,6 +631,38 @@ function openNodalSettingsPanel(
 				break;
 			case 'setViewMode':
 				await config.update('canvas.defaultViewMode', message.value, vscode.ConfigurationTarget.Global);
+				break;
+			case 'setTheme':
+				await wbConfig.update('workbench.colorTheme', message.value, vscode.ConfigurationTarget.Global);
+				break;
+			case 'setFontSize':
+				if (typeof message.value === 'number' && message.value >= 10 && message.value <= 26) {
+					await wbConfig.update('editor.fontSize', message.value, vscode.ConfigurationTarget.Global);
+				}
+				break;
+			case 'setApprovalMode':
+				await config.update('agent.approvalMode', message.value, vscode.ConfigurationTarget.Global);
+				break;
+			case 'setPreviewUrl':
+				if (typeof message.value === 'string' && message.value.trim()) {
+					await config.update('canvas.defaultPreviewUrl', message.value.trim(), vscode.ConfigurationTarget.Global);
+				}
+				break;
+			case 'setSetting':
+				if (message.value && typeof message.value === 'object') {
+					const { key, value } = message.value as { key: string; value: unknown };
+					if (key === 'queueBehavior') {
+						await config.update('agent.queueBehavior', value, vscode.ConfigurationTarget.Global);
+					} else if (key === 'sendShortcut') {
+						await config.update('agent.sendShortcut', value, vscode.ConfigurationTarget.Global);
+					} else if (key === 'autoOpenAgent') {
+						await wbConfig.update('workbench.secondarySideBar.defaultVisibility', value, vscode.ConfigurationTarget.Global);
+					} else if (key === 'notifyComplete') {
+						await config.update('notifications.taskComplete', Boolean(value), vscode.ConfigurationTarget.Global);
+					} else if (key === 'notifyApproval') {
+						await config.update('notifications.approvalPrompt', Boolean(value), vscode.ConfigurationTarget.Global);
+					}
+				}
 				break;
 			case 'openGeneral':
 				await vscode.commands.executeCommand('workbench.action.openSettings');

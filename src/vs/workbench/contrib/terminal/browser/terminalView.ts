@@ -223,6 +223,15 @@ export class TerminalViewPane extends ViewPane {
 				// defer focusing the panel to the focus() call
 				// to prevent overriding preserveFocus for extensions
 				this._terminalGroupService.showPanel(false);
+				// Ensure revived or newly opened xterm instances immediately measure & paint
+				if (this._parentDomElement) {
+					const el = this._parentDomElement;
+					dom.getWindow(el).requestAnimationFrame(() => {
+						if (this.isBodyVisible() && el.offsetWidth > 0 && el.offsetHeight > 0) {
+							this.layoutBody(el.offsetHeight, el.offsetWidth);
+						}
+					});
+				}
 			} else {
 				for (const instance of this._terminalGroupService.instances) {
 					instance.resetFocusContextKey();

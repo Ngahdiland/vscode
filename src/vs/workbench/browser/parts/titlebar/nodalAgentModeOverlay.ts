@@ -53,7 +53,7 @@ interface GitStatusState {
 	commits: GitCommitEntry[];
 	error?: string;
 }
-type SettingsTabId = 'themes' | 'models' | 'memory' | 'permissions' | 'rulebook' | 'account';
+type SettingsTabId = 'general' | 'themes' | 'notifications' | 'models' | 'usage' | 'permissions' | 'memory' | 'rulebook' | 'account';
 type TopMenuId = 'workspace' | 'view' | 'window' | null;
 
 interface FileTreeNode {
@@ -272,7 +272,12 @@ let newProjectNameDraft = '';
 let newProjectGithubUrl = '';
 let newProjectCloning = false;
 let newProjectError = '';
-let settingsTab: SettingsTabId = 'themes';
+let settingsTab: SettingsTabId = 'general';
+let agentQueueMode: 'queue' | 'immediate' = (globalThis.localStorage?.getItem('nodal.agent.queueMode') as 'queue' | 'immediate') || 'queue';
+let agentSendKey: 'enter' | 'ctrl+enter' = (globalThis.localStorage?.getItem('nodal.agent.sendKey') as 'enter' | 'ctrl+enter') || 'enter';
+let agentNotifyComplete = globalThis.localStorage?.getItem('nodal.agent.notifyComplete') !== 'false';
+let agentNotifyApproval = globalThis.localStorage?.getItem('nodal.agent.notifyApproval') !== 'false';
+let agentApprovalPolicy: 'risky' | 'always' = (globalThis.localStorage?.getItem('nodal.agent.approvalPolicy') as 'risky' | 'always') || 'risky';
 let activeModel = 'nodal';
 let modelMenuOpen = false;
 let ideModelMenuOpen = false;
@@ -485,7 +490,9 @@ let liveCallSpeakerMuted = false;
 let liveCallCollapsed = false;
 let ideSessionsManualToggle: boolean | null = initialUiLayout.ideSessionsManualToggle !== undefined ? initialUiLayout.ideSessionsManualToggle : null;
 let idePanelResizeBound = false;
-let chatContextMenu: { x: number; y: number; projectId: string; chatId: string } | null = null;
+let chatContextMenu: { x: number; y: number; projectId: string; chatId: string; selectedText?: string } | null = null;
+let projectContextMenu: { x: number; y: number; projectId: string } | null = null;
+let fileContextMenu: { x: number; y: number; path: string; name: string; kind: 'file' | 'directory' } | null = null;
 let pendingRewind: { chatId: string; msgIndex: number; promptText: string; runIds: string[]; isPushed?: boolean; anchorRect?: { left: number; bottom: number; top: number; right: number } } | null = null;
 let pendingUndoRunId: string | null = null;
 let selectedPluginIdx: number | null = null;
@@ -533,8 +540,11 @@ function ensureAuthHandoffListener(): void {
 		}
 	});
 	globalThis.addEventListener?.('keydown', (ev: KeyboardEvent) => {
-		if (ev.key === 'Escape' && overlayVisible) {
-			if (modelMenuOpen || overviewPopupOpen || openTopMenu || openProjectMenuId || settingsModalOpen || newProjectModalOpen) {
+		if (!overlayVisible) {
+			return;
+		}
+		if (ev.key === 'Escape') {
+			if (modelMenuOpen || overviewPopupOpen || openTopMenu || openProjectMenuId || settingsModalOpen || newProjectModalOpen || chatContextMenu || projectContextMenu || fileContextMenu) {
 				modelMenuOpen = false;
 				showUsagePreview = false;
 				overviewPopupOpen = false;
@@ -542,8 +552,130 @@ function ensureAuthHandoffListener(): void {
 				openProjectMenuId = null;
 				settingsModalOpen = false;
 				newProjectModalOpen = false;
+				chatContextMenu = null;
+				projectContextMenu = null;
+				fileContextMenu = null;
 				renderOverlay();
 			}
+			return;
+		}
+
+		const mod = ev.ctrlKey || ev.metaKey;
+		if (!mod) {
+			return;
+		}
+		const key = ev.key.toLowerCase();
+		const target = ev.target as HTMLElement | null;
+		const isEditable = Boolean(target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable));
+
+		// Always allow native copy, paste, cut, select-all, undo/redo inside inputs or with text selection
+		if ((key === 'c' || key === 'v' || key === 'x' || key === 'a' || key === 'z') && !ev.shiftKey && !ev.altKey) {
+			return;
+		}
+
+		// Ctrl+B: Toggle Left Sidebar (matches IDE / Antigravity)
+		if (key === 'b' && !ev.altKey && !ev.shiftKey) {
+			ev.preventDefault();
+			ev.stopPropagation();
+			leftRailOpen = !leftRailOpen;
+			savePersistedUiLayout();
+			renderOverlay();
+			return;
+		}
+
+		// Ctrl+Alt+B: Toggle Right Utility Sidebar
+		if (key === 'b' && ev.altKey && !ev.shiftKey) {
+			ev.preventDefault();
+			ev.stopPropagation();
+			rightDrawerOpen = !rightDrawerOpen;
+			savePersistedUiLayout();
+			renderOverlay();
+			return;
+		}
+
+		// Ctrl+` or Ctrl+J: Toggle / Focus Integrated Terminal
+		if ((ev.key === '`' || key === 'j') && !ev.altKey && !ev.shiftKey) {
+			ev.preventDefault();
+			ev.stopPropagation();
+			if (rightDrawerOpen && currentRightTab === 'terminal') {
+				rightDrawerOpen = false;
+			} else {
+				rightDrawerOpen = true;
+				currentRightTab = 'terminal';
+			}
+			savePersistedUiLayout();
+			renderOverlay();
+			if (rightDrawerOpen) {
+				setTimeout(() => globalThis.document?.getElementById('nodalTermInput')?.focus(), 40);
+			}
+			return;
+		}
+
+		// Ctrl+,: Open / Toggle Nodal Settings
+		if (ev.key === ',' && !ev.altKey && !ev.shiftKey) {
+			ev.preventDefault();
+			ev.stopPropagation();
+			settingsModalOpen = !settingsModalOpen;
+			renderOverlay();
+			return;
+		}
+
+		// Ctrl+Shift+E: Open Files Explorer in right pane
+		if (key === 'e' && ev.shiftKey && !ev.altKey) {
+			ev.preventDefault();
+			ev.stopPropagation();
+			rightDrawerOpen = true;
+			currentRightTab = 'files';
+			savePersistedUiLayout();
+			renderOverlay();
+			return;
+		}
+
+		// Ctrl+Shift+G: Open Review & Git in right pane
+		if (key === 'g' && ev.shiftKey && !ev.altKey) {
+			ev.preventDefault();
+			ev.stopPropagation();
+			rightDrawerOpen = true;
+			currentRightTab = 'review';
+			savePersistedUiLayout();
+			renderOverlay();
+			return;
+		}
+
+		// Ctrl+Shift+X: Open Plugins & Open VSX
+		if (key === 'x' && ev.shiftKey && !ev.altKey) {
+			ev.preventDefault();
+			ev.stopPropagation();
+			mainScreenView = mainScreenView === 'plugins' ? 'chat' : 'plugins';
+			selectedPluginIdx = null;
+			renderOverlay();
+			return;
+		}
+
+		// Ctrl+N: New Conversation (when not typing in a text input)
+		if (key === 'n' && !ev.shiftKey && !ev.altKey && !isEditable) {
+			ev.preventDefault();
+			ev.stopPropagation();
+			const proj = getActiveProject();
+			if (proj) {
+				const cid = `c_${Date.now().toString(36)}`;
+				proj.chats.unshift({ id: cid, title: `Conversation ${proj.chats.length + 1}`, age: 'now' });
+				activeChatId = cid;
+				mainScreenView = 'chat';
+				saveProjects();
+				renderOverlay();
+				setTimeout(() => globalThis.document?.getElementById('nodalAmInput')?.focus(), 40);
+			}
+			return;
+		}
+
+		// Ctrl+L: Focus Chat Composer
+		if (key === 'l' && !ev.shiftKey && !ev.altKey) {
+			ev.preventDefault();
+			ev.stopPropagation();
+			mainScreenView = 'chat';
+			renderOverlay();
+			setTimeout(() => globalThis.document?.getElementById('nodalAmInput')?.focus(), 40);
 		}
 	});
 }
@@ -781,15 +913,15 @@ function renderMainPluginsView(): string {
 						<button class="nodal-pill" style="padding:5px 12px;font-size:12px;" data-openplugin="-1">${ICONS.back}<span>Back to Plugins</span></button>
 						<button class="nodal-pill" style="padding:5px 12px;font-size:12px;" data-action="closePluginsMain">Back to Chat</button>
 					</div>
-					<div style="display:flex;align-items:flex-start;justify-content:space-between;gap:16px;padding:22px;border-radius:14px;background:#0D131D;border:1px solid rgba(255,255,255,0.08);">
-						<div style="display:flex;align-items:center;gap:16px;min-width:0;">
+					<div style="display:flex;align-items:center;justify-content:space-between;gap:20px;padding:22px 24px;border-radius:14px;background:#0D131D;border:1px solid rgba(255,255,255,0.08);">
+						<div style="display:flex;align-items:center;gap:16px;flex:1;min-width:0;">
 							<span style="width:56px;height:56px;border-radius:14px;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.1);display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;">${p.logo}</span>
-							<div style="min-width:0;">
-								<div style="font-size:20px;font-weight:700;color:#F8FAFC;">${escapeHtml(p.name)}</div>
-								<div style="font-size:13px;color:#94A3B8;margin-top:4px;line-height:1.45;">${escapeHtml(p.desc)}</div>
+							<div style="flex:1;min-width:0;">
+								<div style="font-size:20px;font-weight:700;color:#F8FAFC;line-height:1.25;">${escapeHtml(p.name)}</div>
+								<div style="font-size:13px;color:#94A3B8;margin-top:5px;line-height:1.5;word-break:normal;overflow-wrap:break-word;">${escapeHtml(p.desc)}</div>
 							</div>
 						</div>
-						<button class="nodal-btn-green" style="padding:8px 18px;font-size:12.5px;flex-shrink:0;${p.active ? 'background:rgba(34,197,94,0.14);color:#4ADE80;border:1px solid rgba(34,197,94,0.4);' : ''}" data-toggleplugin="${selectedPluginIdx}">${p.active ? 'Installed' : '+ Add'}</button>
+						<button class="nodal-btn-green" style="width:auto;min-width:104px;padding:8px 18px;font-size:12.5px;flex-shrink:0;white-space:nowrap;${p.active ? 'background:rgba(34,197,94,0.14);color:#4ADE80;border:1px solid rgba(34,197,94,0.4);' : ''}" data-toggleplugin="${selectedPluginIdx}">${p.active ? 'Installed' : '+ Add'}</button>
 					</div>
 					<div style="padding:18px 20px;border-radius:12px;background:#0B1018;border:1px solid rgba(255,255,255,0.08);font-size:13px;color:#CBD5E1;line-height:1.6;">
 						<div style="font-size:11px;text-transform:uppercase;letter-spacing:0.06em;color:#64748B;margin-bottom:8px;font-weight:600;">Overview</div>
@@ -2662,14 +2794,47 @@ function ensureStyles(): void {
 	display: flex; align-items: center; justify-content: center; z-index: 10010; padding: 20px;
 }
 .nodal-modal {
-	width: 100%; max-width: 840px; height: 580px; max-height: 88vh;
-	background: var(--vscode-editor-background, #0B1017);
+	width: 100%; max-width: 900px; height: 610px; max-height: 88vh;
+	background: var(--vscode-editor-background, #181818);
 	color: var(--vscode-foreground, #E2E8F0);
 	font-family: var(--vscode-font-family, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
-	border: 1px solid var(--vscode-panel-border, rgba(255,255,255,0.12));
-	border-radius: 14px; display: flex; flex-direction: column;
-	overflow: hidden; box-shadow: 0 28px 72px rgba(0,0,0,0.62); animation: nodalModalIn 160ms ease;
+	border: 1px solid var(--vscode-panel-border, rgba(255,255,255,0.1));
+	border-radius: 10px; display: flex; flex-direction: column;
+	overflow: hidden; box-shadow: 0 24px 64px rgba(0,0,0,0.65);
 }
+.nodal-set-card {
+	background: var(--vscode-editorWidget-background, #1E1E1E);
+	border: 1px solid var(--vscode-panel-border, rgba(255,255,255,0.08));
+	border-radius: 9px; overflow: hidden;
+}
+.nodal-set-row {
+	display: flex; align-items: center; justify-content: space-between; gap: 16px;
+	padding: 13px 15px; border-bottom: 1px solid var(--vscode-panel-border, rgba(255,255,255,0.07));
+}
+.nodal-set-row:last-child { border-bottom: none; }
+.nodal-set-seg {
+	display: inline-flex; padding: 2px; border-radius: 6px;
+	background: var(--vscode-input-background, #121212);
+	border: 1px solid var(--vscode-panel-border, rgba(255,255,255,0.1));
+	flex-shrink: 0;
+}
+.nodal-set-seg button {
+	border: none; background: transparent; color: var(--vscode-descriptionForeground, #94A3B8);
+	padding: 4px 10px; font-size: 11.5px; font-weight: 500; border-radius: 4px; cursor: pointer;
+}
+.nodal-set-seg button.active {
+	background: var(--vscode-list-activeSelectionBackground, rgba(255,255,255,0.1));
+	color: var(--vscode-foreground, #F8FAFC); font-weight: 600;
+}
+.nodal-set-nav-item {
+	display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 9px;
+	border: none; border-radius: 6px; background: transparent;
+	color: var(--vscode-descriptionForeground, #94A3B8);
+	font-size: 12px; font-weight: 500; text-align: left; cursor: pointer;
+	transition: background 110ms ease, color 110ms ease;
+}
+.nodal-set-nav-item:hover { background: rgba(255,255,255,0.05); color: var(--vscode-foreground, #F8FAFC); }
+.nodal-set-nav-item.active { background: var(--vscode-list-activeSelectionBackground, rgba(255,255,255,0.09)); color: var(--vscode-foreground, #F8FAFC); font-weight: 600; }
 
 /* Completely Opaque Black + Animated Nodal Gradient Signed-Out Splash (zero bleed-through) */
 #${SIDEBAR_SPLASH_ID} {
@@ -2838,7 +3003,7 @@ function renderFileTreeNodes(node: FileTreeNode, depth: number): string {
 			: '';
 		return `
 			<div>
-				<button class="nodal-nav-btn" style="padding:4px 6px 4px ${pad}px;font-size:11.5px;color:${depth === 0 ? '#F8FAFC' : '#CBD5E1'};font-weight:${depth === 0 ? '600' : '400'};" data-toggledir="${escapeHtml(node.path)}">
+				<button class="nodal-nav-btn" style="padding:4px 6px 4px ${pad}px;font-size:11.5px;color:${depth === 0 ? '#F8FAFC' : '#CBD5E1'};font-weight:${depth === 0 ? '600' : '400'};" data-toggledir="${escapeHtml(node.path)}" data-ctxfile="${escapeHtml(node.path)}" data-ctxkind="directory" data-ctxname="${escapeHtml(node.name)}">
 					<span style="display:inline-flex;transform:${isOpen ? 'rotate(90deg)' : 'rotate(0deg)'};transition:transform 140ms ease;color:#64748B;">${ICONS.chevron}</span>
 					<span style="color:${depth === 0 ? '#4ADE80' : '#94A3B8'};display:inline-flex;">${ICONS.folder}</span>
 					<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(node.name)}</span>
@@ -2850,7 +3015,7 @@ function renderFileTreeNodes(node: FileTreeNode, depth: number): string {
 
 	const isSel = selectedPreviewFile?.path === node.path;
 	return `
-		<button class="nodal-nav-btn" style="padding:4px 6px 4px ${pad + 12}px;font-size:11px;color:${isSel ? '#4ADE80' : '#94A3B8'};background:${isSel ? 'rgba(34,197,94,0.08)' : 'transparent'};" data-previewfile="${escapeHtml(node.path)}" title="${escapeHtml(node.path)}">
+		<button class="nodal-nav-btn" style="padding:4px 6px 4px ${pad + 12}px;font-size:11px;color:${isSel ? '#4ADE80' : '#94A3B8'};background:${isSel ? 'rgba(34,197,94,0.08)' : 'transparent'};" data-previewfile="${escapeHtml(node.path)}" data-ctxfile="${escapeHtml(node.path)}" data-ctxkind="file" data-ctxname="${escapeHtml(node.name)}" title="${escapeHtml(node.path)}">
 			<span style="color:#38BDF8;display:inline-flex;">${ICONS.file}</span>
 			<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(node.name)}</span>
 		</button>
@@ -2965,7 +3130,7 @@ function renderRightDrawerBody(): string {
 											<div style="font-size:11.5px;color:#94A3B8;margin-top:2px;">${escapeHtml(p.desc)}</div>
 										</div>
 									</div>
-									<button class="nodal-btn-green" style="padding:6px 14px;font-size:11.5px;flex-shrink:0;${p.active ? 'background:rgba(34,197,94,0.14);color:#4ADE80;border:1px solid rgba(34,197,94,0.4);' : ''}" data-toggleplugin="${selectedPluginIdx}">${p.active ? 'Installed' : 'Add'}</button>
+									<button class="nodal-btn-green" style="width:auto;min-width:84px;padding:6px 14px;font-size:11.5px;flex-shrink:0;white-space:nowrap;${p.active ? 'background:rgba(34,197,94,0.14);color:#4ADE80;border:1px solid rgba(34,197,94,0.4);' : ''}" data-toggleplugin="${selectedPluginIdx}">${p.active ? 'Installed' : 'Add'}</button>
 								</div>
 								<div style="padding:12px;border-radius:10px;background:#0D131D;border:1px solid rgba(255,255,255,0.08);font-size:11.5px;color:#94A3B8;line-height:1.5;">
 									${p.active ? 'Connected and active in Nodal Agent. Tools, skills, and context are ready to run in your workspace.' : 'Click Add to connect this plugin and unlock its tools, skills, and MCP servers inside Nodal Agent.'}
@@ -3606,19 +3771,63 @@ function exportChatDocument(projectId: string, chatId: string, format: 'md' | 't
 }
 
 function renderChatContextMenu(): string {
+	if (projectContextMenu) {
+		const p = projects.find(x => x.id === projectContextMenu!.projectId);
+		if (!p) {
+			return '';
+		}
+		const left = Math.min(projectContextMenu.x, (globalThis.innerWidth || 1280) - 220);
+		const top = Math.min(projectContextMenu.y, (globalThis.innerHeight || 720) - 260);
+		return `
+			<div class="nodal-chat-ctx-menu" style="position:fixed;left:${left}px;top:${top}px;z-index:2147483647;min-width:208px;background:#0C1118;border:1px solid rgba(255,255,255,0.14);border-radius:9px;padding:5px;box-shadow:0 16px 40px rgba(0,0,0,0.75);display:flex;flex-direction:column;gap:2px;" data-stopprop="1">
+				<div style="font-size:10px;color:#64748B;padding:3px 8px;text-transform:uppercase;letter-spacing:0.05em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(p.name)}</div>
+				<button class="nodal-nav-btn" style="padding:6px 8px;font-size:12px;" data-ctxprojact="pin:${p.id}">${p.pinned ? 'Unpin Project' : 'Pin Project'}</button>
+				<button class="nodal-nav-btn" style="padding:6px 8px;font-size:12px;" data-ctxprojact="newchat:${p.id}">New Conversation</button>
+				<button class="nodal-nav-btn" style="padding:6px 8px;font-size:12px;" data-ctxprojact="rename:${p.id}">Rename Project</button>
+				<div style="border-top:1px solid rgba(255,255,255,0.07);margin:2px 0;"></div>
+				<button class="nodal-nav-btn" style="padding:6px 8px;font-size:12px;" data-ctxprojact="copyname:${p.id}">Copy Project Name</button>
+				<button class="nodal-nav-btn" style="padding:6px 8px;font-size:12px;" data-ctxprojact="copypath:${p.id}">Copy Project Path</button>
+				<button class="nodal-nav-btn" style="padding:6px 8px;font-size:12px;" data-ctxprojact="reveal:${p.id}">Open in File Explorer</button>
+				<div style="border-top:1px solid rgba(255,255,255,0.07);margin:2px 0;"></div>
+				<button class="nodal-nav-btn" style="padding:6px 8px;font-size:12px;color:#FCA5A5;" data-ctxprojact="delete:${p.id}">Delete Project</button>
+			</div>
+		`;
+	}
+	if (fileContextMenu) {
+		const f = fileContextMenu;
+		const left = Math.min(f.x, (globalThis.innerWidth || 1280) - 220);
+		const top = Math.min(f.y, (globalThis.innerHeight || 720) - 220);
+		return `
+			<div class="nodal-chat-ctx-menu" style="position:fixed;left:${left}px;top:${top}px;z-index:2147483647;min-width:208px;background:#0C1118;border:1px solid rgba(255,255,255,0.14);border-radius:9px;padding:5px;box-shadow:0 16px 40px rgba(0,0,0,0.75);display:flex;flex-direction:column;gap:2px;" data-stopprop="1">
+				<div style="font-size:10px;color:#64748B;padding:3px 8px;text-transform:uppercase;letter-spacing:0.05em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(f.name)}</div>
+				${f.kind === 'file' ? `<button class="nodal-nav-btn" style="padding:6px 8px;font-size:12px;" data-ctxfileact="open">Open in IDE</button>` : ''}
+				<button class="nodal-nav-btn" style="padding:6px 8px;font-size:12px;" data-ctxfileact="copyrel">Copy Relative Path</button>
+				<button class="nodal-nav-btn" style="padding:6px 8px;font-size:12px;" data-ctxfileact="copyabs">Copy Full Path</button>
+				<button class="nodal-nav-btn" style="padding:6px 8px;font-size:12px;" data-ctxfileact="copyname">Copy ${f.kind === 'directory' ? 'Folder' : 'File'} Name</button>
+				${f.kind === 'file' ? `<button class="nodal-nav-btn" style="padding:6px 8px;font-size:12px;" data-ctxfileact="copycontent">Copy File Contents</button>` : ''}
+				<div style="border-top:1px solid rgba(255,255,255,0.07);margin:2px 0;"></div>
+				<button class="nodal-nav-btn" style="padding:6px 8px;font-size:12px;" data-ctxfileact="reveal">Open in File Explorer</button>
+			</div>
+		`;
+	}
 	if (!chatContextMenu) {
 		return '';
 	}
 	const left = Math.min(chatContextMenu.x, (globalThis.innerWidth || 1280) - 210);
-	const top = Math.min(chatContextMenu.y, (globalThis.innerHeight || 720) - 160);
+	const top = Math.min(chatContextMenu.y, (globalThis.innerHeight || 720) - 210);
 	return `
 		<div class="nodal-chat-ctx-menu" style="position:fixed;left:${left}px;top:${top}px;z-index:2147483647;min-width:196px;background:#0C1118;border:1px solid rgba(255,255,255,0.14);border-radius:9px;padding:5px;box-shadow:0 16px 40px rgba(0,0,0,0.75);display:flex;flex-direction:column;gap:2px;" data-stopprop="1">
-			<div style="font-size:10px;color:#64748B;padding:3px 8px;text-transform:uppercase;letter-spacing:0.05em;">Export Conversation</div>
+			${chatContextMenu.selectedText ? `
+				<button class="nodal-nav-btn" style="padding:6px 8px;font-size:12px;color:#4ADE80;" data-ctxexp="copysel">Copy Selected Text</button>
+				<div style="border-top:1px solid rgba(255,255,255,0.07);margin:2px 0;"></div>
+			` : ''}
+			<div style="font-size:10px;color:#64748B;padding:3px 8px;text-transform:uppercase;letter-spacing:0.05em;">Conversation</div>
+			<button class="nodal-nav-btn" style="padding:6px 8px;font-size:12px;" data-ctxexp="copy">Copy Full Transcript</button>
 			<button class="nodal-nav-btn" style="padding:6px 8px;font-size:12px;" data-ctxexp="md">Export as Markdown (.md)</button>
 			<button class="nodal-nav-btn" style="padding:6px 8px;font-size:12px;" data-ctxexp="pdf">Export as PDF (.pdf)</button>
 			<button class="nodal-nav-btn" style="padding:6px 8px;font-size:12px;" data-ctxexp="txt">Export as Text (.txt)</button>
 			<div style="border-top:1px solid rgba(255,255,255,0.07);margin:2px 0;"></div>
-			<button class="nodal-nav-btn" style="padding:6px 8px;font-size:12px;" data-ctxexp="copy">Copy Full Transcript</button>
+			<button class="nodal-nav-btn" style="padding:6px 8px;font-size:12px;color:#FCA5A5;" data-ctxexp="delete">Delete Conversation</button>
 		</div>
 	`;
 }
@@ -3769,193 +3978,325 @@ function renderSettingsModal(): string {
 	if (!settingsModalOpen) {
 		return '';
 	}
+	const planInfo = getPlanUpgradeInfo(authState.plan);
+	const displayName = authState.name || authState.email?.split('@')[0] || 'Nodal User';
+	const displayEmail = authState.email || 'Not signed in';
+	const initials = displayName.slice(0, 1).toUpperCase();
+	const totalUsedCredits = (authState.modelUsage ?? []).reduce((acc, u) => acc + (u.creditsUsed || 0), 0);
+	const bellIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>';
+
+	const renderMemList = (items: OverlayMemoryItem[], scope: 'global' | 'project') => items.length === 0
+		? '<div style="font-size:11.5px;color:#64748B;padding:12px 14px;">No items saved yet.</div>'
+		: items.map(item => {
+			const isEditing = editingMemoryId === item.id;
+			return `<div class="nodal-set-row">
+				<div style="flex:1;min-width:0;">
+					${isEditing
+						? `<input id="nodalMemEditInput" type="text" value="${escapeHtml(editingMemoryDraft)}" style="width:100%;background:var(--vscode-input-background,#111);border:1px solid rgba(34,197,94,0.45);color:#F8FAFC;font-size:12px;padding:4px 7px;outline:none;border-radius:5px;" />`
+						: `<div style="font-size:12.5px;color:var(--vscode-foreground,#E2E8F0);word-break:break-word;">${escapeHtml(item.text)}</div>`
+					}
+					<div style="font-size:10.5px;color:var(--vscode-descriptionForeground,#64748B);margin-top:2px;">${escapeHtml(item.status)} · seen ${item.seenCount}x</div>
+				</div>
+				<div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
+					${isEditing
+						? `<button class="nodal-pill" style="padding:3px 9px;font-size:11px;border-color:#22C55E;color:#4ADE80;" data-memact="save:${scope}:${escapeHtml(item.id)}">Save</button><button class="nodal-pill" style="padding:3px 9px;font-size:11px;" data-memact="cancel:${scope}:${escapeHtml(item.id)}">Cancel</button>`
+						: `<button class="nodal-pill" style="padding:3px 9px;font-size:11px;" data-memact="edit:${scope}:${escapeHtml(item.id)}">Edit</button><button class="nodal-pill" style="padding:3px 9px;font-size:11px;border-color:rgba(239,68,68,0.4);color:#FCA5A5;" data-memact="del:${scope}:${escapeHtml(item.id)}">Delete</button>`
+					}
+				</div>
+			</div>`;
+		}).join('');
+
+	const navBtn = (id: SettingsTabId, label: string, icon: string) =>
+		`<button class="nodal-set-nav-item ${settingsTab === id ? 'active' : ''}" data-stab="${id}"><span style="display:inline-flex;opacity:0.85;">${icon}</span><span>${label}</span></button>`;
+
+	const panelStyle = (id: SettingsTabId) =>
+		`display:${settingsTab === id ? 'flex' : 'none'};flex-direction:column;gap:14px;`;
+
 	return `
 		<div class="nodal-modal-bg" data-action="closeSettingsBackdrop">
 			<div class="nodal-modal" data-stopprop="1">
-				<div style="padding:12px 16px;border-bottom:1px solid rgba(255,255,255,0.08);display:flex;align-items:center;justify-content:space-between;">
-					<div style="display:flex;align-items:center;gap:10px;">
-						<span style="width:28px;height:28px;border-radius:8px;background:rgba(34,197,94,0.14);color:#4ADE80;display:inline-flex;align-items:center;justify-content:center;">${ICONS.settings}</span>
-						<div>
-							<div style="font-weight:600;font-size:13px;">Nodal Workspace &amp; Agent Settings</div>
-							<div style="font-size:11px;color:#94A3B8;">Synchronized live with Editor IDE theme colors, models, and permissions</div>
-						</div>
+				<div style="height:40px;padding:0 14px;border-bottom:1px solid var(--vscode-panel-border, rgba(255,255,255,0.08));background:var(--vscode-sideBar-background, #141414);display:flex;align-items:center;justify-content:space-between;flex-shrink:0;">
+					<div style="display:flex;align-items:center;gap:8px;font-size:12.5px;font-weight:600;color:var(--vscode-foreground,#F8FAFC);">
+						<span style="display:inline-flex;color:#4ADE80;">${ICONS.settings}</span>
+						<span>Nodal Settings</span>
 					</div>
-					<button class="nodal-icon-btn" title="Close Settings (Esc)" data-action="closeSettings">${ICONS.close}</button>
-				</div>
-				<div style="padding:10px 16px;border-bottom:1px solid rgba(255,255,255,0.07);display:grid;grid-template-columns:repeat(3,1fr);gap:10px;background:rgba(255,255,255,0.02);">
-					<label style="font-size:10.5px;color:var(--vscode-descriptionForeground, #94A3B8);display:flex;flex-direction:column;gap:4px;">
-						<span>THEME &amp; ACCENT COLOR (SYNCED WITH IDE)</span>
-						<select id="nodalSetScheme" style="background:var(--vscode-input-background, #090D12);color:var(--vscode-input-foreground, #E2E8F0);border:1px solid var(--vscode-panel-border, rgba(255,255,255,0.12));border-radius:6px;padding:5px 8px;font-size:12px;">
-							<option value="emerald-cyber" ${codeColorScheme === 'emerald-cyber' ? 'selected' : ''}>Emerald Cyber (Nodal Dark)</option>
-							<option value="ocean-breeze" ${codeColorScheme === 'ocean-breeze' ? 'selected' : ''}>Ocean Breeze (Dark Modern)</option>
-							<option value="violet-synth" ${codeColorScheme === 'violet-synth' ? 'selected' : ''}>Violet Synth (Dark+)</option>
-							<option value="daylight-clean" ${codeColorScheme === 'daylight-clean' ? 'selected' : ''}>Daylight Clean (Light Modern)</option>
-						</select>
-					</label>
-					<label style="font-size:10.5px;color:#94A3B8;display:flex;flex-direction:column;gap:4px;">
-						<span>AGENT EXECUTION POLICY</span>
-						<select id="nodalSetPolicy" style="background:#090D12;color:#E2E8F0;border:1px solid rgba(255,255,255,0.1);border-radius:6px;padding:5px 8px;font-size:12px;">
-							<option value="default" ${executionPolicy === 'default' ? 'selected' : ''}>Default (Auto-tier)</option>
-							<option value="plan_always" ${executionPolicy === 'plan_always' ? 'selected' : ''}>Always Plan First</option>
-							<option value="auto_safe" ${executionPolicy === 'auto_safe' ? 'selected' : ''}>Auto-run Small Fixes</option>
-						</select>
-					</label>
-					<div style="display:flex;align-items:flex-end;justify-content:flex-end;">
-						<button class="nodal-pill" data-action="openVsSettings">VS Code General Settings</button>
+					<div style="display:flex;align-items:center;gap:8px;">
+						<button class="nodal-pill" style="padding:3px 9px;font-size:11px;" data-action="openVsSettings">VS Code Settings</button>
+						<button class="nodal-icon-btn" title="Close Settings (Esc)" data-action="closeSettings">${ICONS.close}</button>
 					</div>
 				</div>
+
 				<div style="flex:1;display:flex;min-height:0;">
-					<div style="width:190px;border-right:1px solid rgba(255,255,255,0.07);padding:12px 10px;display:flex;flex-direction:column;gap:4px;">
-						<button class="nodal-nav-btn ${settingsTab === 'themes' ? 'primary' : ''}" data-stab="themes">Themes &amp; Layout</button>
-						<button class="nodal-nav-btn ${settingsTab === 'models' ? 'primary' : ''}" data-stab="models">Models (${MODELS.length})</button>
-						<button class="nodal-nav-btn ${settingsTab === 'memory' ? 'primary' : ''}" data-stab="memory">Memory</button>
-						<button class="nodal-nav-btn ${settingsTab === 'permissions' ? 'primary' : ''}" data-stab="permissions">Permissions</button>
-						<button class="nodal-nav-btn ${settingsTab === 'rulebook' ? 'primary' : ''}" data-stab="rulebook">Rulebook (AGENTS.md)</button>
-						<button class="nodal-nav-btn ${settingsTab === 'account' ? 'primary' : ''}" data-stab="account">Account &amp; Credits</button>
-					</div>
-					<div style="flex:1;padding:18px 20px;overflow-y:auto;display:flex;flex-direction:column;gap:12px;">
-						${settingsTab === 'models' ? (() => {
-							const planInfo = getPlanUpgradeInfo(authState.plan);
-							return `
-							<div style="display:flex;align-items:center;justify-content:space-between;padding:10px 12px;border-radius:9px;border:1px solid rgba(34,197,94,0.3);background:rgba(34,197,94,0.06);">
-								<div>
-									<div style="font-weight:600;font-size:12.5px;color:#E2E8F0;">Nodal Cloud Model Gateway</div>
-									<div style="font-size:11px;color:#94A3B8;margin-top:2px;">All models route through the Nodal Cloud gateway using your signed-in account. No API keys are stored locally.</div>
+					<aside style="width:210px;min-width:210px;border-right:1px solid var(--vscode-panel-border, rgba(255,255,255,0.08));background:var(--vscode-sideBar-background, #141414);padding:12px 9px 10px;display:flex;flex-direction:column;justify-content:space-between;gap:10px;">
+						<div style="flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:12px;">
+							<div>
+								<div style="font-size:10px;font-weight:600;letter-spacing:0.06em;color:var(--vscode-descriptionForeground,#64748B);text-transform:uppercase;padding:2px 9px 4px;">Preferences</div>
+								<div style="display:flex;flex-direction:column;gap:2px;">
+									${navBtn('general', 'General', ICONS.settings)}
+									${navBtn('themes', 'Appearance', ICONS.suggestions)}
+									${navBtn('notifications', 'Notifications', bellIcon)}
 								</div>
 							</div>
-							${MODELS.map(m => {
-								const used = authState.modelUsage?.find(u => u.modelId === m.id);
-								return `
-									<div style="display:flex;align-items:center;justify-content:space-between;padding:9px 11px;border-radius:9px;border:1px solid ${activeModel === m.id ? 'rgba(34,197,94,0.45)' : 'rgba(255,255,255,0.08)'};background:rgba(255,255,255,0.02);">
-										<div style="display:flex;align-items:center;gap:10px;min-width:0;">
-											<span style="display:inline-flex;flex-shrink:0;">${getModelLogo(m.provider)}</span>
-											<div>
-												<div style="font-weight:600;font-size:12.5px;">${escapeHtml(m.label)} <span style="font-size:10.5px;color:#94A3B8;font-weight:400;">${escapeHtml(m.tier)}</span></div>
-												<div style="font-size:11px;color:#94A3B8;margin-top:1px;">${escapeHtml(m.desc)}</div>
-												<div style="font-size:10px;color:#64748B;margin-top:2px;">Usage: ${used ? `${used.creditsUsed} cr (${used.requests} req)` : '0 cr used'}</div>
-											</div>
-										</div>
-										<button class="nodal-pill" style="padding:3px 9px;font-size:11px;${activeModel === m.id ? 'background:#22C55E;color:#071009;border-color:#22C55E;' : ''}" data-model="${m.id}">${activeModel === m.id ? 'Active' : 'Use'}</button>
-									</div>
-								`;
-							}).join('')}
-							<div style="margin-top:4px;padding:10px 12px;border-radius:9px;border:1px solid rgba(255,255,255,0.08);background:rgba(255,255,255,0.02);display:flex;align-items:center;justify-content:space-between;">
-								<div>
-									<div style="font-weight:600;font-size:12px;color:#F8FAFC;">${escapeHtml(planInfo.currentName)}</div>
-									<div style="font-size:11px;color:#94A3B8;">${escapeHtml(planInfo.subtitle)}</div>
+							<div>
+								<div style="font-size:10px;font-weight:600;letter-spacing:0.06em;color:var(--vscode-descriptionForeground,#64748B);text-transform:uppercase;padding:2px 9px 4px;">Agent</div>
+								<div style="display:flex;flex-direction:column;gap:2px;">
+									${navBtn('models', `Models (${MODELS.length})`, ICONS.plugins)}
+									${navBtn('usage', 'Usage & Credits', ICONS.review)}
+									${navBtn('permissions', 'Permissions', ICONS.shield)}
 								</div>
-								${planInfo.nextSlug ? `<button class="nodal-upgrade-link" data-upgrade="${planInfo.nextSlug}">Upgrade to ${escapeHtml(planInfo.nextName || '')}</button>` : '<span style="font-size:11px;color:#4ADE80;">Active</span>'}
 							</div>
-						`;
-						})() : settingsTab === 'memory' ? (() => {
-							const renderList = (items: OverlayMemoryItem[], scope: 'global' | 'project') => items.length === 0
-								? '<div style="font-size:11.5px;color:#64748B;padding:6px 0;">No items saved yet.</div>'
-								: items.map(item => {
-									const isEditing = editingMemoryId === item.id;
-									return `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 9px;border-radius:7px;border:1px solid rgba(255,255,255,0.08);background:rgba(255,255,255,0.02);">
-										<div style="flex:1;min-width:0;">
-											${isEditing
-												? `<input id="nodalMemEditInput" type="text" value="${escapeHtml(editingMemoryDraft)}" style="width:100%;background:#090D12;border:1px solid rgba(34,197,94,0.45);color:#F8FAFC;font-size:12px;padding:4px 7px;outline:none;" />`
-												: `<div style="font-size:12px;color:#E2E8F0;word-break:break-word;">${escapeHtml(item.text)}</div>`
-											}
-											<div style="font-size:10px;color:#64748B;margin-top:2px;">${escapeHtml(item.status)} · seen ${item.seenCount}x</div>
-										</div>
-										<div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
-											${isEditing
-												? `<button class="nodal-pill" style="padding:2px 8px;font-size:11px;border-color:#22C55E;color:#4ADE80;" data-memact="save:${scope}:${escapeHtml(item.id)}">Save</button><button class="nodal-pill" style="padding:2px 8px;font-size:11px;" data-memact="cancel:${scope}:${escapeHtml(item.id)}">Cancel</button>`
-												: `<button class="nodal-pill" style="padding:2px 8px;font-size:11px;" data-memact="edit:${scope}:${escapeHtml(item.id)}">Edit</button><button class="nodal-pill" style="padding:2px 8px;font-size:11px;border-color:rgba(239,68,68,0.4);color:#FCA5A5;" data-memact="del:${scope}:${escapeHtml(item.id)}">Delete</button>`
-											}
-										</div>
-									</div>`;
-								}).join('');
-							return `
-								<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+							<div>
+								<div style="font-size:10px;font-weight:600;letter-spacing:0.06em;color:var(--vscode-descriptionForeground,#64748B);text-transform:uppercase;padding:2px 9px 4px;">Workspace</div>
+								<div style="display:flex;flex-direction:column;gap:2px;">
+									${navBtn('memory', 'Memory', ICONS.file)}
+									${navBtn('rulebook', 'Rulebook (AGENTS.md)', ICONS.folder)}
+								</div>
+							</div>
+						</div>
+
+						<div style="border-top:1px solid var(--vscode-panel-border, rgba(255,255,255,0.08));padding-top:8px;">
+							<button class="nodal-set-nav-item ${settingsTab === 'account' ? 'active' : ''}" data-stab="account" style="padding:6px 7px;">
+								<span style="width:28px;height:28px;border-radius:50%;background:rgba(34,197,94,0.18);border:1px solid rgba(34,197,94,0.4);color:#4ADE80;font-weight:700;font-size:12px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;">${escapeHtml(initials)}</span>
+								<span style="min-width:0;flex:1;display:flex;flex-direction:column;">
+									<span style="font-size:12px;font-weight:600;color:var(--vscode-foreground,#F8FAFC);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(displayName)}</span>
+									<span style="font-size:10.5px;color:var(--vscode-descriptionForeground,#94A3B8);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(displayEmail)}</span>
+								</span>
+							</button>
+						</div>
+					</aside>
+
+					<div id="nodalSettingsPane" style="flex:1;padding:24px 28px;overflow-y:auto;">
+						<div data-spanel="general" style="${panelStyle('general')}">
+							<div>
+								<div style="font-size:18px;font-weight:600;color:var(--vscode-foreground,#F8FAFC);">General</div>
+								<div style="font-size:12px;color:var(--vscode-descriptionForeground,#94A3B8);margin-top:3px;">Configure your interface layout, chat input, application behavior, and workspace defaults.</div>
+							</div>
+							<div style="font-size:12.5px;font-weight:600;color:var(--vscode-foreground,#E2E8F0);margin-top:4px;">Input Box</div>
+							<div class="nodal-set-card">
+								<div class="nodal-set-row">
 									<div>
-										<div style="font-weight:600;font-size:13px;color:#F8FAFC;">User Memory</div>
-										<div style="font-size:11px;color:#94A3B8;">Stored locally only (preferences.json &amp; .nodal/memory.json).</div>
+										<div style="font-size:12.5px;font-weight:500;">Queued messages</div>
+										<div style="font-size:11.5px;color:var(--vscode-descriptionForeground,#94A3B8);margin-top:2px;">Configure when follow-up messages are sent while a turn is running.</div>
 									</div>
-									<button class="nodal-pill" style="padding:3px 9px;font-size:11px;border-color:rgba(239,68,68,0.45);color:#FCA5A5;" data-memact="clear:all:">Clear All</button>
-								</div>
-								<div style="display:flex;flex-direction:column;gap:6px;">
-									<div style="display:flex;align-items:center;justify-content:space-between;">
-										<span style="font-size:11px;font-weight:600;color:#CBD5E1;">Global Preferences (${overlayMemoryState.global.length})</span>
-										<button class="nodal-pill" style="padding:2px 8px;font-size:10.5px;" data-memact="clear:global:">Clear Global</button>
+									<div class="nodal-set-seg">
+										<button class="${agentQueueMode === 'queue' ? 'active' : ''}" data-setpref="queueMode:queue">Queue</button>
+										<button class="${agentQueueMode === 'immediate' ? 'active' : ''}" data-setpref="queueMode:immediate">Send Immediately</button>
 									</div>
-									${renderList(overlayMemoryState.global, 'global')}
 								</div>
-								<div style="display:flex;flex-direction:column;gap:6px;margin-top:6px;">
-									<div style="display:flex;align-items:center;justify-content:space-between;">
-										<span style="font-size:11px;font-weight:600;color:#CBD5E1;">Project Memory (${overlayMemoryState.project.length})</span>
-										<button class="nodal-pill" style="padding:2px 8px;font-size:10.5px;" data-memact="clear:project:">Clear Project</button>
-									</div>
-									${renderList(overlayMemoryState.project, 'project')}
-								</div>
-							`;
-						})() : settingsTab === 'rulebook' ? `
-							<div style="display:flex;flex-direction:column;gap:10px;height:100%;">
-								<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+								<div class="nodal-set-row">
 									<div>
-										<div style="font-weight:600;font-size:13px;">Project Rulebook (AGENTS.md)</div>
-										<div style="font-size:11px;color:#94A3B8;">${escapeHtml(rulebookStatus || 'Loaded automatically on every Nodal Agent run.')}</div>
+										<div style="font-size:12.5px;font-weight:500;">Send message</div>
+										<div style="font-size:11.5px;color:var(--vscode-descriptionForeground,#94A3B8);margin-top:2px;">Choose which key sends a message in the chat composer.</div>
 									</div>
-									<div style="display:flex;gap:6px;">
-										<button class="nodal-pill" style="padding:4px 9px;font-size:11px;" data-action="reloadRulebook">Load / Default</button>
-										<button class="nodal-btn-green" style="padding:4px 11px;font-size:11.5px;" data-action="saveRulebook">Save AGENTS.md</button>
+									<div class="nodal-set-seg">
+										<button class="${agentSendKey === 'enter' ? 'active' : ''}" data-setpref="sendKey:enter">Enter</button>
+										<button class="${agentSendKey === 'ctrl+enter' ? 'active' : ''}" data-setpref="sendKey:ctrl+enter">Ctrl+Enter</button>
 									</div>
-								</div>
-								<textarea id="nodalRulebookEditor" style="flex:1;min-height:240px;background:#070B10;color:#E2E8F0;border:1px solid rgba(255,255,255,0.1);border-radius:9px;padding:10px;font-family:Consolas,monospace;font-size:11.5px;line-height:1.5;resize:vertical;outline:none;">${escapeHtml(rulebookContent)}</textarea>
-							</div>
-						` : settingsTab === 'account' ? (() => {
-							const planInfo = getPlanUpgradeInfo(authState.plan);
-							return `
-							<div style="padding:12px 14px;border-radius:10px;border:1px solid rgba(255,255,255,0.08);background:rgba(255,255,255,0.02);display:flex;justify-content:space-between;align-items:center;">
-								<div>
-									<div style="font-weight:600;font-size:13.5px;">${escapeHtml(authState.name || 'Nodal User')} <span style="font-size:10.5px;padding:2px 7px;border-radius:99px;background:rgba(34,197,94,0.14);color:#4ADE80;margin-left:6px;">${escapeHtml(planInfo.currentName)}</span></div>
-									<div style="font-size:11.5px;color:#94A3B8;">${escapeHtml(authState.email || 'Signed in')} (${escapeHtml(authState.provider || 'github')})</div>
-								</div>
-								<div style="text-align:right;">
-									<div style="font-size:10.5px;color:#94A3B8;">AI Credits</div>
-									<div style="font-size:19px;font-weight:700;color:#4ADE80;">${authState.credits ?? 100}</div>
 								</div>
 							</div>
-							<div style="padding:11px 12px;border-radius:10px;border:1px solid rgba(255,255,255,0.08);background:rgba(255,255,255,0.02);display:flex;flex-direction:column;gap:6px;">
-								<div style="font-size:11.5px;font-weight:600;color:#E2E8F0;">Model Usage</div>
+							<div style="font-size:12.5px;font-weight:600;color:var(--vscode-foreground,#E2E8F0);margin-top:4px;">Window Mode</div>
+							<div class="nodal-set-card">
+								<div class="nodal-set-row">
+									<div>
+										<div style="font-size:12.5px;font-weight:500;">Active Workspace Mode</div>
+										<div style="font-size:11.5px;color:var(--vscode-descriptionForeground,#94A3B8);margin-top:2px;">Switch seamlessly between full-screen Agent Mode and Editor IDE Mode.</div>
+									</div>
+									<button class="nodal-pill" style="padding:5px 11px;font-size:11.5px;" data-action="close">Switch to Editor IDE</button>
+								</div>
+							</div>
+						</div>
+
+						<div data-spanel="themes" style="${panelStyle('themes')}">
+							<div>
+								<div style="font-size:18px;font-weight:600;color:var(--vscode-foreground,#F8FAFC);">Appearance</div>
+								<div style="font-size:12px;color:var(--vscode-descriptionForeground,#94A3B8);margin-top:3px;">Synchronized live with Editor IDE color themes and accent styling.</div>
+							</div>
+							<div class="nodal-set-card">
+								<div class="nodal-set-row">
+									<div>
+										<div style="font-size:12.5px;font-weight:500;">Theme &amp; Accent Color</div>
+										<div style="font-size:11.5px;color:var(--vscode-descriptionForeground,#94A3B8);margin-top:2px;">Active IDE theme: ${escapeHtml(syncedIdeThemeName)}</div>
+									</div>
+									<select id="nodalSetScheme" style="background:var(--vscode-input-background,#111);color:var(--vscode-input-foreground,#E2E8F0);border:1px solid var(--vscode-panel-border,rgba(255,255,255,0.12));border-radius:6px;padding:6px 10px;font-size:12px;">
+										<option value="emerald-cyber" ${codeColorScheme === 'emerald-cyber' ? 'selected' : ''}>Emerald Cyber (Nodal Dark)</option>
+										<option value="ocean-breeze" ${codeColorScheme === 'ocean-breeze' ? 'selected' : ''}>Ocean Breeze (Dark Modern)</option>
+										<option value="violet-synth" ${codeColorScheme === 'violet-synth' ? 'selected' : ''}>Violet Synth (Dark+)</option>
+										<option value="daylight-clean" ${codeColorScheme === 'daylight-clean' ? 'selected' : ''}>Daylight Clean (Light Modern)</option>
+									</select>
+								</div>
+							</div>
+						</div>
+
+						<div data-spanel="notifications" style="${panelStyle('notifications')}">
+							<div>
+								<div style="font-size:18px;font-weight:600;color:var(--vscode-foreground,#F8FAFC);">Notifications</div>
+								<div style="font-size:12px;color:var(--vscode-descriptionForeground,#94A3B8);margin-top:3px;">Choose when Nodal alerts you during long-running tasks.</div>
+							</div>
+							<div class="nodal-set-card">
+								<div class="nodal-set-row">
+									<div>
+										<div style="font-size:12.5px;font-weight:500;">Task completion notifications</div>
+										<div style="font-size:11.5px;color:var(--vscode-descriptionForeground,#94A3B8);margin-top:2px;">Show completion status when an agent run finishes.</div>
+									</div>
+									<div class="nodal-set-seg">
+										<button class="${agentNotifyComplete ? 'active' : ''}" data-setpref="notifyComplete:true">On</button>
+										<button class="${!agentNotifyComplete ? 'active' : ''}" data-setpref="notifyComplete:false">Off</button>
+									</div>
+								</div>
+								<div class="nodal-set-row">
+									<div>
+										<div style="font-size:12.5px;font-weight:500;">Approval request alerts</div>
+										<div style="font-size:11.5px;color:var(--vscode-descriptionForeground,#94A3B8);margin-top:2px;">Highlight immediately when the agent waits for command approval.</div>
+									</div>
+									<div class="nodal-set-seg">
+										<button class="${agentNotifyApproval ? 'active' : ''}" data-setpref="notifyApproval:true">On</button>
+										<button class="${!agentNotifyApproval ? 'active' : ''}" data-setpref="notifyApproval:false">Off</button>
+									</div>
+								</div>
+							</div>
+						</div>
+
+						<div data-spanel="models" style="${panelStyle('models')}">
+							<div>
+								<div style="font-size:18px;font-weight:600;color:var(--vscode-foreground,#F8FAFC);">Models</div>
+								<div style="font-size:12px;color:var(--vscode-descriptionForeground,#94A3B8);margin-top:3px;">All models route through the Nodal Cloud Gateway using your signed-in session. No local API keys required.</div>
+							</div>
+							<div class="nodal-set-card">
 								${MODELS.map(m => {
 									const used = authState.modelUsage?.find(u => u.modelId === m.id);
-									return `<div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;color:#94A3B8;"><span style="display:inline-flex;align-items:center;gap:6px;">${getModelLogo(m.provider)}<span>${escapeHtml(m.label)}</span></span><span style="color:#E2E8F0;">${used ? `${used.creditsUsed} cr · ${used.requests} req` : '0 cr'}</span></div>`;
+									return `
+										<div class="nodal-set-row">
+											<div style="display:flex;align-items:center;gap:10px;min-width:0;">
+												<span style="display:inline-flex;flex-shrink:0;">${getModelLogo(m.provider)}</span>
+												<div style="min-width:0;">
+													<div style="font-weight:600;font-size:12.5px;">${escapeHtml(m.label)} <span style="font-size:10.5px;color:var(--vscode-descriptionForeground,#94A3B8);font-weight:400;">${escapeHtml(m.tier)}</span></div>
+													<div style="font-size:11px;color:var(--vscode-descriptionForeground,#94A3B8);margin-top:1px;">${escapeHtml(m.desc)}</div>
+													<div style="font-size:10px;color:#64748B;margin-top:2px;">Usage: ${used ? `${used.creditsUsed} cr (${used.requests} req)` : '0 cr used'}</div>
+												</div>
+											</div>
+											<button class="nodal-pill" style="padding:4px 11px;font-size:11px;flex-shrink:0;${activeModel === m.id ? 'background:#22C55E;color:#071009;border-color:#22C55E;font-weight:600;' : ''}" data-model="${m.id}">${activeModel === m.id ? 'Active' : 'Use'}</button>
+										</div>
+									`;
 								}).join('')}
 							</div>
-							<div style="padding:10px 12px;border-radius:9px;border:1px solid rgba(255,255,255,0.08);background:rgba(255,255,255,0.02);display:flex;align-items:center;justify-content:space-between;">
-								<div>
-									<div style="font-weight:600;font-size:12px;">${escapeHtml(planInfo.currentName)}</div>
-									<div style="font-size:11px;color:#94A3B8;">${escapeHtml(planInfo.subtitle)}</div>
-								</div>
-								${planInfo.nextSlug ? `<button class="nodal-upgrade-link" data-upgrade="${planInfo.nextSlug}">Upgrade to ${escapeHtml(planInfo.nextName || '')}</button>` : '<span style="font-size:11px;color:#4ADE80;">Max Plan</span>'}
+						</div>
+
+						<div data-spanel="usage" style="${panelStyle('usage')}">
+							<div>
+								<div style="font-size:18px;font-weight:600;color:var(--vscode-foreground,#F8FAFC);">Usage &amp; Credits</div>
+								<div style="font-size:12px;color:var(--vscode-descriptionForeground,#94A3B8);margin-top:3px;">Real-time balance and model consumption synced with Nodal Cloud.</div>
 							</div>
-							<div style="padding:10px 12px;border-radius:9px;border:1px solid var(--vscode-panel-border, rgba(255,255,255,0.08));background:rgba(255,255,255,0.02);display:flex;align-items:center;justify-content:space-between;">
-								<div>
-									<div style="font-weight:600;font-size:12px;">Nodal IDE Release</div>
-									<div style="font-size:11px;color:var(--vscode-descriptionForeground, #94A3B8);">Version 2.0.0 · Active Theme: ${escapeHtml(syncedIdeThemeName)}</div>
-								</div>
-								<button class="nodal-pill" style="padding:4px 10px;font-size:11px;" data-action="checkUpdates">Check for Updates</button>
-							</div>
-							<div style="display:flex;align-items:center;justify-content:space-between;padding-top:4px;">
-								<button class="nodal-pill" style="padding:5px 11px;font-size:11.5px;" data-action="openVsSettings">IDE Preferences</button>
-								<button class="nodal-pill" style="border-color:rgba(239,68,68,0.5);color:#FCA5A5;padding:5px 12px;font-size:11.5px;" data-action="signOut">Sign Out</button>
-							</div>
-						`;
-						})() : `
 							<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
-								<div style="padding:14px;border-radius:10px;border:1px solid #22C55E;background:rgba(34,197,94,0.06);">
-									<div style="font-weight:600;margin-bottom:4px;">Agents Window (Active)</div>
-									<div style="font-size:12px;color:#94A3B8;">Persists automatically across reloads and IDE restarts until you switch back.</div>
+								<div class="nodal-set-card" style="padding:14px 16px;">
+									<div style="font-size:11px;color:var(--vscode-descriptionForeground,#94A3B8);text-transform:uppercase;">Credits Left</div>
+									<div style="font-size:22px;font-weight:700;color:#4ADE80;margin-top:4px;">${authState.credits ?? 100} cr</div>
 								</div>
-								<button data-action="close" style="text-align:left;padding:14px;border-radius:10px;border:1px solid rgba(255,255,255,0.09);background:rgba(255,255,255,0.02);color:#E2E8F0;cursor:pointer;">
-									<div style="font-weight:600;margin-bottom:4px;">Editor Window (IDE Mode)</div>
-									<div style="font-size:12px;color:#94A3B8;">Switch back to the full VS Code editor and file explorer.</div>
-								</button>
+								<div class="nodal-set-card" style="padding:14px 16px;">
+									<div style="font-size:11px;color:var(--vscode-descriptionForeground,#94A3B8);text-transform:uppercase;">Credits Used</div>
+									<div style="font-size:22px;font-weight:700;color:#FBBF24;margin-top:4px;">${totalUsedCredits} cr</div>
+								</div>
 							</div>
-						`}
+							<div class="nodal-set-card">
+								${MODELS.map(m => {
+									const used = authState.modelUsage?.find(u => u.modelId === m.id);
+									return `<div class="nodal-set-row" style="padding:10px 14px;"><span style="display:inline-flex;align-items:center;gap:8px;font-size:12px;">${getModelLogo(m.provider)}<span>${escapeHtml(m.label)}</span></span><span style="font-size:11.5px;color:var(--vscode-descriptionForeground,#94A3B8);">${used ? `${used.creditsUsed} cr · ${used.requests} req` : '0 cr'}</span></div>`;
+								}).join('')}
+							</div>
+						</div>
+
+						<div data-spanel="permissions" style="${panelStyle('permissions')}">
+							<div>
+								<div style="font-size:18px;font-weight:600;color:var(--vscode-foreground,#F8FAFC);">Permissions</div>
+								<div style="font-size:12px;color:var(--vscode-descriptionForeground,#94A3B8);margin-top:3px;">Control execution policy and terminal/file approval rules.</div>
+							</div>
+							<div class="nodal-set-card">
+								<div class="nodal-set-row">
+									<div>
+										<div style="font-size:12.5px;font-weight:500;">Agent Execution Policy</div>
+										<div style="font-size:11.5px;color:var(--vscode-descriptionForeground,#94A3B8);margin-top:2px;">Decide when Nodal drafts a full plan before editing files.</div>
+									</div>
+									<select id="nodalSetPolicy" style="background:var(--vscode-input-background,#111);color:var(--vscode-input-foreground,#E2E8F0);border:1px solid var(--vscode-panel-border,rgba(255,255,255,0.12));border-radius:6px;padding:6px 10px;font-size:12px;">
+										<option value="default" ${executionPolicy === 'default' ? 'selected' : ''}>Default (Auto-tier)</option>
+										<option value="plan_always" ${executionPolicy === 'plan_always' ? 'selected' : ''}>Always Plan First</option>
+										<option value="auto_safe" ${executionPolicy === 'auto_safe' ? 'selected' : ''}>Auto-run Small Fixes</option>
+									</select>
+								</div>
+								<div class="nodal-set-row">
+									<div>
+										<div style="font-size:12.5px;font-weight:500;">Command Approval Policy</div>
+										<div style="font-size:11.5px;color:var(--vscode-descriptionForeground,#94A3B8);margin-top:2px;">Destructive actions (deleting files, git reset) always require confirmation.</div>
+									</div>
+									<div class="nodal-set-seg">
+										<button class="${agentApprovalPolicy === 'risky' ? 'active' : ''}" data-setpref="approvalPolicy:risky">Risky Only</button>
+										<button class="${agentApprovalPolicy === 'always' ? 'active' : ''}" data-setpref="approvalPolicy:always">Always Ask</button>
+									</div>
+								</div>
+							</div>
+						</div>
+
+						<div data-spanel="memory" style="${panelStyle('memory')}">
+							<div>
+								<div style="font-size:18px;font-weight:600;color:var(--vscode-foreground,#F8FAFC);">Memory</div>
+								<div style="font-size:12px;color:var(--vscode-descriptionForeground,#94A3B8);margin-top:3px;">Stored locally only (preferences.json &amp; .nodal/memory.json).</div>
+							</div>
+							<div style="display:flex;align-items:center;justify-content:space-between;">
+								<span style="font-size:12px;font-weight:600;">Global Preferences (${overlayMemoryState.global.length})</span>
+								<button class="nodal-pill" style="padding:3px 9px;font-size:11px;" data-memact="clear:global:">Clear Global</button>
+							</div>
+							<div class="nodal-set-card">${renderMemList(overlayMemoryState.global, 'global')}</div>
+							<div style="display:flex;align-items:center;justify-content:space-between;margin-top:4px;">
+								<span style="font-size:12px;font-weight:600;">Project Memory (${overlayMemoryState.project.length})</span>
+								<button class="nodal-pill" style="padding:3px 9px;font-size:11px;" data-memact="clear:project:">Clear Project</button>
+							</div>
+							<div class="nodal-set-card">${renderMemList(overlayMemoryState.project, 'project')}</div>
+						</div>
+
+						<div data-spanel="rulebook" style="${panelStyle('rulebook')}">
+							<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+								<div>
+									<div style="font-size:18px;font-weight:600;color:var(--vscode-foreground,#F8FAFC);">Rulebook (AGENTS.md)</div>
+									<div style="font-size:12px;color:var(--vscode-descriptionForeground,#94A3B8);margin-top:2px;">${escapeHtml(rulebookStatus || 'Loaded automatically on every Nodal Agent run.')}</div>
+								</div>
+								<div style="display:flex;gap:6px;">
+									<button class="nodal-pill" style="padding:5px 10px;font-size:11px;" data-action="reloadRulebook">Load / Default</button>
+									<button class="nodal-btn-green" style="width:auto;padding:5px 12px;font-size:11.5px;" data-action="saveRulebook">Save AGENTS.md</button>
+								</div>
+							</div>
+							<textarea id="nodalRulebookEditor" style="min-height:300px;background:var(--vscode-input-background,#101418);color:var(--vscode-foreground,#E2E8F0);border:1px solid var(--vscode-panel-border,rgba(255,255,255,0.1));border-radius:8px;padding:12px;font-family:Consolas,monospace;font-size:12px;line-height:1.5;resize:vertical;outline:none;">${escapeHtml(rulebookContent)}</textarea>
+						</div>
+
+						<div data-spanel="account" style="${panelStyle('account')}">
+							<div>
+								<div style="font-size:18px;font-weight:600;color:var(--vscode-foreground,#F8FAFC);">Account</div>
+								<div style="font-size:12px;color:var(--vscode-descriptionForeground,#94A3B8);margin-top:3px;">Signed-in DACdraft profile, plan tier, and app release status.</div>
+							</div>
+							<div class="nodal-set-card">
+								<div class="nodal-set-row">
+									<div style="display:flex;align-items:center;gap:12px;">
+										<span style="width:36px;height:36px;border-radius:50%;background:rgba(34,197,94,0.18);border:1px solid rgba(34,197,94,0.4);color:#4ADE80;font-weight:700;font-size:14px;display:inline-flex;align-items:center;justify-content:center;">${escapeHtml(initials)}</span>
+										<div>
+											<div style="font-weight:600;font-size:13.5px;">${escapeHtml(displayName)} <span style="font-size:10.5px;padding:2px 7px;border-radius:99px;background:rgba(34,197,94,0.14);color:#4ADE80;margin-left:6px;">${escapeHtml(planInfo.currentName)}</span></div>
+											<div style="font-size:11.5px;color:var(--vscode-descriptionForeground,#94A3B8);margin-top:2px;">${escapeHtml(displayEmail)} (${escapeHtml(authState.provider || 'github')})</div>
+										</div>
+									</div>
+									<button class="nodal-pill" style="border-color:rgba(239,68,68,0.5);color:#FCA5A5;padding:5px 12px;font-size:11.5px;" data-action="signOut">Sign Out</button>
+								</div>
+								<div class="nodal-set-row">
+									<div>
+										<div style="font-size:12.5px;font-weight:500;">Subscription Plan</div>
+										<div style="font-size:11.5px;color:var(--vscode-descriptionForeground,#94A3B8);margin-top:2px;">${escapeHtml(planInfo.subtitle)}</div>
+									</div>
+									${planInfo.nextSlug ? `<button class="nodal-upgrade-link" data-upgrade="${planInfo.nextSlug}">Upgrade to ${escapeHtml(planInfo.nextName || '')}</button>` : '<span style="font-size:11.5px;color:#4ADE80;font-weight:600;">Active</span>'}
+								</div>
+								<div class="nodal-set-row">
+									<div>
+										<div style="font-size:12.5px;font-weight:500;">Nodal IDE Release</div>
+										<div style="font-size:11.5px;color:var(--vscode-descriptionForeground,#94A3B8);margin-top:2px;">Version 2.0.0 · Theme: ${escapeHtml(syncedIdeThemeName)}</div>
+									</div>
+									<button class="nodal-pill" style="padding:5px 11px;font-size:11.5px;" data-action="checkUpdates">Check for Updates</button>
+								</div>
+							</div>
+						</div>
 					</div>
 				</div>
 			</div>
@@ -4095,7 +4436,7 @@ function renderOverlay(): void {
 				<div style="flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:4px;">
 					${sortedProjects.map(p => `
 						<div>
-							<div class="nodal-proj-row" style="${p.id === activeProjectId ? 'background:rgba(34,197,94,0.08);border-radius:7px;' : ''}">
+							<div class="nodal-proj-row" data-ctxproj="${p.id}" style="${p.id === activeProjectId ? 'background:rgba(34,197,94,0.08);border-radius:7px;' : ''}">
 								<button class="nodal-nav-btn" style="padding:6px 6px;flex:1;min-width:0;${p.id === activeProjectId ? 'color:#F8FAFC;' : ''}" data-toggleproj="${p.id}" title="${escapeHtml(p.path || p.name)}">
 									<span style="display:inline-flex;transform:${p.expanded ? 'rotate(90deg)' : 'rotate(0deg)'};transition:transform 160ms ease;opacity:0.7;">${ICONS.chevron}</span>
 									<span style="display:inline-flex;flex-shrink:0;color:${p.id === activeProjectId ? '#4ADE80' : '#94A3B8'};">${ICONS.folder}</span>
@@ -6018,8 +6359,10 @@ function bindOverlayEvents(root: HTMLElement): void {
 			openProjectMenuId = null;
 			changed = true;
 		}
-		if (chatContextMenu && !target.closest('.nodal-chat-ctx-menu')) {
+		if ((chatContextMenu || projectContextMenu || fileContextMenu) && !target.closest('.nodal-chat-ctx-menu')) {
 			chatContextMenu = null;
+			projectContextMenu = null;
+			fileContextMenu = null;
 			changed = true;
 		}
 		if (changed) {
@@ -6105,12 +6448,122 @@ function bindOverlayEvents(root: HTMLElement): void {
 		};
 	});
 
+	root.querySelectorAll<HTMLElement>('[data-ctxproj]').forEach(el => {
+		el.oncontextmenu = (e) => {
+			e.preventDefault();
+			e.stopPropagation();
+			const pid = el.getAttribute('data-ctxproj') || '';
+			if (pid) {
+				chatContextMenu = null;
+				fileContextMenu = null;
+				projectContextMenu = { x: e.clientX, y: e.clientY, projectId: pid };
+				renderOverlay();
+			}
+		};
+	});
+
+	root.querySelectorAll<HTMLElement>('[data-ctxfile]').forEach(el => {
+		el.oncontextmenu = (e) => {
+			e.preventDefault();
+			e.stopPropagation();
+			const relPath = el.getAttribute('data-ctxfile') || '';
+			const name = el.getAttribute('data-ctxname') || relPath;
+			const kind = (el.getAttribute('data-ctxkind') === 'directory' ? 'directory' : 'file') as 'file' | 'directory';
+			chatContextMenu = null;
+			projectContextMenu = null;
+			fileContextMenu = { x: e.clientX, y: e.clientY, path: relPath, name, kind };
+			renderOverlay();
+		};
+	});
+
+	root.querySelectorAll<HTMLElement>('[data-ctxprojact]').forEach(el => {
+		el.onclick = (e) => {
+			e.stopPropagation();
+			const [act, pid] = (el.getAttribute('data-ctxprojact') || '').split(':');
+			const p = projects.find(x => x.id === pid);
+			projectContextMenu = null;
+			if (!p) {
+				renderOverlay();
+				return;
+			}
+			if (act === 'pin') {
+				p.pinned = !p.pinned;
+				saveProjects();
+			} else if (act === 'newchat') {
+				const cid = `c_${Date.now().toString(36)}`;
+				p.chats.unshift({ id: cid, title: `Conversation ${p.chats.length + 1}`, age: 'now' });
+				p.expanded = true;
+				activeProjectId = p.id;
+				activeChatId = cid;
+				saveProjects();
+			} else if (act === 'rename') {
+				const nextName = globalThis.prompt?.('Rename project:', p.name)?.trim();
+				if (nextName) {
+					p.name = nextName;
+					saveProjects();
+				}
+			} else if (act === 'copyname') {
+				void globalThis.navigator?.clipboard?.writeText(p.name);
+			} else if (act === 'copypath') {
+				void globalThis.navigator?.clipboard?.writeText(p.path || p.name);
+			} else if (act === 'reveal' && commandServiceRef) {
+				void commandServiceRef.executeCommand('nodal.internal.revealProject', p.path || workspaceInfo.path || '');
+			} else if (act === 'delete') {
+				const idx = projects.findIndex(x => x.id === pid);
+				if (idx !== -1 && projects.length > 1) {
+					projects.splice(idx, 1);
+					if (activeProjectId === pid) {
+						activeProjectId = projects[0].id;
+						activeChatId = projects[0].chats[0]?.id || '';
+					}
+					saveProjects();
+				}
+			}
+			renderOverlay();
+			renderIdeAgentPanel();
+		};
+	});
+
+	root.querySelectorAll<HTMLElement>('[data-ctxfileact]').forEach(el => {
+		el.onclick = async (e) => {
+			e.stopPropagation();
+			const act = el.getAttribute('data-ctxfileact') || '';
+			const f = fileContextMenu;
+			fileContextMenu = null;
+			if (!f) {
+				renderOverlay();
+				return;
+			}
+			const baseDir = getActiveProject()?.path || workspaceInfo.path || '';
+			const fullPath = baseDir && f.path ? `${baseDir.replace(/[\\/]+$/, '')}\\${f.path.replace(/^[\\/]+/, '').replace(/\//g, '\\')}` : (baseDir || f.path);
+			if (act === 'open' && commandServiceRef) {
+				void commandServiceRef.executeCommand('nodal.internal.openFile', f.path, baseDir);
+			} else if (act === 'copyrel') {
+				void globalThis.navigator?.clipboard?.writeText(f.path || f.name);
+			} else if (act === 'copyabs') {
+				void globalThis.navigator?.clipboard?.writeText(fullPath);
+			} else if (act === 'copyname') {
+				void globalThis.navigator?.clipboard?.writeText(f.name);
+			} else if (act === 'copycontent' && commandServiceRef) {
+				const content = await commandServiceRef.executeCommand<string>('nodal.internal.readFile', f.path, baseDir);
+				if (typeof content === 'string') {
+					void globalThis.navigator?.clipboard?.writeText(content);
+				}
+			} else if (act === 'reveal' && commandServiceRef) {
+				void commandServiceRef.executeCommand('nodal.internal.revealProject', fullPath);
+			}
+			renderOverlay();
+		};
+	});
+
 	root.querySelectorAll<HTMLElement>('[data-ctxchat]').forEach(el => {
 		el.oncontextmenu = (e) => {
 			e.preventDefault();
 			e.stopPropagation();
 			const [pid, cid] = (el.getAttribute('data-ctxchat') || '').split(':');
 			if (pid && cid) {
+				projectContextMenu = null;
+				fileContextMenu = null;
 				chatContextMenu = { x: e.clientX, y: e.clientY, projectId: pid, chatId: cid };
 				renderOverlay();
 			}
@@ -6124,7 +6577,10 @@ function bindOverlayEvents(root: HTMLElement): void {
 			const chat = getActiveChat();
 			if (proj && chat) {
 				e.preventDefault();
-				chatContextMenu = { x: e.clientX, y: e.clientY, projectId: proj.id, chatId: chat.id };
+				const sel = globalThis.getSelection?.()?.toString()?.trim() || '';
+				projectContextMenu = null;
+				fileContextMenu = null;
+				chatContextMenu = { x: e.clientX, y: e.clientY, projectId: proj.id, chatId: chat.id, selectedText: sel || undefined };
 				renderOverlay();
 			}
 		};
@@ -6133,9 +6589,31 @@ function bindOverlayEvents(root: HTMLElement): void {
 	root.querySelectorAll<HTMLElement>('[data-ctxexp]').forEach(el => {
 		el.onclick = (e) => {
 			e.stopPropagation();
-			const fmt = (el.getAttribute('data-ctxexp') || 'md') as 'md' | 'txt' | 'pdf' | 'copy';
+			const fmt = (el.getAttribute('data-ctxexp') || 'md') as 'md' | 'txt' | 'pdf' | 'copy' | 'copysel' | 'delete';
 			if (chatContextMenu) {
-				exportChatDocument(chatContextMenu.projectId, chatContextMenu.chatId, fmt);
+				if (fmt === 'copysel' && chatContextMenu.selectedText) {
+					void globalThis.navigator?.clipboard?.writeText(chatContextMenu.selectedText);
+				} else if (fmt === 'delete') {
+					const p = projects.find(x => x.id === chatContextMenu!.projectId);
+					if (p) {
+						const idx = p.chats.findIndex(c => c.id === chatContextMenu!.chatId);
+						if (idx !== -1) {
+							const [removed] = p.chats.splice(idx, 1);
+							lastDeletedChat = { projectId: p.id, chat: removed };
+							if (p.chats.length === 0) {
+								const freshId = `c_${Date.now().toString(36)}`;
+								p.chats.push({ id: freshId, title: 'New Conversation', age: 'now' });
+							}
+							if (activeChatId === removed.id) {
+								activeChatId = p.chats[0]?.id || '';
+							}
+							saveProjects();
+							renderIdeAgentPanel();
+						}
+					}
+				} else if (fmt === 'md' || fmt === 'txt' || fmt === 'pdf' || fmt === 'copy') {
+					exportChatDocument(chatContextMenu.projectId, chatContextMenu.chatId, fmt);
+				}
 				chatContextMenu = null;
 				renderOverlay();
 			}
@@ -7120,20 +7598,55 @@ function bindOverlayEvents(root: HTMLElement): void {
 
 	root.querySelectorAll<HTMLElement>('[data-stab]').forEach(el => {
 		el.onclick = () => {
-			settingsTab = (el.getAttribute('data-stab') as SettingsTabId) || 'themes';
-			if (settingsTab === 'memory') {
+			const nextTab = (el.getAttribute('data-stab') as SettingsTabId) || 'general';
+			settingsTab = nextTab;
+			// Switch sections in-place with ZERO modal reload/flicker
+			root.querySelectorAll<HTMLElement>('[data-stab]').forEach(btn => {
+				btn.classList.toggle('active', btn.getAttribute('data-stab') === nextTab);
+			});
+			root.querySelectorAll<HTMLElement>('[data-spanel]').forEach(panelEl => {
+				panelEl.style.display = panelEl.getAttribute('data-spanel') === nextTab ? 'flex' : 'none';
+			});
+			if (nextTab === 'memory' && overlayMemoryState.global.length === 0 && overlayMemoryState.project.length === 0) {
 				void loadOverlayMemory();
 			}
-			if (settingsTab === 'rulebook') {
+			if (nextTab === 'rulebook') {
 				const activePath = getActiveProject()?.path || workspaceInfo.path || '';
 				if (!rulebookContent || rulebookLoadedFor !== activePath) {
 					void loadAgentsRulebook();
 				}
 			}
-			if (overlayVisible) {
-				renderOverlay();
-			} else {
-				renderStandaloneSettingsModal();
+		};
+	});
+
+	root.querySelectorAll<HTMLElement>('[data-setpref]').forEach(el => {
+		el.onclick = (e) => {
+			e.stopPropagation();
+			const raw = el.getAttribute('data-setpref') || '';
+			const sep = raw.indexOf(':');
+			if (sep <= 0) { return; }
+			const key = raw.slice(0, sep);
+			const val = raw.slice(sep + 1);
+			if (key === 'queueMode' && (val === 'queue' || val === 'immediate')) {
+				agentQueueMode = val;
+				globalThis.localStorage?.setItem('nodal.agent.queueMode', val);
+			} else if (key === 'sendKey' && (val === 'enter' || val === 'ctrl+enter')) {
+				agentSendKey = val;
+				globalThis.localStorage?.setItem('nodal.agent.sendKey', val);
+			} else if (key === 'notifyComplete') {
+				agentNotifyComplete = val === 'true';
+				globalThis.localStorage?.setItem('nodal.agent.notifyComplete', String(agentNotifyComplete));
+			} else if (key === 'notifyApproval') {
+				agentNotifyApproval = val === 'true';
+				globalThis.localStorage?.setItem('nodal.agent.notifyApproval', String(agentNotifyApproval));
+			} else if (key === 'approvalPolicy' && (val === 'risky' || val === 'always')) {
+				agentApprovalPolicy = val;
+				globalThis.localStorage?.setItem('nodal.agent.approvalPolicy', val);
+			}
+			const segWrap = el.closest('.nodal-set-seg');
+			if (segWrap) {
+				segWrap.querySelectorAll<HTMLElement>('button').forEach(b => b.classList.remove('active'));
+				el.classList.add('active');
 			}
 		};
 	});
@@ -7332,8 +7845,8 @@ function renderIdeAgentPanel(): void {
 		: true;
 
 	const winW = globalThis.innerWidth || 1280;
-	const isWide40 = auxBar.clientWidth >= winW * 0.40;
-	const showSessions = ideSessionsManualToggle !== null ? ideSessionsManualToggle : isWide40;
+	const isWide50 = auxBar.clientWidth >= winW * 0.50;
+	const showSessions = ideSessionsManualToggle !== null ? ideSessionsManualToggle : isWide50;
 
 	const activeProj = getActiveProject();
 	const activeChat = getActiveChat();
@@ -7355,7 +7868,7 @@ function renderIdeAgentPanel(): void {
 				<div style="display:flex;align-items:center;gap:4px;">
 					<button class="nodal-icon-btn" style="width:24px;height:24px;" title="New Conversation" data-ideact="newChat">${ICONS.plus}</button>
 					<button class="nodal-pill" style="padding:2px 8px;font-size:10.5px;border-color:rgba(34,197,94,0.4);color:#4ADE80;" data-ideact="openFullAgent" title="Open Full-Screen Agent Mode">Expand</button>
-					<button class="nodal-icon-btn ${showSessions ? 'active' : ''}" style="width:24px;height:24px;" title="Toggle Sessions on Right (auto-opens at 40% width)" data-ideact="toggleSessions">${ICONS.rightSidebar}</button>
+					<button class="nodal-icon-btn ${showSessions ? 'active' : ''}" style="width:24px;height:24px;" title="Toggle Sessions on Right (auto-opens at 50% width)" data-ideact="toggleSessions">${ICONS.rightSidebar}</button>
 				</div>
 			</header>
 
@@ -7498,10 +8011,15 @@ function renderIdeAgentPanel(): void {
 					const isCur = proj.id === activeProjectId && chat.id === activeChatId;
 					const badge = renderChatStatusBadge(chat.id);
 					return `
-						<button style="border:none;border-radius:7px;padding:6px 8px;background:${isCur ? 'rgba(34,197,94,0.13)' : 'transparent'};color:${isCur ? 'var(--vscode-foreground, #F8FAFC)' : 'var(--vscode-descriptionForeground, #94A3B8)'};font-size:11.5px;cursor:pointer;display:flex;align-items:center;gap:6px;text-align:left;width:100%;" data-idesel="${proj.id}:${chat.id}">
-							${badge}
-							<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;">${escapeHtml(chat.title)}</span>
-						</button>
+						<div class="nodal-chat-row" style="padding:2px 4px;border-radius:7px;background:${isCur ? 'rgba(34,197,94,0.13)' : 'transparent'};display:flex;align-items:center;gap:4px;">
+							<button style="border:none;border-radius:6px;padding:5px 4px;background:transparent;color:${isCur ? 'var(--vscode-foreground, #F8FAFC)' : 'var(--vscode-descriptionForeground, #94A3B8)'};font-size:11.5px;cursor:pointer;display:flex;align-items:center;gap:6px;text-align:left;flex:1;min-width:0;" data-idesel="${proj.id}:${chat.id}">
+								${badge}
+								<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;">${escapeHtml(chat.title)}</span>
+							</button>
+							<button class="nodal-icon-btn" style="width:22px;height:22px;flex-shrink:0;color:#94A3B8;opacity:0.75;" title="Delete Session" data-idedelchat="${proj.id}:${chat.id}">
+								<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
+							</button>
+						</div>
 					`;
 				}).join('')}
 			</div>
@@ -7749,6 +8267,32 @@ function renderIdeAgentPanel(): void {
 				activeProjectId = pid;
 				activeChatId = cid;
 				renderIdeAgentPanel();
+			}
+		};
+	});
+	panel.querySelectorAll<HTMLElement>('[data-idedelchat]').forEach(el => {
+		el.onclick = (e) => {
+			e.stopPropagation();
+			const [pid, cid] = (el.getAttribute('data-idedelchat') || '').split(':');
+			const p = projects.find(x => x.id === pid);
+			if (p) {
+				const idx = p.chats.findIndex(c => c.id === cid);
+				if (idx !== -1) {
+					const [removed] = p.chats.splice(idx, 1);
+					lastDeletedChat = { projectId: pid, chat: removed };
+					if (p.chats.length === 0) {
+						const freshId = `c_${Date.now().toString(36)}`;
+						p.chats.push({ id: freshId, title: 'New Conversation', age: 'now' });
+					}
+					if (activeChatId === cid) {
+						activeChatId = p.chats[0]?.id || '';
+					}
+					saveProjects();
+					renderIdeAgentPanel();
+					if (overlayVisible) {
+						renderOverlay();
+					}
+				}
 			}
 		};
 	});

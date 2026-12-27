@@ -68,7 +68,15 @@ export class ToggleAuxiliaryBarAction extends Action2 {
 	}
 
 	override async run(accessor: ServicesAccessor): Promise<void> {
-		accessor.get(IWorkbenchLayoutService).toggleSecondarySideBar();
+		const layoutService = accessor.get(IWorkbenchLayoutService);
+		const isVisible = layoutService.isVisible(Parts.AUXILIARYBAR_PART);
+		const auxEl = globalThis.document?.querySelector<HTMLElement>('.part.auxiliarybar');
+		if (isVisible && auxEl) {
+			auxEl.classList.add('nodal-aux-closing');
+			await new Promise<void>(resolve => setTimeout(resolve, 180));
+			auxEl.classList.remove('nodal-aux-closing');
+		}
+		layoutService.toggleSecondarySideBar();
 	}
 }
 

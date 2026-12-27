@@ -49,7 +49,8 @@
 	"contributes": {
 		"configurationDefaults": {
 			"workbench.colorTheme": "Nodal Dark",
-			"workbench.secondarySideBar.defaultVisibility": "visible"
+			"workbench.secondarySideBar.defaultVisibility": "visible",
+			"terminal.integrated.gpuAcceleration": "off"
 		},
 		"viewsContainers": {
 			"activitybar": [

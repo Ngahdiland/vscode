@@ -60,9 +60,15 @@ export class AuxiliaryBarPart extends AbstractPaneCompositePart {
 	static readonly placeholdeViewContainersKey = 'workbench.auxiliarybar.placeholderPanels';
 	static readonly viewContainersWorkspaceStateKey = 'workbench.auxiliarybar.viewContainersWorkspaceState';
 
-	// Use the side bar dimensions
+	// Use the side bar dimensions, capped at 60% of the window width for Nodal Agent
 	override readonly minimumWidth: number = 170;
-	override readonly maximumWidth: number = Number.POSITIVE_INFINITY;
+	override get maximumWidth(): number {
+		const containerWidth = this.layoutService.mainContainerDimension.width;
+		if (containerWidth > 0) {
+			return Math.max(this.minimumWidth, Math.round(containerWidth * 0.60));
+		}
+		return Number.POSITIVE_INFINITY;
+	}
 	override readonly minimumHeight: number = 0;
 	override readonly maximumHeight: number = Number.POSITIVE_INFINITY;
 

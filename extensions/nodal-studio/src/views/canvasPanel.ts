@@ -35,6 +35,7 @@ export class NodalCanvasPanel {
 	private viewMode: CanvasViewMode;
 	private viewport: CanvasViewport = 'desktop';
 	private canvasEditEnabled = false;
+	private promptPickerEnabled = false;
 	private previewUrl = 'http://localhost:3000';
 	private proxiedUrl = '';
 	private activeStaticFile: string | null = null;
@@ -137,6 +138,16 @@ export class NodalCanvasPanel {
 					break;
 				case 'toggleCanvasEdit':
 					this.canvasEditEnabled = Boolean(message.enabled);
+					if (this.canvasEditEnabled) {
+						this.promptPickerEnabled = false;
+					}
+					this.postUiSync();
+					break;
+				case 'togglePromptPicker':
+					this.promptPickerEnabled = Boolean(message.enabled);
+					if (this.promptPickerEnabled) {
+						this.canvasEditEnabled = false;
+					}
 					this.postUiSync();
 					break;
 				case 'setUrl':
@@ -408,6 +419,7 @@ export class NodalCanvasPanel {
 			viewMode: this.viewMode,
 			viewport: this.viewport,
 			canvasEditEnabled: this.canvasEditEnabled,
+			promptPickerEnabled: this.promptPickerEnabled,
 			highlightedElement: this.highlightedElement
 		});
 	}
@@ -458,6 +470,7 @@ export class NodalCanvasPanel {
 			viewMode: this.viewMode,
 			viewport: this.viewport,
 			canvasEditEnabled: this.canvasEditEnabled,
+			promptPickerEnabled: this.promptPickerEnabled,
 			highlightedElement: this.highlightedElement
 		});
 
@@ -503,6 +516,32 @@ export class NodalCanvasPanel {
 	.prompt-bar { display: none; gap: 8px; padding: 8px 12px; background: var(--surface); border-top: 1px solid var(--accent); align-items: center; }
 	.prompt-bar.open { display: flex; }
 	.prompt-bar input { flex: 1; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 7px 10px; font-size: 12px; outline: none; }
+	.prompt-hint-banner {
+		display: none; align-items: center; justify-content: space-between; gap: 10px;
+		padding: 6px 12px; background: rgba(34, 197, 94, 0.1);
+		border-bottom: 1px solid rgba(34, 197, 94, 0.3); color: #A7F3D0; font-size: 11.5px;
+	}
+	.prompt-hint-banner.open { display: flex; }
+	.pinpoint-popover {
+		display: none; position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%);
+		width: min(520px, calc(100vw - 32px)); z-index: 60;
+		background: rgba(14, 20, 16, 0.96); backdrop-filter: blur(14px);
+		border: 1px solid rgba(34, 197, 94, 0.48); border-radius: 12px;
+		box-shadow: 0 20px 56px rgba(0, 0, 0, 0.68), 0 0 0 1px rgba(34, 197, 94, 0.14);
+		padding: 12px 14px; flex-direction: column; gap: 9px;
+	}
+	.pinpoint-popover.open { display: flex; }
+	.pinpoint-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+	.pinpoint-target { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+	.pinpoint-path { font-family: Consolas, monospace; font-size: 10.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.pinpoint-textarea {
+		width: 100%; min-height: 54px; max-height: 140px; resize: vertical;
+		background: var(--bg); color: var(--text); border: 1px solid var(--border);
+		border-radius: 8px; padding: 8px 10px; font-family: inherit; font-size: 12.5px;
+		line-height: 1.45; outline: none;
+	}
+	.pinpoint-textarea:focus { border-color: rgba(34, 197, 94, 0.6); }
+	.pinpoint-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 </style>
 </head>
 <body>
@@ -534,10 +573,16 @@ export class NodalCanvasPanel {
 			</button>
 		</div>
 
-		<button id="btnCanvasEdit" class="icon-btn" onclick="toggleCanvas()" title="Toggle On-Screen Visual Inspector">
-			<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
-			Canvas Edit
-		</button>
+		<div class="group" role="group" aria-label="Canvas Tools">
+			<button id="btnCanvasEdit" class="icon-btn" onclick="toggleCanvas()" title="Toggle On-Screen Visual Style Editor">
+				<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+				Canvas Edit
+			</button>
+			<button id="btnPromptPicker" class="icon-btn" onclick="togglePromptPicker()" title="Pinpoint Prompt: click any element on the page to send a targeted prompt to Nodal Agent">
+				<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M12 7v4"/><path d="M10 9h4"/></svg>
+				Prompt
+			</button>
+		</div>
 
 		<span class="badge" title="Detected workspace project">${escapeHtml(frameworkBadge)}</span>
 		${htmlFiles.length > 1 ? `
@@ -552,6 +597,11 @@ export class NodalCanvasPanel {
 		<button class="icon-btn" onclick="reloadPreview()" title="Reload Preview">
 			<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
 		</button>
+	</div>
+
+	<div id="promptHintBanner" class="prompt-hint-banner">
+		<span><strong>Pinpoint Prompt Active:</strong> Hover and click any button, section, container, form, table, or element on the page to attach a prompt for Nodal Agent.</span>
+		<button class="secondary-btn" style="padding:2px 8px;font-size:11px;" onclick="togglePromptPicker()">Exit</button>
 	</div>
 
 	<div class="workspace">
@@ -626,6 +676,24 @@ export class NodalCanvasPanel {
 		</aside>
 	</div>
 
+	<div id="pinpointPopover" class="pinpoint-popover" role="dialog" aria-label="Pinpoint Element Prompt">
+		<div class="pinpoint-header">
+			<div class="pinpoint-target">
+				<span id="pinpointTag" class="badge">&lt;element&gt;</span>
+				<span id="pinpointPath" class="pinpoint-path"></span>
+			</div>
+			<button class="icon-btn" style="padding:2px 6px;" onclick="closePinpointPopover()" title="Dismiss (Esc)">&#x2715;</button>
+		</div>
+		<textarea id="pinpointInput" class="pinpoint-textarea" placeholder="Tell Nodal Agent what to change, add, or build starting from this element..." onkeydown="if(event.key==='Enter' && !event.shiftKey){ event.preventDefault(); sendPinpointPrompt(); } else if(event.key==='Escape'){ closePinpointPopover(); }"></textarea>
+		<div class="pinpoint-footer">
+			<span style="font-size:10.5px;color:var(--muted);">Enter to send · Shift+Enter for new line</span>
+			<div style="display:flex;gap:6px;">
+				<button class="secondary-btn" onclick="closePinpointPopover()">Cancel</button>
+				<button class="primary-btn" onclick="sendPinpointPrompt()">Send to Agent</button>
+			</div>
+		</div>
+	</div>
+
 	<div id="promptBar" class="prompt-bar">
 		<span id="promptTargetChip" class="badge" style="display:none;"></span>
 		<input id="elPrompt" placeholder="Describe an AI change for the selected element (e.g. Make this a primary gradient button)..." onkeydown="if(event.key==='Enter') sendPrompt()" />
@@ -636,9 +704,31 @@ export class NodalCanvasPanel {
 		const vscode = acquireVsCodeApi();
 		let uiState = ${initialStateJson};
 
+		let pinpointPopoverOpen = false;
+
 		function setMode(mode) { vscode.postMessage({ type: 'setMode', mode }); }
 		function setViewport(viewport) { vscode.postMessage({ type: 'setViewport', viewport }); }
-		function toggleCanvas() { vscode.postMessage({ type: 'toggleCanvasEdit', enabled: !uiState.canvasEditEnabled }); }
+		function toggleCanvas() {
+			pinpointPopoverOpen = false;
+			vscode.postMessage({ type: 'toggleCanvasEdit', enabled: !uiState.canvasEditEnabled });
+		}
+		function togglePromptPicker() {
+			const next = !uiState.promptPickerEnabled;
+			if (!next) { pinpointPopoverOpen = false; }
+			vscode.postMessage({ type: 'togglePromptPicker', enabled: next });
+		}
+		function closePinpointPopover() {
+			pinpointPopoverOpen = false;
+			document.getElementById('pinpointPopover').classList.remove('open');
+		}
+		function sendPinpointPrompt() {
+			const input = document.getElementById('pinpointInput');
+			const text = input.value.trim();
+			if (!text) return;
+			vscode.postMessage({ type: 'elementPrompt', prompt: text });
+			input.value = '';
+			closePinpointPopover();
+		}
 		function applyUrl() { vscode.postMessage({ type: 'setUrl', url: document.getElementById('url').value }); }
 		function reloadPreview() { vscode.postMessage({ type: 'reload' }); }
 		function openSource() { vscode.postMessage({ type: 'openSource' }); }
@@ -677,7 +767,10 @@ export class NodalCanvasPanel {
 		function syncIframeEditMode() {
 			const frame = document.getElementById('previewFrame');
 			if (frame && frame.contentWindow) {
-				frame.contentWindow.postMessage({ type: 'nodal-canvas:set-edit-mode', enabled: uiState.canvasEditEnabled }, '*');
+				frame.contentWindow.postMessage({
+					type: 'nodal-canvas:set-edit-mode',
+					enabled: Boolean(uiState.canvasEditEnabled || uiState.promptPickerEnabled)
+				}, '*');
 			}
 		}
 
@@ -689,6 +782,8 @@ export class NodalCanvasPanel {
 			document.getElementById('btnVpTablet').classList.toggle('active', uiState.viewport === 'tablet');
 			document.getElementById('btnVpMobile').classList.toggle('active', uiState.viewport === 'mobile');
 			document.getElementById('btnCanvasEdit').classList.toggle('active', uiState.canvasEditEnabled);
+			document.getElementById('btnPromptPicker').classList.toggle('active', Boolean(uiState.promptPickerEnabled));
+			document.getElementById('promptHintBanner').classList.toggle('open', Boolean(uiState.promptPickerEnabled));
 
 			const shell = document.getElementById('frameShell');
 			shell.className = 'frame-shell ' + (uiState.viewport === 'desktop' ? '' : uiState.viewport);
@@ -696,7 +791,18 @@ export class NodalCanvasPanel {
 			document.getElementById('inspectorPanel').classList.toggle('open', uiState.canvasEditEnabled);
 			document.getElementById('promptBar').classList.toggle('open', uiState.canvasEditEnabled);
 
+			const popover = document.getElementById('pinpointPopover');
 			const el = uiState.highlightedElement;
+			if (uiState.promptPickerEnabled && pinpointPopoverOpen && el) {
+				document.getElementById('pinpointTag').textContent = '<' + (el.label || el.tagName) + '>';
+				document.getElementById('pinpointPath').textContent = el.sourceFile
+					? (el.sourceFile + ':' + (el.startLine || 1))
+					: (el.domPath || '');
+				popover.classList.add('open');
+				setTimeout(() => document.getElementById('pinpointInput')?.focus(), 30);
+			} else {
+				popover.classList.remove('open');
+			}
 			const emptyEl = document.getElementById('inspectorEmpty');
 			const ctrlEl = document.getElementById('inspectorControls');
 			const chip = document.getElementById('promptTargetChip');
@@ -747,12 +853,16 @@ export class NodalCanvasPanel {
 			const msg = event.data;
 			if (!msg || typeof msg !== 'object') return;
 			if (msg.type === 'nodal-canvas:element-selected' && msg.element) {
+				if (uiState.promptPickerEnabled) {
+					pinpointPopoverOpen = true;
+				}
 				vscode.postMessage({ type: 'elementSelected', element: msg.element });
 			} else if (msg.type === 'sync') {
 				uiState = {
 					viewMode: msg.viewMode,
 					viewport: msg.viewport,
 					canvasEditEnabled: msg.canvasEditEnabled,
+					promptPickerEnabled: Boolean(msg.promptPickerEnabled),
 					highlightedElement: msg.highlightedElement
 				};
 				renderUi();
