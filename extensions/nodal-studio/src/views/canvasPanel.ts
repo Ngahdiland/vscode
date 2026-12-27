@@ -436,7 +436,7 @@ export class NodalCanvasPanel {
 		const emptyStateHtml = !showIframe ? (() => {
 			if (this.serverStarting && info?.devCommand) {
 				return `
-					<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;padding:32px;text-align:center;background:#090D0B;color:#E6EDE8;gap:12px;">
+					<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;padding:32px;text-align:center;background:var(--bg);color:var(--text);gap:12px;">
 						<span class="badge">${escapeHtml(frameworkBadge)}</span>
 						<h3 style="margin:0;font-size:16px;font-weight:600;">Starting ${escapeHtml(info.framework)} Dev Server...</h3>
 						<p style="margin:0;font-size:12.5px;color:#8FA396;max-width:420px;line-height:1.5;">Running <code>${escapeHtml(info.devCommand)}</code> in your terminal. Nodal Visual Canvas will connect automatically as soon as <code>${escapeHtml(info.previewUrl || this.previewUrl)}</code> is ready.</p>
@@ -445,7 +445,7 @@ export class NodalCanvasPanel {
 			}
 			if (info?.kind === 'dev-server') {
 				return `
-					<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;padding:32px;text-align:center;background:#090D0B;color:#E6EDE8;gap:12px;">
+					<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;padding:32px;text-align:center;background:var(--bg);color:var(--text);gap:12px;">
 						<span class="badge">${escapeHtml(frameworkBadge)}</span>
 						<h3 style="margin:0;font-size:16px;font-weight:600;">${escapeHtml(info.framework)} Server Not Running Yet</h3>
 						<p style="margin:0;font-size:12.5px;color:#8FA396;max-width:440px;line-height:1.5;">Start your project dev server first so Nodal Visual Canvas can preview <code>${escapeHtml(info.previewUrl || this.previewUrl)}</code>.</p>
@@ -458,7 +458,7 @@ export class NodalCanvasPanel {
 				`;
 			}
 			return `
-				<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;padding:32px;text-align:center;background:#090D0B;color:#E6EDE8;gap:12px;">
+				<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;padding:32px;text-align:center;background:var(--bg);color:var(--text);gap:12px;">
 					<span class="badge">${escapeHtml(frameworkBadge)}</span>
 					<h3 style="margin:0;font-size:16px;font-weight:600;">${escapeHtml(info?.framework || 'Project')} Detected</h3>
 					<p style="margin:0;font-size:12.5px;color:#8FA396;max-width:440px;line-height:1.5;">${escapeHtml(info?.runHint || 'Open an HTML file or enter a localhost URL above to preview.')}</p>
@@ -499,7 +499,7 @@ export class NodalCanvasPanel {
 	.url-input { flex: 1; min-width: 150px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 5px 10px; font-size: 12px; outline: none; font-family: Consolas, monospace; }
 	.url-input:focus { border-color: rgba(34,197,94,0.55); }
 	.workspace { flex: 1; display: flex; min-height: 0; overflow: hidden; }
-	.stage { flex: 1; display: flex; align-items: stretch; justify-content: center; background: #070A08; padding: 10px; overflow: auto; }
+	.stage { flex: 1; display: flex; align-items: stretch; justify-content: center; background: var(--vscode-editorGroup-emptyBackground, var(--bg)); padding: 10px; overflow: auto; }
 	.frame-shell { width: 100%; height: 100%; display: flex; flex-direction: column; border-radius: 10px; overflow: hidden; border: 1px solid var(--border); background: #FFFFFF; transition: width 220ms cubic-bezier(0.16, 1, 0.3, 1); box-shadow: 0 12px 32px rgba(0,0,0,0.45); }
 	.frame-shell.tablet { width: 768px; max-width: 100%; }
 	.frame-shell.mobile { width: 390px; max-width: 100%; }
@@ -518,16 +518,17 @@ export class NodalCanvasPanel {
 	.prompt-bar input { flex: 1; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 7px 10px; font-size: 12px; outline: none; }
 	.prompt-hint-banner {
 		display: none; align-items: center; justify-content: space-between; gap: 10px;
-		padding: 6px 12px; background: rgba(34, 197, 94, 0.1);
-		border-bottom: 1px solid rgba(34, 197, 94, 0.3); color: #A7F3D0; font-size: 11.5px;
+		padding: 6px 12px; background: rgba(34, 197, 94, 0.12);
+		border-bottom: 1px solid rgba(34, 197, 94, 0.35); color: var(--text); font-size: 11.5px;
 	}
 	.prompt-hint-banner.open { display: flex; }
 	.pinpoint-popover {
 		display: none; position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%);
 		width: min(520px, calc(100vw - 32px)); z-index: 60;
-		background: rgba(14, 20, 16, 0.96); backdrop-filter: blur(14px);
-		border: 1px solid rgba(34, 197, 94, 0.48); border-radius: 12px;
-		box-shadow: 0 20px 56px rgba(0, 0, 0, 0.68), 0 0 0 1px rgba(34, 197, 94, 0.14);
+		background: var(--vscode-editorWidget-background, var(--surface));
+		color: var(--text);
+		border: 1px solid rgba(34, 197, 94, 0.52); border-radius: 12px;
+		box-shadow: 0 20px 56px rgba(0, 0, 0, 0.42), 0 0 0 1px rgba(34, 197, 94, 0.14);
 		padding: 12px 14px; flex-direction: column; gap: 9px;
 	}
 	.pinpoint-popover.open { display: flex; }

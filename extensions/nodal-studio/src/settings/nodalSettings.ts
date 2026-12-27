@@ -218,6 +218,10 @@ export function openNodalSettingsPanel(
 		background: rgba(239, 68, 68, 0.12); color: #FCA5A5; border: 1px solid rgba(239, 68, 68, 0.35);
 		border-radius: 6px; padding: 6px 12px; font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap;
 	}
+	body.vscode-light .badge { color: #15803D; background: rgba(22, 163, 74, 0.14); }
+	body.vscode-light .avatar { color: #15803D; background: rgba(22, 163, 74, 0.14); border-color: rgba(22, 163, 74, 0.35); }
+	body.vscode-light .btn-danger { color: #B91C1C; background: rgba(220, 38, 38, 0.08); border-color: rgba(220, 38, 38, 0.3); }
+	body.vscode-light .seg-btn.active { background: var(--bg); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,0.08); }
 	.btn-group { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 	.empty-note { padding: 14px 16px; color: var(--muted); font-size: 12px; }
 </style>

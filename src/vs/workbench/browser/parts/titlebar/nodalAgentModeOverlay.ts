@@ -913,26 +913,26 @@ function renderMainPluginsView(): string {
 						<button class="nodal-pill" style="padding:5px 12px;font-size:12px;" data-openplugin="-1">${ICONS.back}<span>Back to Plugins</span></button>
 						<button class="nodal-pill" style="padding:5px 12px;font-size:12px;" data-action="closePluginsMain">Back to Chat</button>
 					</div>
-					<div style="display:flex;align-items:center;justify-content:space-between;gap:20px;padding:22px 24px;border-radius:14px;background:#0D131D;border:1px solid rgba(255,255,255,0.08);">
+					<div style="display:flex;align-items:center;justify-content:space-between;gap:20px;padding:22px 24px;border-radius:14px;background:var(--vscode-editorWidget-background, #0D131D);border:1px solid var(--vscode-panel-border, rgba(255,255,255,0.08));">
 						<div style="display:flex;align-items:center;gap:16px;flex:1;min-width:0;">
-							<span style="width:56px;height:56px;border-radius:14px;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.1);display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;">${p.logo}</span>
+							<span style="width:56px;height:56px;border-radius:14px;background:var(--vscode-input-background, rgba(255,255,255,0.06));border:1px solid var(--vscode-panel-border, rgba(255,255,255,0.1));display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;">${p.logo}</span>
 							<div style="flex:1;min-width:0;">
-								<div style="font-size:20px;font-weight:700;color:#F8FAFC;line-height:1.25;">${escapeHtml(p.name)}</div>
-								<div style="font-size:13px;color:#94A3B8;margin-top:5px;line-height:1.5;word-break:normal;overflow-wrap:break-word;">${escapeHtml(p.desc)}</div>
+								<div style="font-size:20px;font-weight:700;color:var(--vscode-foreground, #F8FAFC);line-height:1.25;">${escapeHtml(p.name)}</div>
+								<div style="font-size:13px;color:var(--vscode-descriptionForeground, #94A3B8);margin-top:5px;line-height:1.5;word-break:normal;overflow-wrap:break-word;">${escapeHtml(p.desc)}</div>
 							</div>
 						</div>
-						<button class="nodal-btn-green" style="width:auto;min-width:104px;padding:8px 18px;font-size:12.5px;flex-shrink:0;white-space:nowrap;${p.active ? 'background:rgba(34,197,94,0.14);color:#4ADE80;border:1px solid rgba(34,197,94,0.4);' : ''}" data-toggleplugin="${selectedPluginIdx}">${p.active ? 'Installed' : '+ Add'}</button>
+						<button class="nodal-btn-green" style="width:auto;min-width:104px;padding:8px 18px;font-size:12.5px;flex-shrink:0;white-space:nowrap;${p.active ? 'background:rgba(34,197,94,0.14);color:#16A34A;border:1px solid rgba(34,197,94,0.4);' : ''}" data-toggleplugin="${selectedPluginIdx}">${p.active ? 'Installed' : '+ Add'}</button>
 					</div>
-					<div style="padding:18px 20px;border-radius:12px;background:#0B1018;border:1px solid rgba(255,255,255,0.08);font-size:13px;color:#CBD5E1;line-height:1.6;">
-						<div style="font-size:11px;text-transform:uppercase;letter-spacing:0.06em;color:#64748B;margin-bottom:8px;font-weight:600;">Overview</div>
+					<div style="padding:18px 20px;border-radius:12px;background:var(--vscode-sideBar-background, #0B1018);border:1px solid var(--vscode-panel-border, rgba(255,255,255,0.08));font-size:13px;color:var(--vscode-foreground, #CBD5E1);line-height:1.6;">
+						<div style="font-size:11px;text-transform:uppercase;letter-spacing:0.06em;color:var(--vscode-descriptionForeground, #64748B);margin-bottom:8px;font-weight:600;">Overview</div>
 						${p.active
 							? 'Connected and active in Nodal Agent. Tools, skills, and context providers from this plugin are enabled for your workspace.'
 							: 'Click + Add to connect this plugin and enable its tools, skills, and MCP servers inside Nodal Agent.'}
 					</div>
-					<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px;padding:16px 20px;border-radius:12px;background:#0B1018;border:1px solid rgba(255,255,255,0.08);font-size:12px;">
-						<div><div style="color:#64748B;font-size:10.5px;">Developer</div><div style="color:#E2E8F0;font-weight:600;margin-top:3px;">${escapeHtml(p.name)} / DACdraft</div></div>
-						<div><div style="color:#64748B;font-size:10.5px;">Version</div><div style="color:#E2E8F0;font-weight:600;margin-top:3px;">2.0.0</div></div>
-						<div><div style="color:#64748B;font-size:10.5px;">Status</div><div style="color:${p.active ? '#4ADE80' : '#94A3B8'};font-weight:600;margin-top:3px;">${p.active ? 'Active' : 'Available'}</div></div>
+					<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px;padding:16px 20px;border-radius:12px;background:var(--vscode-sideBar-background, #0B1018);border:1px solid var(--vscode-panel-border, rgba(255,255,255,0.08));font-size:12px;">
+						<div><div style="color:var(--vscode-descriptionForeground, #64748B);font-size:10.5px;">Developer</div><div style="color:var(--vscode-foreground, #E2E8F0);font-weight:600;margin-top:3px;">${escapeHtml(p.name)} / DACdraft</div></div>
+						<div><div style="color:var(--vscode-descriptionForeground, #64748B);font-size:10.5px;">Version</div><div style="color:var(--vscode-foreground, #E2E8F0);font-weight:600;margin-top:3px;">2.0.0</div></div>
+						<div><div style="color:var(--vscode-descriptionForeground, #64748B);font-size:10.5px;">Status</div><div style="color:${p.active ? '#16A34A' : 'var(--vscode-descriptionForeground, #94A3B8)'};font-weight:600;margin-top:3px;">${p.active ? 'Active' : 'Available'}</div></div>
 					</div>
 				</div>
 			</div>
@@ -1905,10 +1905,29 @@ function ensureStyles(): void {
 }
 #${OVERLAY_ID} {
 	position: fixed; inset: 0; width: 100vw; height: 100vh; z-index: 9999;
-	background: #090D12; color: #E6EDE8;
-	font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
+	background: var(--vscode-editor-background, #090D12);
+	color: var(--vscode-foreground, #E6EDE8);
+	font-family: var(--vscode-font-family, -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif);
 	font-size: 13px; display: flex; flex-direction: column; overflow: hidden;
 	animation: nodalFadeIn 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.vscode-light #${OVERLAY_ID}, .vscode-light #${IDE_AGENT_PANEL_ID} {
+	color: var(--vscode-foreground, #1E293B);
+}
+.vscode-light .nodal-modal-bg {
+	background: rgba(15, 23, 42, 0.32);
+}
+.vscode-light .nodal-set-nav-item:hover {
+	background: rgba(15, 23, 42, 0.06);
+}
+.vscode-light .nodal-set-seg button.active {
+	background: var(--vscode-editor-background, #FFFFFF);
+	color: var(--vscode-foreground, #0F172A);
+	box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+.vscode-light #${OVERLAY_ID} *::-webkit-scrollbar-thumb,
+.vscode-light #${IDE_AGENT_PANEL_ID} *::-webkit-scrollbar-thumb {
+	background: rgba(15, 23, 42, 0.22);
 }
 #${OVERLAY_ID} * { box-sizing: border-box; }
 #${OVERLAY_ID} ::-webkit-scrollbar { width: 6px; height: 6px; }
@@ -3779,7 +3798,7 @@ function renderChatContextMenu(): string {
 		const left = Math.min(projectContextMenu.x, (globalThis.innerWidth || 1280) - 220);
 		const top = Math.min(projectContextMenu.y, (globalThis.innerHeight || 720) - 260);
 		return `
-			<div class="nodal-chat-ctx-menu" style="position:fixed;left:${left}px;top:${top}px;z-index:2147483647;min-width:208px;background:#0C1118;border:1px solid rgba(255,255,255,0.14);border-radius:9px;padding:5px;box-shadow:0 16px 40px rgba(0,0,0,0.75);display:flex;flex-direction:column;gap:2px;" data-stopprop="1">
+			<div class="nodal-chat-ctx-menu" style="position:fixed;left:${left}px;top:${top}px;z-index:2147483647;min-width:208px;background:var(--vscode-menu-background, var(--vscode-editorWidget-background, #0C1118));color:var(--vscode-menu-foreground, var(--vscode-foreground, #E2E8F0));border:1px solid var(--vscode-menu-border, var(--vscode-panel-border, rgba(255,255,255,0.14)));border-radius:9px;padding:5px;box-shadow:0 16px 40px rgba(0,0,0,0.42);display:flex;flex-direction:column;gap:2px;" data-stopprop="1">
 				<div style="font-size:10px;color:#64748B;padding:3px 8px;text-transform:uppercase;letter-spacing:0.05em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(p.name)}</div>
 				<button class="nodal-nav-btn" style="padding:6px 8px;font-size:12px;" data-ctxprojact="pin:${p.id}">${p.pinned ? 'Unpin Project' : 'Pin Project'}</button>
 				<button class="nodal-nav-btn" style="padding:6px 8px;font-size:12px;" data-ctxprojact="newchat:${p.id}">New Conversation</button>
@@ -3798,7 +3817,7 @@ function renderChatContextMenu(): string {
 		const left = Math.min(f.x, (globalThis.innerWidth || 1280) - 220);
 		const top = Math.min(f.y, (globalThis.innerHeight || 720) - 220);
 		return `
-			<div class="nodal-chat-ctx-menu" style="position:fixed;left:${left}px;top:${top}px;z-index:2147483647;min-width:208px;background:#0C1118;border:1px solid rgba(255,255,255,0.14);border-radius:9px;padding:5px;box-shadow:0 16px 40px rgba(0,0,0,0.75);display:flex;flex-direction:column;gap:2px;" data-stopprop="1">
+			<div class="nodal-chat-ctx-menu" style="position:fixed;left:${left}px;top:${top}px;z-index:2147483647;min-width:208px;background:var(--vscode-menu-background, var(--vscode-editorWidget-background, #0C1118));color:var(--vscode-menu-foreground, var(--vscode-foreground, #E2E8F0));border:1px solid var(--vscode-menu-border, var(--vscode-panel-border, rgba(255,255,255,0.14)));border-radius:9px;padding:5px;box-shadow:0 16px 40px rgba(0,0,0,0.42);display:flex;flex-direction:column;gap:2px;" data-stopprop="1">
 				<div style="font-size:10px;color:#64748B;padding:3px 8px;text-transform:uppercase;letter-spacing:0.05em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(f.name)}</div>
 				${f.kind === 'file' ? `<button class="nodal-nav-btn" style="padding:6px 8px;font-size:12px;" data-ctxfileact="open">Open in IDE</button>` : ''}
 				<button class="nodal-nav-btn" style="padding:6px 8px;font-size:12px;" data-ctxfileact="copyrel">Copy Relative Path</button>
@@ -3816,7 +3835,7 @@ function renderChatContextMenu(): string {
 	const left = Math.min(chatContextMenu.x, (globalThis.innerWidth || 1280) - 210);
 	const top = Math.min(chatContextMenu.y, (globalThis.innerHeight || 720) - 210);
 	return `
-		<div class="nodal-chat-ctx-menu" style="position:fixed;left:${left}px;top:${top}px;z-index:2147483647;min-width:196px;background:#0C1118;border:1px solid rgba(255,255,255,0.14);border-radius:9px;padding:5px;box-shadow:0 16px 40px rgba(0,0,0,0.75);display:flex;flex-direction:column;gap:2px;" data-stopprop="1">
+		<div class="nodal-chat-ctx-menu" style="position:fixed;left:${left}px;top:${top}px;z-index:2147483647;min-width:196px;background:var(--vscode-menu-background, var(--vscode-editorWidget-background, #0C1118));color:var(--vscode-menu-foreground, var(--vscode-foreground, #E2E8F0));border:1px solid var(--vscode-menu-border, var(--vscode-panel-border, rgba(255,255,255,0.14)));border-radius:9px;padding:5px;box-shadow:0 16px 40px rgba(0,0,0,0.42);display:flex;flex-direction:column;gap:2px;" data-stopprop="1">
 			${chatContextMenu.selectedText ? `
 				<button class="nodal-nav-btn" style="padding:6px 8px;font-size:12px;color:#4ADE80;" data-ctxexp="copysel">Copy Selected Text</button>
 				<div style="border-top:1px solid rgba(255,255,255,0.07);margin:2px 0;"></div>
