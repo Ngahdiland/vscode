@@ -44,7 +44,16 @@ test('2. IDE Agent panel default-open, 60% max width, 50% sessions auto-open, an
 	assert.match(auxCss, /\.nodal-aux-closing/);
 
 	const overlay = readRepoFile('src/vs/workbench/browser/parts/titlebar/nodalAgentModeOverlay.ts');
-	assert.match(overlay, /auxBar\.clientWidth\s*>=\s*winW\s*\*\s*0\.50/);
+	assert.match(overlay, /auxWidth\s*>=\s*winW\s*\*\s*0\.50/);
+	assert.match(overlay, /lastIdeWide50 !== null && lastIdeWide50 !== isWide50/);
+	assert.match(overlay, /querySelector<HTMLElement>\('\.monaco-workbench'\)/);
+
+	const titlebarActions = readRepoFile('src/vs/workbench/browser/parts/titlebar/titlebarActions.ts');
+	assert.match(titlebarActions, /executeCommand\('nodal\.openSettings', 'account'\)/);
+	assert.match(titlebarActions, /nodal\.workbench\.ensureIdeAgentVisible/);
+
+	const extTs = readRepoFile('extensions/nodal-studio/src/extension.ts');
+	assert.match(extTs, /nodal\.workbench\.ensureIdeAgentVisible/);
 });
 
 test('3. Delete session icon in IDE Sessions panel', () => {
@@ -68,6 +77,11 @@ test('4. Agent Mode keyboard shortcuts and right-click context menus', () => {
 	assert.match(overlay, /data-ctxfileact="copyabs"/);
 	assert.match(overlay, /data-ctxfileact="copycontent"/);
 	assert.match(overlay, /data-ctxexp="copysel"/);
+	assert.match(overlay, /nodal\.internal\.copyToClipboard/);
+	assert.match(overlay, /nodal\.internal\.revealInExplorer/);
+	assert.match(overlay, /nodal\.internal\.readFilePreview/);
+	assert.doesNotMatch(overlay, /nodal\.internal\.revealProject/);
+	assert.doesNotMatch(overlay, /'nodal\.internal\.readFile'/);
 });
 
 test('5. Plugin details layout fix prevents full-width button crush', () => {

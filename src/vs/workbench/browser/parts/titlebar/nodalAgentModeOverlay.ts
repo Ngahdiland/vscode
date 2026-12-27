@@ -359,7 +359,8 @@ function renderStandaloneSettingsModal(): void {
 	if (!host) {
 		host = doc.createElement('div');
 		host.id = STANDALONE_SETTINGS_ID;
-		doc.body.appendChild(host);
+		const mountParent = doc.querySelector<HTMLElement>('.monaco-workbench') ?? doc.body;
+		mountParent.appendChild(host);
 	}
 	setSafeHtml(host, renderSettingsModal());
 	bindOverlayEvents(host);
@@ -489,6 +490,7 @@ let liveCallMicMuted = false;
 let liveCallSpeakerMuted = false;
 let liveCallCollapsed = false;
 let ideSessionsManualToggle: boolean | null = initialUiLayout.ideSessionsManualToggle !== undefined ? initialUiLayout.ideSessionsManualToggle : null;
+let lastIdeWide50: boolean | null = null;
 let idePanelResizeBound = false;
 let chatContextMenu: { x: number; y: number; projectId: string; chatId: string; selectedText?: string } | null = null;
 let projectContextMenu: { x: number; y: number; projectId: string } | null = null;
@@ -2813,47 +2815,53 @@ function ensureStyles(): void {
 	display: flex; align-items: center; justify-content: center; z-index: 10010; padding: 20px;
 }
 .nodal-modal {
-	width: 100%; max-width: 900px; height: 610px; max-height: 88vh;
+	width: 100%; max-width: 1080px; height: 680px; max-height: 90vh;
 	background: var(--vscode-editor-background, #181818);
 	color: var(--vscode-foreground, #E2E8F0);
 	font-family: var(--vscode-font-family, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
 	border: 1px solid var(--vscode-panel-border, rgba(255,255,255,0.1));
-	border-radius: 10px; display: flex; flex-direction: column;
+	border-radius: 11px; display: flex; flex-direction: column;
 	overflow: hidden; box-shadow: 0 24px 64px rgba(0,0,0,0.65);
 }
 .nodal-set-card {
 	background: var(--vscode-editorWidget-background, #1E1E1E);
 	border: 1px solid var(--vscode-panel-border, rgba(255,255,255,0.08));
-	border-radius: 9px; overflow: hidden;
+	border-radius: 10px; overflow: hidden;
 }
 .nodal-set-row {
-	display: flex; align-items: center; justify-content: space-between; gap: 16px;
-	padding: 13px 15px; border-bottom: 1px solid var(--vscode-panel-border, rgba(255,255,255,0.07));
+	display: flex; align-items: center; justify-content: space-between; gap: 20px;
+	padding: 16px 20px; border-bottom: 1px solid var(--vscode-panel-border, rgba(255,255,255,0.07));
 }
 .nodal-set-row:last-child { border-bottom: none; }
 .nodal-set-seg {
-	display: inline-flex; padding: 2px; border-radius: 6px;
+	display: inline-flex; padding: 3px; border-radius: 7px;
 	background: var(--vscode-input-background, #121212);
 	border: 1px solid var(--vscode-panel-border, rgba(255,255,255,0.1));
 	flex-shrink: 0;
 }
 .nodal-set-seg button {
 	border: none; background: transparent; color: var(--vscode-descriptionForeground, #94A3B8);
-	padding: 4px 10px; font-size: 11.5px; font-weight: 500; border-radius: 4px; cursor: pointer;
+	padding: 6px 14px; font-size: 13px; font-weight: 500; border-radius: 5px; cursor: pointer;
 }
 .nodal-set-seg button.active {
 	background: var(--vscode-list-activeSelectionBackground, rgba(255,255,255,0.1));
 	color: var(--vscode-foreground, #F8FAFC); font-weight: 600;
 }
 .nodal-set-nav-item {
-	display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 9px;
-	border: none; border-radius: 6px; background: transparent;
+	display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 12px;
+	border: none; border-radius: 7px; background: transparent;
 	color: var(--vscode-descriptionForeground, #94A3B8);
-	font-size: 12px; font-weight: 500; text-align: left; cursor: pointer;
+	font-size: 13.5px; font-weight: 500; text-align: left; cursor: pointer;
 	transition: background 110ms ease, color 110ms ease;
 }
 .nodal-set-nav-item:hover { background: rgba(255,255,255,0.05); color: var(--vscode-foreground, #F8FAFC); }
 .nodal-set-nav-item.active { background: var(--vscode-list-activeSelectionBackground, rgba(255,255,255,0.09)); color: var(--vscode-foreground, #F8FAFC); font-weight: 600; }
+#nodalSettingsPane [data-spanel] > div:first-child > div:first-child { font-size: 22px !important; }
+#nodalSettingsPane [data-spanel] > div:first-child > div:nth-child(2) { font-size: 13.5px !important; line-height: 1.5; }
+#nodalSettingsPane .nodal-set-row > div:first-child > div:first-child { font-size: 14px !important; }
+#nodalSettingsPane .nodal-set-row > div:first-child > div:nth-child(2) { font-size: 13px !important; }
+#nodalSettingsPane .nodal-pill, #nodalSettingsPane .nodal-btn-green, #nodalSettingsPane .nodal-upgrade-link { font-size: 13px !important; padding: 7px 14px !important; }
+#nodalSettingsPane select { font-size: 13px !important; padding: 7px 12px !important; }
 
 /* Completely Opaque Black + Animated Nodal Gradient Signed-Out Splash (zero bleed-through) */
 #${SIDEBAR_SPLASH_ID} {
@@ -4046,7 +4054,7 @@ function renderSettingsModal(): string {
 				</div>
 
 				<div style="flex:1;display:flex;min-height:0;">
-					<aside style="width:210px;min-width:210px;border-right:1px solid var(--vscode-panel-border, rgba(255,255,255,0.08));background:var(--vscode-sideBar-background, #141414);padding:12px 9px 10px;display:flex;flex-direction:column;justify-content:space-between;gap:10px;">
+					<aside style="width:248px;min-width:248px;border-right:1px solid var(--vscode-panel-border, rgba(255,255,255,0.08));background:var(--vscode-sideBar-background, #141414);padding:16px 12px 12px;display:flex;flex-direction:column;justify-content:space-between;gap:12px;">
 						<div style="flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:12px;">
 							<div>
 								<div style="font-size:10px;font-weight:600;letter-spacing:0.06em;color:var(--vscode-descriptionForeground,#64748B);text-transform:uppercase;padding:2px 9px 4px;">Preferences</div>
@@ -4084,7 +4092,7 @@ function renderSettingsModal(): string {
 						</div>
 					</aside>
 
-					<div id="nodalSettingsPane" style="flex:1;padding:24px 28px;overflow-y:auto;">
+					<div id="nodalSettingsPane" style="flex:1;padding:30px 36px;overflow-y:auto;font-size:14px;">
 						<div data-spanel="general" style="${panelStyle('general')}">
 							<div>
 								<div style="font-size:18px;font-weight:600;color:var(--vscode-foreground,#F8FAFC);">General</div>
@@ -4339,7 +4347,8 @@ function renderOverlay(): void {
 	if (!root) {
 		root = doc.createElement('div');
 		root.id = OVERLAY_ID;
-		doc.body.appendChild(root);
+		const mountParent = doc.querySelector<HTMLElement>('.monaco-workbench') ?? doc.body;
+		mountParent.appendChild(root);
 	}
 
 	// Preserve composer draft, cursor, focus, and scroll position across live streaming updates
@@ -6522,11 +6531,11 @@ function bindOverlayEvents(root: HTMLElement): void {
 					saveProjects();
 				}
 			} else if (act === 'copyname') {
-				void globalThis.navigator?.clipboard?.writeText(p.name);
+				copyTextToClipboard(p.name);
 			} else if (act === 'copypath') {
-				void globalThis.navigator?.clipboard?.writeText(p.path || p.name);
+				copyTextToClipboard(p.path || p.name);
 			} else if (act === 'reveal' && commandServiceRef) {
-				void commandServiceRef.executeCommand('nodal.internal.revealProject', p.path || workspaceInfo.path || '');
+				void commandServiceRef.executeCommand('nodal.internal.revealInExplorer', p.path || workspaceInfo.path || '');
 			} else if (act === 'delete') {
 				const idx = projects.findIndex(x => x.id === pid);
 				if (idx !== -1 && projects.length > 1) {
@@ -6556,20 +6565,25 @@ function bindOverlayEvents(root: HTMLElement): void {
 			const baseDir = getActiveProject()?.path || workspaceInfo.path || '';
 			const fullPath = baseDir && f.path ? `${baseDir.replace(/[\\/]+$/, '')}\\${f.path.replace(/^[\\/]+/, '').replace(/\//g, '\\')}` : (baseDir || f.path);
 			if (act === 'open' && commandServiceRef) {
-				void commandServiceRef.executeCommand('nodal.internal.openFile', f.path, baseDir);
+				await commandServiceRef.executeCommand('nodal.internal.openFile', f.path, baseDir);
+				overlayVisible = false;
+				savePersistedMode('ide');
+				renderOverlay();
+				renderIdeAgentPanel();
+				return;
 			} else if (act === 'copyrel') {
-				void globalThis.navigator?.clipboard?.writeText(f.path || f.name);
+				copyTextToClipboard(f.path || f.name);
 			} else if (act === 'copyabs') {
-				void globalThis.navigator?.clipboard?.writeText(fullPath);
+				copyTextToClipboard(fullPath);
 			} else if (act === 'copyname') {
-				void globalThis.navigator?.clipboard?.writeText(f.name);
+				copyTextToClipboard(f.name);
 			} else if (act === 'copycontent' && commandServiceRef) {
-				const content = await commandServiceRef.executeCommand<string>('nodal.internal.readFile', f.path, baseDir);
-				if (typeof content === 'string') {
-					void globalThis.navigator?.clipboard?.writeText(content);
+				const res = await commandServiceRef.executeCommand<{ path: string; content: string } | null>('nodal.internal.readFilePreview', f.path, baseDir);
+				if (res?.content) {
+					copyTextToClipboard(res.content);
 				}
 			} else if (act === 'reveal' && commandServiceRef) {
-				void commandServiceRef.executeCommand('nodal.internal.revealProject', fullPath);
+				void commandServiceRef.executeCommand('nodal.internal.revealInExplorer', fullPath);
 			}
 			renderOverlay();
 		};
@@ -6611,7 +6625,7 @@ function bindOverlayEvents(root: HTMLElement): void {
 			const fmt = (el.getAttribute('data-ctxexp') || 'md') as 'md' | 'txt' | 'pdf' | 'copy' | 'copysel' | 'delete';
 			if (chatContextMenu) {
 				if (fmt === 'copysel' && chatContextMenu.selectedText) {
-					void globalThis.navigator?.clipboard?.writeText(chatContextMenu.selectedText);
+					copyTextToClipboard(chatContextMenu.selectedText);
 				} else if (fmt === 'delete') {
 					const p = projects.find(x => x.id === chatContextMenu!.projectId);
 					if (p) {
@@ -7538,15 +7552,14 @@ function bindOverlayEvents(root: HTMLElement): void {
 
 	root.querySelectorAll<HTMLElement>('[data-openfile]').forEach(el => {
 		el.onclick = async () => {
-			// Stay in Agent Mode - preview file directly inside the Files drawer instead of leaving Agent Mode
 			const relPath = el.getAttribute('data-openfile');
 			if (relPath && commandServiceRef) {
 				const activePath = getActiveProject()?.path || workspaceInfo.path || '';
-				const res = await commandServiceRef.executeCommand<{ path: string; content: string } | null>('nodal.internal.readFilePreview', relPath, activePath);
-				selectedPreviewFile = res ?? { path: relPath, content: '(Unable to preview binary or unreadable file)' };
-				currentRightTab = 'files';
-				rightDrawerOpen = true;
+				await commandServiceRef.executeCommand('nodal.internal.openFile', relPath, activePath);
+				overlayVisible = false;
+				savePersistedMode('ide');
 				renderOverlay();
+				renderIdeAgentPanel();
 			}
 		};
 	});
@@ -7834,10 +7847,18 @@ function renderIdeAgentPanel(): void {
 
 	if (!idePanelResizeBound && typeof ResizeObserver !== 'undefined') {
 		idePanelResizeBound = true;
+		let rafPending = false;
 		const ro = new ResizeObserver(() => {
-			if (!overlayVisible) {
-				renderIdeAgentPanel();
+			if (overlayVisible || rafPending) {
+				return;
 			}
+			rafPending = true;
+			globalThis.requestAnimationFrame?.(() => {
+				rafPending = false;
+				if (!overlayVisible) {
+					renderIdeAgentPanel();
+				}
+			});
 		});
 		ro.observe(auxBar);
 	}
@@ -7864,7 +7885,13 @@ function renderIdeAgentPanel(): void {
 		: true;
 
 	const winW = globalThis.innerWidth || 1280;
-	const isWide50 = auxBar.clientWidth >= winW * 0.50;
+	const auxWidth = Math.round(auxBar.getBoundingClientRect().width || auxBar.clientWidth);
+	const isWide50 = auxWidth >= winW * 0.50;
+	if (lastIdeWide50 !== null && lastIdeWide50 !== isWide50) {
+		// Crossing the 50% threshold always auto-opens (or auto-collapses) Sessions
+		ideSessionsManualToggle = null;
+	}
+	lastIdeWide50 = isWide50;
 	const showSessions = ideSessionsManualToggle !== null ? ideSessionsManualToggle : isWide50;
 
 	const activeProj = getActiveProject();

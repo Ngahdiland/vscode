@@ -462,7 +462,7 @@ export function activate(context: vscode.ExtensionContext): void {
 		vscode.commands.registerCommand('nodal.enterAgentMode', () => NodalAgentModePanel.enter(context, agentUiController)),
 		vscode.commands.registerCommand('nodal.enterIdeMode', () => NodalAgentModePanel.exitToIde()),
 
-		vscode.commands.registerCommand('nodal.openSettings', () => openNodalSettingsPicker(context, authService, userMemoryStore)),
+		vscode.commands.registerCommand('nodal.openSettings', (initialTab?: string) => openNodalSettingsPicker(context, authService, userMemoryStore, initialTab)),
 		vscode.commands.registerCommand('nodal.checkGatewayHealth', () => runStartupHealthCheck(true)),
 		vscode.commands.registerCommand('nodal.internal.getMemory', (workspacePath?: string) => {
 			const root = (workspacePath && fs.existsSync(workspacePath))
@@ -714,12 +714,15 @@ export function activate(context: vscode.ExtensionContext): void {
 			}
 			return [];
 		}),
-		vscode.commands.registerCommand('nodal.internal.openFile', async (relPath: string) => {
+		vscode.commands.registerCommand('nodal.internal.openFile', async (relPath: string, customRoot?: string) => {
 			const folder = vscode.workspace.workspaceFolders?.[0];
-			if (!folder || !relPath) {
+			const root = (typeof customRoot === 'string' && customRoot.trim() && fs.existsSync(customRoot.trim()))
+				? customRoot.trim()
+				: folder?.uri.fsPath;
+			if (!root || !relPath) {
 				return;
 			}
-			const safe = safetyWall.resolveSafeWorkspacePath(folder.uri.fsPath, relPath);
+			const safe = safetyWall.resolveSafeWorkspacePath(root, relPath);
 			const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(safe.absPath));
 			await vscode.window.showTextDocument(doc, { preview: false });
 		}),
@@ -1422,6 +1425,11 @@ export function activate(context: vscode.ExtensionContext): void {
 	setTimeout(() => {
 		void syncOverlayAuth();
 		syncOverlayWorkspace();
+		// Keep the IDE right-hand Agent sidebar active by default on startup unless user explicitly set hidden
+		const secVis = vscode.workspace.getConfiguration().get<string>('workbench.secondarySideBar.defaultVisibility', 'visible');
+		if (secVis !== 'hidden') {
+			void vscode.commands.executeCommand('nodal.workbench.ensureIdeAgentVisible');
+		}
 	}, 800);
 }
 

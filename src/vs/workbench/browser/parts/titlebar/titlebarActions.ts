@@ -8,7 +8,7 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { INodalAuthService, type NodalAuthSession } from '../../../contrib/welcomeOnboarding/browser/nodalAuthService.js';
 import { registerWorkbenchContribution2, WorkbenchPhase, type IWorkbenchContribution } from '../../../common/contributions.js';
-import { handleNodalAgentEvent, initNodalWindowSync, openNodalAgentModeOverlay, openNodalSettingsModal, setNodalAuthOverlayState, submitNodalPromptExternal, syncNodalThemeFromIde, syncNodalWorkspaceFromIde, syncSidebarSignedOutSplash, type NodalAgentOverlayEvent, type NodalAuthOverlayState } from './nodalAgentModeOverlay.js';
+import { handleNodalAgentEvent, initNodalWindowSync, openNodalAgentModeOverlay, setNodalAuthOverlayState, submitNodalPromptExternal, syncNodalThemeFromIde, syncNodalWorkspaceFromIde, syncSidebarSignedOutSplash, type NodalAgentOverlayEvent, type NodalAuthOverlayState } from './nodalAgentModeOverlay.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { FocusMode } from '../../../../platform/native/common/native.js';
 import { IHostService } from '../../../services/host/browser/host.js';
@@ -16,7 +16,7 @@ import { hookTemplateStoreActivityBarIcon, openNodalStoreOverlay } from './nodal
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
-import { LayoutSettings } from '../../../services/layout/browser/layoutService.js';
+import { IWorkbenchLayoutService, LayoutSettings, Parts } from '../../../services/layout/browser/layoutService.js';
 import { Action2, MenuId, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { ContextKeyExpr, ContextKeyExpression, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { ACCOUNTS_ACTIVITY_ID, GLOBAL_ACTIVITY_ID } from '../../../common/activity.js';
@@ -350,7 +350,23 @@ registerAction2(class NodalTitleBarAccountAction extends Action2 {
 
 	async run(accessor: ServicesAccessor): Promise<void> {
 		const commandService = accessor.get(ICommandService);
-		openNodalSettingsModal(commandService, 'account');
+		await commandService.executeCommand('nodal.openSettings', 'account');
+	}
+});
+
+registerAction2(class NodalEnsureIdeAgentVisibleAction extends Action2 {
+	constructor() {
+		super({
+			id: 'nodal.workbench.ensureIdeAgentVisible',
+			title: localize2('nodal.ensureIdeAgentVisible', "Ensure Nodal Agent Panel Visible")
+		});
+	}
+
+	run(accessor: ServicesAccessor): void {
+		const layoutService = accessor.get(IWorkbenchLayoutService);
+		if (!layoutService.isVisible(Parts.AUXILIARYBAR_PART)) {
+			layoutService.setPartHidden(false, Parts.AUXILIARYBAR_PART);
+		}
 	}
 });
 

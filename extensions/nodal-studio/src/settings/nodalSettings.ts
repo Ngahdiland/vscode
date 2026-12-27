@@ -18,18 +18,26 @@ let activeSettingsPanel: vscode.WebviewPanel | undefined;
 export async function openNodalSettingsPicker(
 	context: vscode.ExtensionContext,
 	authService: DacdraftAuthService,
-	userMemoryStore?: UserMemoryStore
+	userMemoryStore?: UserMemoryStore,
+	initialTab?: string
 ): Promise<void> {
-	openNodalSettingsPanel(context, authService, userMemoryStore);
+	openNodalSettingsPanel(context, authService, userMemoryStore, initialTab);
 }
 
 export function openNodalSettingsPanel(
 	context: vscode.ExtensionContext,
 	authService: DacdraftAuthService,
-	userMemoryStore?: UserMemoryStore
+	userMemoryStore?: UserMemoryStore,
+	initialTab?: string
 ): void {
+	const validTabs = new Set(['general', 'appearance', 'notifications', 'models', 'usage', 'permissions', 'browser', 'memory', 'account']);
+	const startTab = (initialTab && validTabs.has(initialTab)) ? initialTab : 'general';
+
 	if (activeSettingsPanel) {
 		activeSettingsPanel.reveal(vscode.ViewColumn.Active);
+		if (initialTab && validTabs.has(initialTab)) {
+			void activeSettingsPanel.webview.postMessage({ type: 'selectTab', tab: startTab });
+		}
 		return;
 	}
 
@@ -121,102 +129,102 @@ export function openNodalSettingsPanel(
 		margin: 0; padding: 0; width: 100%; height: 100%;
 		background: var(--bg); color: var(--text);
 		font-family: var(--vscode-font-family, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
-		font-size: 13px; overflow: hidden;
+		font-size: 14px; overflow: hidden;
 	}
 	.layout { display: flex; width: 100%; height: 100vh; }
 	.sidebar {
-		width: 224px; min-width: 224px; background: var(--sidebar-bg);
+		width: 260px; min-width: 260px; background: var(--sidebar-bg);
 		border-right: 1px solid var(--border);
 		display: flex; flex-direction: column; justify-content: space-between;
-		padding: 14px 10px 12px;
+		padding: 18px 12px 14px;
 	}
-	.nav-scroll { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; }
+	.nav-scroll { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 18px; }
 	.nav-group-label {
-		font-size: 10.5px; font-weight: 600; letter-spacing: 0.06em;
-		color: var(--muted); text-transform: uppercase; padding: 2px 10px 4px;
+		font-size: 11px; font-weight: 600; letter-spacing: 0.06em;
+		color: var(--muted); text-transform: uppercase; padding: 2px 12px 6px;
 	}
-	.nav-list { display: flex; flex-direction: column; gap: 2px; }
+	.nav-list { display: flex; flex-direction: column; gap: 3px; }
 	.nav-item {
-		display: flex; align-items: center; gap: 9px; width: 100%;
-		padding: 7px 10px; border: none; border-radius: 6px;
+		display: flex; align-items: center; gap: 10px; width: 100%;
+		padding: 9px 12px; border: none; border-radius: 7px;
 		background: transparent; color: var(--muted);
-		font-size: 12.5px; font-weight: 500; text-align: left; cursor: pointer;
+		font-size: 13.5px; font-weight: 500; text-align: left; cursor: pointer;
 		transition: background 120ms ease, color 120ms ease;
 	}
 	.nav-item:hover { background: var(--hover-bg); color: var(--text); }
 	.nav-item.active { background: var(--active-bg); color: var(--text); font-weight: 600; }
-	.nav-item svg { width: 14px; height: 14px; flex-shrink: 0; opacity: 0.85; }
+	.nav-item svg { width: 16px; height: 16px; flex-shrink: 0; opacity: 0.85; }
 	.sidebar-footer {
-		border-top: 1px solid var(--border); padding-top: 10px;
+		border-top: 1px solid var(--border); padding-top: 12px;
 		display: flex; flex-direction: column; gap: 6px;
 	}
 	.account-chip {
-		display: flex; align-items: center; gap: 9px; padding: 7px 8px;
-		border-radius: 7px; border: none; background: transparent;
+		display: flex; align-items: center; gap: 10px; padding: 9px 10px;
+		border-radius: 8px; border: none; background: transparent;
 		color: var(--text); text-align: left; cursor: pointer; width: 100%;
 		transition: background 120ms ease;
 	}
 	.account-chip:hover { background: var(--hover-bg); }
 	.avatar {
-		width: 28px; height: 28px; border-radius: 50%; flex-shrink: 0;
+		width: 34px; height: 34px; border-radius: 50%; flex-shrink: 0;
 		background: rgba(34, 197, 94, 0.18); border: 1px solid rgba(34, 197, 94, 0.4);
-		color: #4ADE80; font-weight: 700; font-size: 12px;
+		color: #4ADE80; font-weight: 700; font-size: 13.5px;
 		display: inline-flex; align-items: center; justify-content: center;
 	}
 	.account-meta { min-width: 0; flex: 1; }
-	.account-name { font-size: 12px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-	.account-email { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+	.account-name { font-size: 13.5px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+	.account-email { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-	.content { flex: 1; overflow-y: auto; padding: 28px 36px; }
-	.content-inner { max-width: 760px; }
+	.content { flex: 1; overflow-y: auto; padding: 34px 44px; }
+	.content-inner { max-width: 920px; }
 	.section { display: none; }
 	.section.active { display: block; }
-	h1 { font-size: 20px; font-weight: 600; margin: 0 0 6px; letter-spacing: -0.01em; }
-	.subtitle { color: var(--muted); font-size: 13px; margin: 0 0 22px; line-height: 1.5; }
-	.group-heading { font-size: 13px; font-weight: 600; color: var(--text); margin: 18px 0 8px; }
+	h1 { font-size: 24px; font-weight: 600; margin: 0 0 8px; letter-spacing: -0.01em; }
+	.subtitle { color: var(--muted); font-size: 14px; margin: 0 0 26px; line-height: 1.55; }
+	.group-heading { font-size: 14.5px; font-weight: 600; color: var(--text); margin: 22px 0 10px; }
 	.card {
 		background: var(--card-bg); border: 1px solid var(--border);
-		border-radius: 9px; overflow: hidden; margin-bottom: 16px;
+		border-radius: 10px; overflow: hidden; margin-bottom: 18px;
 	}
 	.setting-row {
 		display: flex; align-items: center; justify-content: space-between;
-		gap: 16px; padding: 14px 16px;
+		gap: 20px; padding: 17px 20px;
 		border-bottom: 1px solid var(--border);
 	}
 	.setting-row:last-child { border-bottom: none; }
 	.setting-info { flex: 1; min-width: 0; }
-	.setting-title { font-size: 13px; font-weight: 500; color: var(--text); }
-	.setting-desc { font-size: 12px; color: var(--muted); margin-top: 3px; line-height: 1.45; }
+	.setting-title { font-size: 14.5px; font-weight: 500; color: var(--text); }
+	.setting-desc { font-size: 13px; color: var(--muted); margin-top: 4px; line-height: 1.5; }
 	.badge {
-		display: inline-block; font-size: 10.5px; padding: 1px 6px; border-radius: 4px;
+		display: inline-block; font-size: 11.5px; padding: 2px 8px; border-radius: 5px;
 		background: rgba(34, 197, 94, 0.14); color: #4ADE80; margin-left: 6px; font-weight: 600;
 	}
 	.segmented {
-		display: inline-flex; padding: 2px; border-radius: 6px;
+		display: inline-flex; padding: 3px; border-radius: 7px;
 		background: var(--input-bg); border: 1px solid var(--border); flex-shrink: 0;
 	}
 	.seg-btn {
 		border: none; background: transparent; color: var(--muted);
-		padding: 5px 11px; font-size: 12px; font-weight: 500; border-radius: 4px; cursor: pointer;
+		padding: 7px 14px; font-size: 13px; font-weight: 500; border-radius: 5px; cursor: pointer;
 	}
 	.seg-btn.active { background: var(--active-bg); color: var(--text); font-weight: 600; }
 	select, input[type="text"], input[type="number"] {
 		background: var(--input-bg); color: var(--text);
-		border: 1px solid var(--border); border-radius: 6px;
-		padding: 6px 10px; font-size: 12.5px; outline: none;
+		border: 1px solid var(--border); border-radius: 7px;
+		padding: 8px 12px; font-size: 13.5px; outline: none;
 	}
 	.btn-primary {
-		background: var(--accent); color: #071009; border: none; border-radius: 6px;
-		padding: 6px 13px; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap;
+		background: var(--accent); color: #071009; border: none; border-radius: 7px;
+		padding: 8px 16px; font-size: 13px; font-weight: 600; cursor: pointer; white-space: nowrap;
 	}
 	.btn-secondary {
 		background: var(--input-bg); color: var(--text); border: 1px solid var(--border);
-		border-radius: 6px; padding: 6px 12px; font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap;
+		border-radius: 7px; padding: 8px 15px; font-size: 13px; font-weight: 500; cursor: pointer; white-space: nowrap;
 	}
 	.btn-secondary:hover { background: var(--hover-bg); }
 	.btn-danger {
 		background: rgba(239, 68, 68, 0.12); color: #FCA5A5; border: 1px solid rgba(239, 68, 68, 0.35);
-		border-radius: 6px; padding: 6px 12px; font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap;
+		border-radius: 7px; padding: 8px 15px; font-size: 13px; font-weight: 500; cursor: pointer; white-space: nowrap;
 	}
 	body.vscode-light .badge { color: #15803D; background: rgba(22, 163, 74, 0.14); }
 	body.vscode-light .avatar { color: #15803D; background: rgba(22, 163, 74, 0.14); border-color: rgba(22, 163, 74, 0.35); }
@@ -543,6 +551,15 @@ export function openNodalSettingsPanel(
 	document.querySelectorAll('[data-tab]').forEach(el => {
 		el.addEventListener('click', () => activateTab(el.getAttribute('data-tab')));
 	});
+
+	window.addEventListener('message', event => {
+		const msg = event.data;
+		if (msg && msg.type === 'selectTab' && msg.tab) {
+			activateTab(msg.tab);
+		}
+	});
+
+	activateTab(${JSON.stringify(startTab)});
 
 	function setSeg(key, val, btn) {
 		const wrap = btn.closest('.segmented');
