@@ -167,3 +167,56 @@ test('checkGatewayHealth returns health payload and throws GatewayUnreachableErr
 		GatewayUnreachableError
 	);
 });
+
+test('streamGatewayTurn preserves status, code, requestId, and providerErrors on 5xx responses', async () => {
+	const err = await streamGatewayTurn(
+		{
+			gatewayUrl: 'http://localhost:3000/api/ai/chat',
+			token: 'signed-session-token',
+			model: 'gemini-3.5-flash-lite',
+			systemPrompt: 'sys',
+			messages: [{ role: 'user', content: 'hi' }],
+			tools: [],
+			workspaceName: 'demo',
+			onDelta: () => { },
+			cancellationToken: neverCancelled
+		},
+		async () =>
+		new Response(
+			JSON.stringify({
+				error: 'Provider google/gemini-3.5-flash-lite failed (HTTP 503, PROVIDER_503): Service Unavailable',
+				provider: 'google',
+				model: 'gemini-3.5-flash-lite',
+				status: 503,
+				code: 'PROVIDER_503',
+				requestId: 'req_test_503',
+				providerErrors: [
+					{
+						provider: 'google',
+						model: 'gemini-3.5-flash-lite',
+						status: 503,
+						code: 'PROVIDER_503',
+						summary: 'Service Unavailable'
+					}
+				]
+			}),
+			{
+				status: 502,
+				headers: {
+					'Content-Type': 'application/json',
+					'X-Nodal-Request-Id': 'req_test_503'
+				}
+			}
+		)
+	).catch((e: unknown) => e);
+
+	assert.ok(err instanceof GatewayUnreachableError);
+	assert.equal(err.status, 502);
+	assert.equal(err.code, 'PROVIDER_503');
+	assert.equal(err.requestId, 'req_test_503');
+	assert.equal(err.provider, 'google');
+	assert.equal(err.model, 'gemini-3.5-flash-lite');
+	assert.equal(err.upstreamStatus, 503);
+	assert.equal(err.providerErrors?.length, 1);
+	assert.equal(err.providerErrors?.[0].summary, 'Service Unavailable');
+});

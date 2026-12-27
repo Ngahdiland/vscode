@@ -15,6 +15,7 @@ import {
 import {
 	GatewayAuthError,
 	GatewayCreditsError,
+	GatewayProviderErrorDetail,
 	GatewayRateLimitError,
 	GatewayUnreachableError
 } from './gatewayClient';
@@ -106,6 +107,13 @@ export interface AgentTaskTrace {
 	readonly status: 'completed' | 'failed' | 'errored' | 'interrupted';
 	readonly errorClass?: 'rate_limit' | 'daily_cap' | 'timeout' | 'network' | 'auth' | 'credits' | 'agent_error';
 	readonly errorMessage?: string;
+	readonly errorCode?: string;
+	readonly httpStatus?: number;
+	readonly requestId?: string;
+	readonly errorProvider?: string;
+	readonly errorModel?: string;
+	readonly upstreamStatus?: number;
+	readonly providerErrors?: GatewayProviderErrorDetail[];
 	readonly retryAfterSeconds?: number;
 	readonly input: {
 		readonly prompt: string;
@@ -139,12 +147,21 @@ export interface AgentTaskTrace {
 	readonly creditsRemaining?: number;
 }
 
-function classifyError(err: unknown): {
+interface ClassifiedTraceError {
 	status: 'errored' | 'failed';
 	errorClass: NonNullable<AgentTaskTrace['errorClass']>;
 	errorMessage: string;
+	errorCode?: string;
+	httpStatus?: number;
+	requestId?: string;
+	errorProvider?: string;
+	errorModel?: string;
+	upstreamStatus?: number;
+	providerErrors?: GatewayProviderErrorDetail[];
 	retryAfterSeconds?: number;
-} {
+}
+
+function classifyError(err: unknown): ClassifiedTraceError {
 	const msg = err instanceof Error ? err.message : String(err);
 	if (err instanceof GatewayRateLimitError) {
 		const isDailyCap = err.code === 'DAILY_CAP_EXCEEDED' || /daily\s+ai\s+(token|request)\s+cap/i.test(msg);
@@ -152,18 +169,36 @@ function classifyError(err: unknown): {
 			status: 'errored',
 			errorClass: isDailyCap ? 'daily_cap' : 'rate_limit',
 			errorMessage: msg,
+			errorCode: err.code,
+			httpStatus: err.status,
+			requestId: err.requestId,
+			errorProvider: err.provider,
+			errorModel: err.model,
+			upstreamStatus: err.upstreamStatus,
+			providerErrors: err.providerErrors,
 			retryAfterSeconds: err.retryAfterSeconds
 		};
 	}
 	if (err instanceof GatewayAuthError) {
-		return { status: 'errored', errorClass: 'auth', errorMessage: msg };
+		return { status: 'errored', errorClass: 'auth', errorMessage: msg, errorCode: err.code, httpStatus: err.status };
 	}
 	if (err instanceof GatewayCreditsError) {
-		return { status: 'errored', errorClass: 'credits', errorMessage: msg };
+		return { status: 'errored', errorClass: 'credits', errorMessage: msg, httpStatus: err.status };
 	}
 	if (err instanceof GatewayUnreachableError) {
 		const isTimeout = /timed out|timeout|abort/i.test(msg);
-		return { status: 'errored', errorClass: isTimeout ? 'timeout' : 'network', errorMessage: msg };
+		return {
+			status: 'errored',
+			errorClass: isTimeout ? 'timeout' : 'network',
+			errorMessage: msg,
+			errorCode: err.code,
+			httpStatus: err.status,
+			requestId: err.requestId,
+			errorProvider: err.provider,
+			errorModel: err.model,
+			upstreamStatus: err.upstreamStatus,
+			providerErrors: err.providerErrors
+		};
 	}
 	if (/timed out|timeout/i.test(msg)) {
 		return { status: 'errored', errorClass: 'timeout', errorMessage: msg };
@@ -361,12 +396,7 @@ export async function runAgentTask(input: RunAgentTaskInput): Promise<AgentTaskT
 		};
 	} catch (err) {
 		const finishedAt = new Date().toISOString();
-		const classified: {
-			status: 'errored' | 'failed';
-			errorClass: NonNullable<AgentTaskTrace['errorClass']>;
-			errorMessage: string;
-			retryAfterSeconds?: number;
-		} = timedOut
+		const classified: ClassifiedTraceError = timedOut
 			? { status: 'errored', errorClass: 'timeout', errorMessage: `Headless run exceeded timeout of ${timeoutMs}ms.` }
 			: classifyError(err);
 
@@ -379,6 +409,13 @@ export async function runAgentTask(input: RunAgentTaskInput): Promise<AgentTaskT
 			status: classified.status,
 			errorClass: classified.errorClass,
 			errorMessage: classified.errorMessage,
+			errorCode: classified.errorCode,
+			httpStatus: classified.httpStatus,
+			requestId: classified.requestId,
+			errorProvider: classified.errorProvider,
+			errorModel: classified.errorModel,
+			upstreamStatus: classified.upstreamStatus,
+			providerErrors: classified.providerErrors,
 			retryAfterSeconds: classified.retryAfterSeconds,
 			input: baseInput,
 			systemPromptHash,

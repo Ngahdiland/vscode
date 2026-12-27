@@ -85,23 +85,74 @@ export class GatewayCreditsError extends Error {
 	}
 }
 
+export interface GatewayProviderErrorDetail {
+	readonly provider: string;
+	readonly model: string;
+	readonly status: number;
+	readonly code: string;
+	readonly summary: string;
+}
+
+export interface GatewayErrorMetadata {
+	readonly status?: number;
+	readonly code?: string;
+	readonly requestId?: string;
+	readonly provider?: string;
+	readonly model?: string;
+	readonly upstreamStatus?: number;
+	readonly providerErrors?: GatewayProviderErrorDetail[];
+}
+
 export class GatewayRateLimitError extends Error {
 	public readonly status = 429;
 	public readonly retryAfterSeconds?: number;
 	public readonly code?: string;
+	public readonly requestId?: string;
+	public readonly provider?: string;
+	public readonly model?: string;
+	public readonly upstreamStatus?: number;
+	public readonly providerErrors?: GatewayProviderErrorDetail[];
 
-	constructor(message = 'Too many requests. Please wait a moment before trying again.', retryAfterSeconds?: number, code?: string) {
+	constructor(
+		message = 'Too many requests. Please wait a moment before trying again.',
+		retryAfterSeconds?: number,
+		code?: string,
+		meta?: GatewayErrorMetadata
+	) {
 		super(message);
 		this.name = 'GatewayRateLimitError';
 		this.retryAfterSeconds = retryAfterSeconds;
-		this.code = code;
+		this.code = code ?? meta?.code;
+		this.requestId = meta?.requestId;
+		this.provider = meta?.provider;
+		this.model = meta?.model;
+		this.upstreamStatus = meta?.upstreamStatus;
+		this.providerErrors = meta?.providerErrors;
 	}
 }
 
 export class GatewayUnreachableError extends Error {
-	constructor(message = 'Could not reach the Nodal Cloud gateway. Check your internet connection or gateway URL setting.') {
+	public readonly status?: number;
+	public readonly code?: string;
+	public readonly requestId?: string;
+	public readonly provider?: string;
+	public readonly model?: string;
+	public readonly upstreamStatus?: number;
+	public readonly providerErrors?: GatewayProviderErrorDetail[];
+
+	constructor(
+		message = 'Could not reach the Nodal Cloud gateway. Check your internet connection or gateway URL setting.',
+		meta?: GatewayErrorMetadata
+	) {
 		super(message);
 		this.name = 'GatewayUnreachableError';
+		this.status = meta?.status;
+		this.code = meta?.code;
+		this.requestId = meta?.requestId;
+		this.provider = meta?.provider;
+		this.model = meta?.model;
+		this.upstreamStatus = meta?.upstreamStatus;
+		this.providerErrors = meta?.providerErrors;
 	}
 }
 
@@ -231,12 +282,22 @@ export async function streamGatewayTurn(
 			let code: string | undefined;
 			let creditsRemaining: number | undefined;
 			let retryAfterSeconds: number | undefined;
+			let requestId: string | undefined = response.headers.get('x-nodal-request-id') ?? undefined;
+			let provider: string | undefined;
+			let model: string | undefined;
+			let upstreamStatus: number | undefined;
+			let providerErrors: GatewayProviderErrorDetail[] | undefined;
 			try {
 				const errJson = await response.json() as {
 					error?: string;
 					code?: string;
 					creditsRemaining?: number;
 					retryAfterSeconds?: number;
+					requestId?: string;
+					provider?: string;
+					model?: string;
+					status?: number;
+					providerErrors?: GatewayProviderErrorDetail[];
 				};
 				if (errJson.error) {
 					detail = errJson.error;
@@ -250,9 +311,34 @@ export async function streamGatewayTurn(
 				if (typeof errJson.retryAfterSeconds === 'number') {
 					retryAfterSeconds = errJson.retryAfterSeconds;
 				}
+				if (typeof errJson.requestId === 'string' && errJson.requestId.trim()) {
+					requestId = errJson.requestId.trim();
+				}
+				if (typeof errJson.provider === 'string' && errJson.provider.trim()) {
+					provider = errJson.provider.trim();
+				}
+				if (typeof errJson.model === 'string' && errJson.model.trim()) {
+					model = errJson.model.trim();
+				}
+				if (typeof errJson.status === 'number') {
+					upstreamStatus = errJson.status;
+				}
+				if (Array.isArray(errJson.providerErrors)) {
+					providerErrors = errJson.providerErrors;
+				}
 			} catch {
 				// Ignore JSON parse error
 			}
+
+			const errorMeta: GatewayErrorMetadata = {
+				status: response.status,
+				code,
+				requestId,
+				provider,
+				model,
+				upstreamStatus,
+				providerErrors
+			};
 
 			if (response.status === 401) {
 				const authMsg = detail && detail !== 'HTTP 401'
@@ -273,12 +359,15 @@ export async function streamGatewayTurn(
 				const rateMsg = detail && detail !== 'HTTP 429'
 					? detail
 					: 'Rate limit reached. Please wait a moment and try again.';
-				throw new GatewayRateLimitError(rateMsg, Number.isFinite(parsedRetry) ? parsedRetry : undefined, code);
+				throw new GatewayRateLimitError(rateMsg, Number.isFinite(parsedRetry) ? parsedRetry : undefined, code, errorMeta);
 			}
 			if (response.status >= 500) {
-				throw new GatewayUnreachableError(detail && detail !== `HTTP ${response.status}`
-					? detail
-					: `Nodal Cloud gateway is temporarily unavailable (HTTP ${response.status}).`);
+				throw new GatewayUnreachableError(
+					detail && detail !== `HTTP ${response.status}`
+						? detail
+						: `Nodal Cloud gateway is temporarily unavailable (HTTP ${response.status}).`,
+					errorMeta
+				);
 			}
 			throw new Error(detail);
 		}
