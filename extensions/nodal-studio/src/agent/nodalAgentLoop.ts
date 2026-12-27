@@ -267,6 +267,54 @@ export function buildCoreSystemPrompt(
  * enforces code-level safety walls (path confinement, approvals, step/credit caps), and checks for
  * interrupts between every step.
  */
+export const MAX_FREE_CHECKLIST_REPEATS = 2;
+
+const VALID_CHECKLIST_STATUSES = new Set(['pending', 'in_progress', 'done', 'failed']);
+
+export function normalizeChecklistSteps(raw: unknown[]): NodalChecklistStep[] {
+	return raw
+		.slice(0, 10)
+		.map((item: unknown): NodalChecklistStep => {
+			if (typeof item === 'string') {
+				return { title: item.trim(), status: 'pending' };
+			}
+			const obj = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+			const title = String(obj.title ?? '').trim();
+			const rawStatus = String(obj.status ?? 'pending').trim().toLowerCase();
+			const status = (VALID_CHECKLIST_STATUSES.has(rawStatus) ? rawStatus : 'pending') as NodalChecklistStep['status'];
+			return { title, status };
+		})
+		.filter(s => s.title.length > 0);
+}
+
+export class ChecklistRepeatTracker {
+	private lastSignature: string | null = null;
+	private freeRepeatsUsed = 0;
+
+	constructor(private readonly maxFreeRepeats = MAX_FREE_CHECKLIST_REPEATS) { }
+
+	public record(rawSteps: unknown[]): { readonly unchanged: boolean; readonly output?: string } {
+		const signature = JSON.stringify(rawSteps);
+		if (this.lastSignature !== null && signature === this.lastSignature) {
+			return { unchanged: true, output: 'Checklist unchanged. Do the next action now.' };
+		}
+		this.lastSignature = signature;
+		return { unchanged: false };
+	}
+
+	public tryConsumeFreeRepeat(): boolean {
+		if (this.freeRepeatsUsed < this.maxFreeRepeats) {
+			this.freeRepeatsUsed += 1;
+			return true;
+		}
+		return false;
+	}
+
+	public getFreeRepeatsUsed(): number {
+		return this.freeRepeatsUsed;
+	}
+}
+
 export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<NodalAgentRunResult> {
 	const runStartedAt = Date.now();
 	const runId = `run_${runStartedAt.toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
@@ -284,6 +332,7 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 	const skippedCommands: string[] = [];
 	let emptyTurnRetries = 0;
 	const recentReadCalls = new Map<string, number>();
+	const checklistTracker = new ChecklistRepeatTracker(MAX_FREE_CHECKLIST_REPEATS);
 	let latestChecklist: NodalChecklistStep[] = [];
 
 	const permissionMode: NodalPermissionMode = params.permissionMode ?? 'risky-only';
@@ -677,6 +726,7 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 		const toolResults: NodalToolResult[] = [];
 		let pausedForUserDecision = false;
 
+		let unchangedChecklistCount = 0;
 		for (const call of turn.toolCalls) {
 			if (params.cancellationToken.isCancellationRequested || params.shouldInterrupt?.()) {
 				interrupted = true;
@@ -685,21 +735,30 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 
 			if (call.name === 'update_checklist') {
 				const raw = Array.isArray(call.input.steps) ? call.input.steps : [];
-				const validStatuses = new Set(['pending', 'in_progress', 'done', 'failed']);
-				const normalized: NodalChecklistStep[] = raw
-					.slice(0, 10)
-					.map((item: unknown) => {
-						const obj = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
-						const title = String(obj.title ?? '').trim();
-						const rawStatus = String(obj.status ?? 'pending').trim().toLowerCase();
-						const status = (validStatuses.has(rawStatus) ? rawStatus : 'pending') as NodalChecklistStep['status'];
-						return { title, status };
-					})
-					.filter(s => s.title.length > 0);
-				if (normalized.length > 0) {
-					latestChecklist = normalized;
-					params.onChecklistUpdate?.(normalized);
+				const normalized = normalizeChecklistSteps(raw);
+				if (normalized.length === 0) {
+					toolResults.push({
+						toolCallId: call.id,
+						name: call.name,
+						ok: false,
+						output: null,
+						error: 'update_checklist requires at least one non-empty step (plain string or { title, status } object).'
+					});
+					continue;
 				}
+				const repeatCheck = checklistTracker.record(normalized);
+				if (repeatCheck.unchanged) {
+					unchangedChecklistCount += 1;
+					toolResults.push({
+						toolCallId: call.id,
+						name: call.name,
+						ok: true,
+						output: repeatCheck.output ?? 'Checklist unchanged. Do the next action now.'
+					});
+					continue;
+				}
+				latestChecklist = normalized;
+				params.onChecklistUpdate?.(normalized);
 				toolResults.push({
 					toolCallId: call.id,
 					name: call.name,
@@ -825,6 +884,12 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 			content: '',
 			toolResults
 		});
+
+		const turnOnlyUnchangedChecklist =
+			turn.toolCalls.length > 0 && unchangedChecklistCount === turn.toolCalls.length;
+		if (turnOnlyUnchangedChecklist && checklistTracker.tryConsumeFreeRepeat()) {
+			stepIndex -= 1;
+		}
 
 		const midRunFollowUps = params.consumeFollowUps?.() ?? [];
 		if (midRunFollowUps.length > 0) {
