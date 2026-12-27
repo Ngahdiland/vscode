@@ -13,6 +13,7 @@ import { NodalProcessManager, tailLines } from './processManager';
 import { getSharedRunLog, NodalRunLog } from './runLog';
 import { buildSanitizedShellEnv, NodalSafetyWall } from './safetyWall';
 import { NodalSnapshotManager, SnapshotRestoreHost } from './snapshotManager';
+import { validateJsTsNoBrokenEscapedQuotes } from './syntaxGuard';
 
 const INSTALL_CMD_RE = /\b(npm\s+(ci|install|i)|npx\s+create-|pnpm\s+(install|i|add)|yarn(\s+install|\s+add)?)\b/i;
 
@@ -363,6 +364,17 @@ export class NodalLocalToolRunner {
 			nextContent = replacement;
 		}
 
+		const syntaxErr = validateJsTsNoBrokenEscapedQuotes(relPath, nextContent);
+		if (syntaxErr) {
+			return {
+				toolCallId: call.id,
+				name: 'edit_file',
+				ok: false,
+				output: null,
+				error: syntaxErr
+			};
+		}
+
 		this.ensureParentDirectory(absPath);
 		fs.writeFileSync(absPath, nextContent, 'utf8');
 		const diff = this.snapshots.recordAfterEdit(activeSnapshotId, relPath, nextContent);
@@ -455,6 +467,18 @@ export class NodalLocalToolRunner {
 		const summary = typeof call.input.summary === 'string' && call.input.summary.trim()
 			? call.input.summary.trim()
 			: `Creating ${baseName}`;
+
+		const syntaxErr = validateJsTsNoBrokenEscapedQuotes(relPath, content);
+		if (syntaxErr) {
+			return {
+				toolCallId: call.id,
+				name: 'create_file',
+				ok: false,
+				output: null,
+				error: syntaxErr
+			};
+		}
+
 		this.onNarrate?.(summary);
 
 		await this.snapshots.captureBeforeEdit(activeSnapshotId, relPath, p => this.readWorkspaceFileRaw(p));
