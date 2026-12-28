@@ -227,7 +227,7 @@ export function buildCoreSystemPrompt(
 		'- Never invent URLs, image links, API responses, file paths, or data. If you need a real image or fact, fetch it with web_search or read_web_page, or use a clearly marked placeholder. If you cannot verify it, say so.',
 		'- Do not describe something as real, working, or verified unless you saw it work through a tool result.',
 		'- Verification: before reporting a task as done, run the project checks (build, typecheck, lint, tests if present) and check the preview for console errors and failed requests. Read the actual output. If anything fails, fix it and rerun. Never say a build, test, or page works unless you saw it pass in a tool result.',
-		'- Live Checklist Plan (`update_checklist`): for any build, multi-file edit, or debugging task, first inspect the workspace/spec, then immediately call `update_checklist` with 3 to 7 short imperative steps (set the step you are starting to `"in_progress"` and the rest to `"pending"`). As you finish each step, call `update_checklist` again to tick it `"done"` and move the next step to `"in_progress"`. Mark all steps `"done"` before your final reply. Skip `update_checklist` for simple 1-turn questions or casual chat. Do NOT dump long markdown tables as a substitute for `update_checklist` — start building right away.',
+		'- Live Checklist Plan (`update_checklist`): skip `update_checklist` for small 1-2 file edits, styling tweaks, simple 1-turn questions, or casual chat — just edit and verify directly. For larger multi-file builds or multi-part debugging tasks, first inspect the workspace/spec, then call `update_checklist` with 3 to 7 short imperative `{ title, status }` objects (set the active step to `"in_progress"` and the rest to `"pending"`). When updating statuses later, always pass `{ title, status }` objects (never plain strings). Do NOT dump long markdown tables as a substitute for `update_checklist` — start building right away.',
 		'- Spec-driven & multi-part prompts: when the user points to a spec file (such as `*.md`), read it once, list the workspace once, and start building in order (project setup, database/lib, API routes, components, pages, styling, then verification). Never call `list_files` repeatedly when nothing changed. If a prompt both asks to build an app from a spec AND asks to apply an update to a component that does not exist yet in an empty workspace, build the complete app including that updated feature in one clean pass instead of looping looking for missing files.',
 		'- Final reports must list the checks you ran and their results, and anything you could not verify.',
 		'- If the same error repeats twice, stop, explain what you tried, and ask the user instead of looping.',
@@ -285,6 +285,30 @@ export function normalizeChecklistSteps(raw: unknown[]): NodalChecklistStep[] {
 			return { title, status };
 		})
 		.filter(s => s.title.length > 0);
+}
+
+export function buildChecklistToolOutput(
+	stepCount: number,
+	unchanged: boolean,
+	usedPlainStrings: boolean
+): string {
+	if (unchanged) {
+		if (usedPlainStrings) {
+			return "Checklist unchanged: plain strings default to 'pending'. Status changes need {title, status} objects. update_checklist is disabled for the rest of this task; do the next action now.";
+		}
+		return 'Checklist unchanged. update_checklist is disabled for the rest of this task; do the next action now.';
+	}
+	if (usedPlainStrings) {
+		return `Checklist updated (${stepCount} steps). Note: plain strings default to 'pending'; status changes need {title, status} objects.`;
+	}
+	return `Checklist updated (${stepCount} steps).`;
+}
+
+export function filterToolsForTurn<T extends { readonly name: string }>(
+	tools: readonly T[],
+	checklistDisabled: boolean
+): T[] {
+	return checklistDisabled ? tools.filter(t => t.name !== 'update_checklist') : [...tools];
 }
 
 export class ChecklistRepeatTracker {
@@ -536,6 +560,7 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 		}
 	];
 
+	let checklistDisabledForTask = false;
 	for (let stepIndex = 0; stepIndex < params.safetyWall.limits.maxSteps; stepIndex++) {
 		if (params.cancellationToken.isCancellationRequested || params.shouldInterrupt?.()) {
 			interrupted = true;
@@ -558,7 +583,7 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 			role: params.role,
 			systemPrompt,
 			messages,
-			tools: NODAL_CORE_TOOLS,
+			tools: filterToolsForTurn(NODAL_CORE_TOOLS, checklistDisabledForTask),
 			settings: params.disableFallback !== undefined ? { disableFallback: params.disableFallback } : undefined,
 			workspaceName: params.workspaceName,
 			onDelta: text => {
@@ -735,6 +760,7 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 
 			if (call.name === 'update_checklist') {
 				const raw = Array.isArray(call.input.steps) ? call.input.steps : [];
+				const usedPlainStrings = raw.some(item => typeof item === 'string');
 				const normalized = normalizeChecklistSteps(raw);
 				if (normalized.length === 0) {
 					toolResults.push({
@@ -749,11 +775,12 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 				const repeatCheck = checklistTracker.record(normalized);
 				if (repeatCheck.unchanged) {
 					unchangedChecklistCount += 1;
+					checklistDisabledForTask = true;
 					toolResults.push({
 						toolCallId: call.id,
 						name: call.name,
 						ok: true,
-						output: repeatCheck.output ?? 'Checklist unchanged. Do the next action now.'
+						output: buildChecklistToolOutput(normalized.length, true, usedPlainStrings)
 					});
 					continue;
 				}
@@ -763,7 +790,7 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 					toolCallId: call.id,
 					name: call.name,
 					ok: true,
-					output: `Checklist updated (${normalized.length} steps).`
+					output: buildChecklistToolOutput(normalized.length, false, usedPlainStrings)
 				});
 				continue;
 			}
