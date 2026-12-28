@@ -50,6 +50,26 @@ export const STRICT_UI_QUALITY_POLICY = [
 	'5. Verified Wiring: Ensure every <link rel="stylesheet">, <script src="...">, CSS class name, and JS DOM selector matches the exact files you created.'
 ].join('\n');
 
+export const SMALL_UI_EDIT_MAX_CHANGED_LINES = 20;
+
+export function shouldRunUiSelfReview(params: {
+	readonly modifiedUiFiles: readonly string[];
+	readonly createdUiFiles: readonly string[];
+	readonly totalChangedLines: number;
+	readonly alreadyDone: boolean;
+}): boolean {
+	if (params.alreadyDone || params.modifiedUiFiles.length === 0) {
+		return false;
+	}
+	if (params.createdUiFiles.length > 0) {
+		return true;
+	}
+	if (params.modifiedUiFiles.length === 1 && params.totalChangedLines < SMALL_UI_EDIT_MAX_CHANGED_LINES) {
+		return false;
+	}
+	return true;
+}
+
 export function buildUiSelfReviewPrompt(modifiedUiFiles: string[]): string {
 	return [
 		'INTERNAL QUALITY GATE — STRICT UI SELF-REVIEW CHECKLIST:',
@@ -343,6 +363,7 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 	const runStartedAt = Date.now();
 	const runId = `run_${runStartedAt.toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 	const modifiedFilesSet = new Set<string>();
+	const createdFilesSet = new Set<string>();
 	let linesAdded = 0;
 	let linesRemoved = 0;
 	let creditsSpent = 0;
@@ -660,10 +681,17 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 				continue;
 			}
 			// Automatic 1-pass UI Quality Checklist & Self-Review refinement loop
+			// Skipped only for small edits to a single existing UI file (< 20 changed lines);
+			// kept for new pages/files and larger or multi-file UI changes.
 			const uiFiles = Array.from(modifiedFilesSet).filter(f => UI_FILE_EXT_RE.test(f));
+			const createdUiFiles = Array.from(createdFilesSet).filter(f => UI_FILE_EXT_RE.test(f));
 			if (
-				!uiSelfReviewDone &&
-				uiFiles.length > 0 &&
+				shouldRunUiSelfReview({
+					modifiedUiFiles: uiFiles,
+					createdUiFiles,
+					totalChangedLines: linesAdded + linesRemoved,
+					alreadyDone: uiSelfReviewDone
+				}) &&
 				stepIndex < params.safetyWall.limits.maxSteps - 2
 			) {
 				uiSelfReviewDone = true;
@@ -874,6 +902,9 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 			}
 
 			if (result.ok && result.affectedPath && (call.name === 'edit_file' || call.name === 'create_file' || call.name === 'delete_file')) {
+				if (call.name === 'create_file') {
+					createdFilesSet.add(result.affectedPath);
+				}
 				let added = 0;
 				let removed = 0;
 				if (result.diff) {
