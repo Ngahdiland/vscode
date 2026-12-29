@@ -30,24 +30,6 @@ const IGNORED_DIRS = new Set([
 	'.vercel'
 ]);
 
-export const FAILED_CHECK_GUIDANCE =
-	'Fix the errors at the reported files and lines now. Read a file if the error concerns its exports. Do not run another check until you have edited something.';
-
-const VERIFICATION_CHECK_COMMAND_RE =
-	/\b(?:build|typecheck|type-check|tsc|lint|eslint|biome|test|vitest|jest|mocha|pytest|playwright|cargo\s+(?:build|check|test|clippy)|go\s+(?:build|test|vet))\b/i;
-
-export function isVerificationCheckCommand(command: string): boolean {
-	return VERIFICATION_CHECK_COMMAND_RE.test(command.trim());
-}
-
-export function formatFailedRunCommandOutput(command: string, rawOutput: string): string {
-	if (!isVerificationCheckCommand(command)) {
-		return rawOutput;
-	}
-	const trimmed = rawOutput.trimEnd();
-	return trimmed ? `${trimmed}\n\n${FAILED_CHECK_GUIDANCE}` : FAILED_CHECK_GUIDANCE;
-}
-
 export interface LocalToolRunnerOptions {
 	readonly workspaceRoot: string;
 	readonly snapshots: NodalSnapshotManager;
@@ -703,12 +685,11 @@ export class NodalLocalToolRunner {
 				output: { command, exitCode: 0, output: result.output }
 			};
 		}
-		const formattedOutput = formatFailedRunCommandOutput(command, result.output);
 		return {
 			toolCallId: call.id,
 			name: 'run_command',
 			ok: false,
-			output: { command, exitCode: result.exitCode, output: formattedOutput },
+			output: { command, exitCode: result.exitCode, output: result.output },
 			error: `Command exited with code ${result.exitCode}.`
 		};
 	}
