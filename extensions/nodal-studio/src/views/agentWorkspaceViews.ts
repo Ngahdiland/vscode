@@ -65,7 +65,7 @@ export class NodalAgentModePanel {
 		const logoUri = panel.webview.asWebviewUri(
 			vscode.Uri.joinPath(context.extensionUri, 'media', 'Nodal_Network_icon.png')
 		).toString();
-		panel.webview.html = renderNodalAgentUiHtml('agentMode', logoUri);
+		panel.webview.html = renderNodalAgentUiHtml('agentMode', logoUri, panel.webview.cspSource);
 		this.attachment = controller.attachWebview(panel.webview);
 
 		panel.onDidDispose(() => {
@@ -99,7 +99,7 @@ export class NodalAgentSidebarProvider implements vscode.WebviewViewProvider {
 			vscode.Uri.joinPath(this.context.extensionUri, 'media', 'Nodal_Network_icon.png')
 		).toString();
 
-		webviewView.webview.html = renderNodalAgentUiHtml('ideSidebar', logoUri);
+		webviewView.webview.html = renderNodalAgentUiHtml('ideSidebar', logoUri, webviewView.webview.cspSource);
 		const sub = this.controller.attachWebview(webviewView.webview);
 		webviewView.onDidDispose(() => sub.dispose());
 	}

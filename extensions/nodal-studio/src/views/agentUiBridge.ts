@@ -21,7 +21,7 @@ import {
 	streamGatewayTurn
 } from '../agent/gatewayClient';
 import { NodalLocalToolRunner } from '../agent/localToolRunner';
-import { NodalSafetyWall } from '../agent/safetyWall';
+import { buildSanitizedShellEnv, NodalSafetyWall } from '../agent/safetyWall';
 import { NodalSnapshotManager } from '../agent/snapshotManager';
 import { NodalTierCoordinator, TIER_CLASSIFICATION_PROMPT } from '../agent/tierCoordinator';
 import { DacdraftAuthService } from '../auth/dacdraftAuth';
@@ -30,6 +30,44 @@ import { DEFAULT_NODAL_MODEL_ID, NODAL_MODELS } from '../models/nodalModels';
 import { NodalCanvasPanel } from './canvasPanel';
 
 const execAsync = promisify(exec);
+
+export async function runConfirmedWebviewTerminalCommand(params: {
+	command: string;
+	cwd: string;
+	confirm: (command: string) => Promise<boolean>;
+	execImpl?: (command: string, options: { cwd: string; timeout: number; maxBuffer: number; env: NodeJS.ProcessEnv }) => Promise<{ stdout: string; stderr: string }>;
+}): Promise<{ command: string; output: string; exitCode: number; cancelled?: boolean }> {
+	const approved = await params.confirm(params.command);
+	if (!approved) {
+		return {
+			command: params.command,
+			output: 'Command cancelled by user.',
+			exitCode: 1,
+			cancelled: true
+		};
+	}
+	const runner = params.execImpl ?? ((cmd, opts) => execAsync(cmd, opts));
+	try {
+		const { stdout, stderr } = await runner(params.command, {
+			cwd: params.cwd,
+			timeout: 30000,
+			maxBuffer: 512 * 1024,
+			env: buildSanitizedShellEnv()
+		});
+		return {
+			command: params.command,
+			output: `${stdout}${stderr ? `\n${stderr}` : ''}`.trim() || '(completed with no output)',
+			exitCode: 0
+		};
+	} catch (err) {
+		const e = err as { code?: number | string; stdout?: string; stderr?: string; message?: string };
+		return {
+			command: params.command,
+			output: `${e.stdout ?? ''}\n${e.stderr ?? ''}\n${e.message ?? ''}`.trim(),
+			exitCode: typeof e.code === 'number' ? e.code : 1
+		};
+	}
+}
 
 export interface UiChatMessage {
 	id: string;
@@ -323,27 +361,24 @@ export class NodalAgentUiController {
 				if (!folder || !command) {
 					return;
 				}
-				try {
-					const { stdout, stderr } = await execAsync(command, {
-						cwd: folder.uri.fsPath,
-						timeout: 30000,
-						maxBuffer: 512 * 1024
-					});
-					void webview.postMessage({
-						type: 'terminalOutput',
-						command,
-						output: `${stdout}${stderr ? `\n${stderr}` : ''}`.trim() || '(completed with no output)',
-						exitCode: 0
-					});
-				} catch (err) {
-					const e = err as { code?: number; stdout?: string; stderr?: string; message?: string };
-					void webview.postMessage({
-						type: 'terminalOutput',
-						command,
-						output: `${e.stdout ?? ''}\n${e.stderr ?? ''}\n${e.message ?? ''}`.trim(),
-						exitCode: e.code ?? 1
-					});
-				}
+				const result = await runConfirmedWebviewTerminalCommand({
+					command,
+					cwd: folder.uri.fsPath,
+					confirm: async cmd => {
+						const choice = await vscode.window.showWarningMessage(
+							'Run terminal command in workspace?',
+							{ modal: true, detail: cmd },
+							'Run Command'
+						);
+						return choice === 'Run Command';
+					}
+				});
+				void webview.postMessage({
+					type: 'terminalOutput',
+					command: result.command,
+					output: result.output,
+					exitCode: result.exitCode
+				});
 				break;
 			}
 			case 'loadTemplates': {
