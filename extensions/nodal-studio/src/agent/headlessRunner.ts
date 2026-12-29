@@ -139,6 +139,7 @@ export interface AgentTaskTrace {
 		readonly command: string;
 		readonly exitCode: number;
 		readonly passed: boolean;
+		readonly notRun?: boolean;
 		readonly output: string;
 	}>;
 	readonly finalAssistantMessage: string;
@@ -366,6 +367,7 @@ export async function runAgentTask(input: RunAgentTaskInput): Promise<AgentTaskT
 						command: r.command,
 						exitCode: r.exitCode,
 						passed: r.passed,
+						notRun: r.notRun,
 						output: r.output
 					}));
 				}

@@ -728,10 +728,28 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 				const gateResults = await runFinishGateChecks(params.workspaceRoot, gateAttempt, {
 					getPreviewDiagnostics: params.getPreviewDiagnostics,
 					skippedCommands,
-					staticOnly: params.evalStrictStaticOnly
+					staticOnly: params.evalStrictStaticOnly,
+					requestCommandApproval: command => effectiveSafetyWall.requestCommandApproval(command),
+					onCommandExecuted: ev => {
+						params.traceHooks?.onToolExecuted?.({
+							stepIndex,
+							toolCallId: `finish_gate_${gateAttempt}_${Date.now().toString(36)}`,
+							name: 'run_command',
+							input: { command: ev.command, source: 'finish_gate' },
+							ok: ev.ok,
+							output: {
+								command: ev.command,
+								exitCode: ev.exitCode,
+								notRun: Boolean(ev.notRun),
+								output: ev.output
+							},
+							error: ev.error,
+							durationMs: ev.durationMs
+						});
+					}
 				});
 				lastGateResults = gateResults;
-				const failedChecks = gateResults.filter(r => !r.passed);
+				const failedChecks = gateResults.filter(r => !r.passed && !r.notRun);
 
 				if (failedChecks.length > 0) {
 					const errorSignature = buildFinishGateErrorSignature(gateResults);

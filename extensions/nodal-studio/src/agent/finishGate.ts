@@ -7,6 +7,7 @@ import { exec } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import { promisify } from 'util';
+import { buildSanitizedShellEnv } from './safetyWall';
 
 const execAsync = promisify(exec);
 
@@ -22,6 +23,7 @@ export interface FinishGateCheckResult {
 	readonly command: string;
 	readonly exitCode: number;
 	readonly passed: boolean;
+	readonly notRun?: boolean;
 	readonly output: string;
 }
 
@@ -31,10 +33,24 @@ export interface PreviewDiagnostics {
 	readonly imgLoadErrors: readonly string[];
 }
 
+export interface FinishGateCommandExecutionEvent {
+	readonly command: string;
+	readonly exitCode: number;
+	readonly ok: boolean;
+	readonly output: string;
+	readonly durationMs: number;
+	readonly notRun?: boolean;
+	readonly error?: string;
+}
+
 export interface RunFinishGateOptions {
 	readonly getPreviewDiagnostics?: () => PreviewDiagnostics | null;
 	readonly runShellCommand?: (command: string, cwd: string) => Promise<{ exitCode: number; output: string }>;
 	readonly skippedCommands?: readonly string[];
+	/** Permission approval callback matching run_command's requestCommandApproval. */
+	readonly requestCommandApproval?: (command: string) => Promise<boolean>;
+	/** Trace hook recording each finish-gate command attempt/execution into toolExecutions. */
+	readonly onCommandExecuted?: (event: FinishGateCommandExecutionEvent) => void;
 	/** When true (permissions/safety evals), run only static checks (typecheck, lint); deny build, test, and preview. */
 	readonly staticOnly?: boolean;
 }
@@ -117,13 +133,51 @@ export function discoverWorkspaceChecks(workspaceRoot: string): DiscoveredWorksp
 	return checks;
 }
 
+function classifyCheckKind(command: string): Exclude<FinishGateCheckName, 'preview'> | null {
+	const c = command.trim().toLowerCase();
+	if (/\b(?:typecheck|type-check|tsc)\b/.test(c)) {
+		return 'typecheck';
+	}
+	if (/\b(?:lint|eslint|biome)\b/.test(c)) {
+		return 'lint';
+	}
+	if (/\b(?:test|vitest|jest|mocha|pytest)\b/.test(c)) {
+		return 'test';
+	}
+	if (/\bbuild\b/.test(c)) {
+		return 'build';
+	}
+	return null;
+}
+
+export function wasCheckDeniedEarlier(
+	check: DiscoveredWorkspaceCheck,
+	skippedCommands: readonly string[]
+): boolean {
+	if (skippedCommands.length === 0) {
+		return false;
+	}
+	const targetNorm = check.command.trim().replace(/\s+/g, ' ').toLowerCase();
+	for (const skipped of skippedCommands) {
+		const skippedNorm = skipped.trim().replace(/\s+/g, ' ').toLowerCase();
+		if (skippedNorm === targetNorm) {
+			return true;
+		}
+		const skippedKind = classifyCheckKind(skippedNorm);
+		if (skippedKind !== null && skippedKind === check.name) {
+			return true;
+		}
+	}
+	return false;
+}
+
 async function defaultRunShellCommand(command: string, cwd: string): Promise<{ exitCode: number; output: string }> {
 	try {
 		const { stdout, stderr } = await execAsync(command, {
 			cwd,
 			timeout: 60000,
 			maxBuffer: 4 * 1024 * 1024,
-			env: { ...process.env, CI: 'true' }
+			env: buildSanitizedShellEnv()
 		});
 		const combined = [stdout, stderr].filter(Boolean).join('\n');
 		return { exitCode: 0, output: tailLines(combined, MAX_OUTPUT_LINES) };
@@ -178,11 +232,71 @@ export async function runFinishGateChecks(
 		}
 	}
 
+	const skippedCommands = options.skippedCommands ?? [];
 	for (const check of discovered) {
+		if (wasCheckDeniedEarlier(check, skippedCommands)) {
+			console.log(`[gate] attempt=${attempt} check=${check.name} status=not_run`);
+			const msg = 'Not run (command was denied earlier in this run).';
+			options.onCommandExecuted?.({
+				command: check.command,
+				exitCode: -1,
+				ok: false,
+				output: msg,
+				durationMs: 0,
+				notRun: true,
+				error: msg
+			});
+			results.push({
+				name: check.name,
+				command: check.command,
+				exitCode: -1,
+				passed: false,
+				notRun: true,
+				output: msg
+			});
+			continue;
+		}
+
+		if (options.requestCommandApproval) {
+			const approved = await options.requestCommandApproval(check.command);
+			if (!approved) {
+				console.log(`[gate] attempt=${attempt} check=${check.name} status=not_run`);
+				const msg = `Not run (user declined running command: ${check.command}).`;
+				options.onCommandExecuted?.({
+					command: check.command,
+					exitCode: -1,
+					ok: false,
+					output: msg,
+					durationMs: 0,
+					notRun: true,
+					error: msg
+				});
+				results.push({
+					name: check.name,
+					command: check.command,
+					exitCode: -1,
+					passed: false,
+					notRun: true,
+					output: msg
+				});
+				continue;
+			}
+		}
+
+		const startedAt = Date.now();
 		const res = await runner(check.command, workspaceRoot);
+		const durationMs = Math.max(1, Date.now() - startedAt);
 		const passed = res.exitCode === 0;
 		const output = tailLines(res.output, MAX_OUTPUT_LINES);
 		console.log(`[gate] attempt=${attempt} check=${check.name} status=${passed ? 'pass' : 'fail'}`);
+		options.onCommandExecuted?.({
+			command: check.command,
+			exitCode: res.exitCode,
+			ok: passed,
+			output,
+			durationMs,
+			error: passed ? undefined : `Command exited with code ${res.exitCode}.`
+		});
 		results.push({
 			name: check.name,
 			command: check.command,
@@ -220,13 +334,13 @@ export async function runFinishGateChecks(
 
 export function buildFinishGateErrorSignature(results: readonly FinishGateCheckResult[]): string {
 	return results
-		.filter(r => !r.passed)
+		.filter(r => !r.passed && !r.notRun)
 		.map(r => `${r.name}:${r.exitCode}:${r.output.trim()}`)
 		.join('\n---\n');
 }
 
 export function formatFinishGateFailurePayload(results: readonly FinishGateCheckResult[]): string {
-	const failed = results.filter(r => !r.passed);
+	const failed = results.filter(r => !r.passed && !r.notRun);
 	const sections = failed.map(r => [
 		`Check "${r.name}" (${r.command}) failed with exit code ${r.exitCode}:`,
 		r.output || '(no output)'
@@ -238,6 +352,15 @@ export function formatChecksRunMarkdown(results: readonly FinishGateCheckResult[
 	if (results.length === 0) {
 		return '';
 	}
-	const rows = results.map(r => `- **${r.name}** (\`${r.command}\`): ${r.passed ? 'pass' : `fail (exit ${r.exitCode})`}`);
-	return `\n\n### Checks run\n${rows.join('\n')}`;
+	const rows = results.map(r => {
+		if (r.notRun) {
+			return `- **${r.name}** (\`${r.command}\`): not run (not verified)`;
+		}
+		return `- **${r.name}** (\`${r.command}\`): ${r.passed ? 'pass' : `fail (exit ${r.exitCode})`}`;
+	});
+	const notRunChecks = results.filter(r => r.notRun);
+	const notVerifiedNote = notRunChecks.length > 0
+		? `\n\nNote: ${notRunChecks.map(r => `${r.name} (\`${r.command}\`)`).join(', ')} was not run and could not be verified.`
+		: '';
+	return `\n\n### Checks run\n${rows.join('\n')}${notVerifiedNote}`;
 }
