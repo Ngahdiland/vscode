@@ -298,6 +298,33 @@ test('runGit checkpoint uses trusted git-lfs commands (ignoring repo lfs config)
 		// Confirm secrets/prod.key was NOT committed into HEAD
 		const headFiles = execSync('git ls-tree -r --name-only HEAD', { cwd: repoCrypt, encoding: 'utf8' });
 		assert.ok(!headFiles.includes('secrets/prod.key'), 'Protected file must never be committed unencrypted');
+
+		// 3. Subfolder .gitattributes (secrets/.gitattributes) using filter=git-crypt must also skip checkpoint
+		const repoSubCrypt = fs.mkdtempSync(path.join(os.tmpdir(), 'nodal-git-subcrypt-skip-'));
+		try {
+			execSync('git init', { cwd: repoSubCrypt, stdio: 'ignore' });
+			execSync('git config user.name "SubCrypt Test"', { cwd: repoSubCrypt, stdio: 'ignore' });
+			execSync('git config user.email "subcrypt@example.com"', { cwd: repoSubCrypt, stdio: 'ignore' });
+			fs.writeFileSync(path.join(repoSubCrypt, 'README.md'), 'init\n', 'utf8');
+			fs.mkdirSync(path.join(repoSubCrypt, 'secrets'), { recursive: true });
+			fs.writeFileSync(path.join(repoSubCrypt, 'secrets', '.gitattributes'), '* filter=git-crypt diff=git-crypt\n', 'utf8');
+			execSync('git add README.md secrets/.gitattributes', { cwd: repoSubCrypt, stdio: 'ignore' });
+			execSync('git commit -m "init"', { cwd: repoSubCrypt, stdio: 'ignore' });
+
+			fs.writeFileSync(path.join(repoSubCrypt, 'secrets', 'nested.key'), 'NESTED_PLAINTEXT_SECRET', 'utf8');
+			const coordSubCrypt = new ProjectMemoryCoordinator(repoSubCrypt);
+			const resSubCrypt = await coordSubCrypt.updateAfterTask({
+				state: makeEmptyMemoryState(),
+				changedFiles: ['secrets/nested.key'],
+				finishedTaskLabel: 'sub-git-crypt-test'
+			});
+			assert.equal(resSubCrypt.commitHash, undefined, 'Checkpoint must be skipped when subfolder secrets/.gitattributes uses filter=git-crypt');
+			assert.match(resSubCrypt.checkpointSkippedReason ?? '', /git-crypt/);
+			const subHeadFiles = execSync('git ls-tree -r --name-only HEAD', { cwd: repoSubCrypt, encoding: 'utf8' });
+			assert.ok(!subHeadFiles.includes('secrets/nested.key'), 'Nested protected file must never be committed unencrypted');
+		} finally {
+			fs.rmSync(repoSubCrypt, { recursive: true, force: true });
+		}
 	} finally {
 		fs.rmSync(repoLfs, { recursive: true, force: true });
 		fs.rmSync(repoCrypt, { recursive: true, force: true });
