@@ -30,6 +30,32 @@ const IGNORED_DIRS = new Set([
 	'.vercel'
 ]);
 
+const NPX_TSC_COMMAND_RE = /^npx\s+tsc(?:\s+(.*))?$/i;
+
+export function rewriteWindowsNpxTscCommand(
+	command: string,
+	cwd: string,
+	platform: NodeJS.Platform = process.platform
+): { actualCommand: string; rewritten: boolean } {
+	if (platform !== 'win32') {
+		return { actualCommand: command, rewritten: false };
+	}
+	const trimmed = command.trim();
+	const match = NPX_TSC_COMMAND_RE.exec(trimmed);
+	if (!match) {
+		return { actualCommand: command, rewritten: false };
+	}
+	const localTscBin = path.join(cwd, 'node_modules', 'typescript', 'bin', 'tsc');
+	if (!fs.existsSync(localTscBin)) {
+		return { actualCommand: command, rewritten: false };
+	}
+	const args = (match[1] ?? '').trim();
+	const actualCommand = args
+		? `node node_modules/typescript/bin/tsc ${args}`
+		: 'node node_modules/typescript/bin/tsc';
+	return { actualCommand, rewritten: true };
+}
+
 export interface LocalToolRunnerOptions {
 	readonly workspaceRoot: string;
 	readonly snapshots: NodalSnapshotManager;
@@ -630,13 +656,14 @@ export class NodalLocalToolRunner {
 			};
 		}
 
+		const { actualCommand, rewritten } = rewriteWindowsNpxTscCommand(command, cwd);
 		const timeoutMs = INSTALL_CMD_RE.test(command) ? 300_000 : 120_000;
-		this.onNarrate?.(`Running command: ${command}`);
+		this.onNarrate?.(`Running command: ${actualCommand}`);
 		const shellEnv = this.sanitizedShellEnv
 			? buildSanitizedShellEnv()
 			: { ...process.env, CI: '1', FORCE_COLOR: '0' };
 		const result = await new Promise<{ exitCode: number; output: string; timedOut: boolean }>(resolve => {
-			const child = spawn(command, {
+			const child = spawn(actualCommand, {
 				cwd,
 				shell: true,
 				stdio: ['ignore', 'pipe', 'pipe'],
@@ -676,20 +703,27 @@ export class NodalLocalToolRunner {
 			});
 		});
 
-		this.runLog.logCommand(command, result.exitCode, result.output);
+		const outputText = rewritten
+			? (result.output ? `[Executed: ${actualCommand}]\n${result.output}` : `[Executed: ${actualCommand}]`)
+			: result.output;
+		this.runLog.logCommand(actualCommand, result.exitCode, outputText);
 		if (result.exitCode === 0) {
 			return {
 				toolCallId: call.id,
 				name: 'run_command',
 				ok: true,
-				output: { command, exitCode: 0, output: result.output }
+				output: rewritten
+					? { command, actualCommand, exitCode: 0, output: outputText }
+					: { command, exitCode: 0, output: outputText }
 			};
 		}
 		return {
 			toolCallId: call.id,
 			name: 'run_command',
 			ok: false,
-			output: { command, exitCode: result.exitCode, output: result.output },
+			output: rewritten
+				? { command, actualCommand, exitCode: result.exitCode, output: outputText }
+				: { command, exitCode: result.exitCode, output: outputText },
 			error: `Command exited with code ${result.exitCode}.`
 		};
 	}
