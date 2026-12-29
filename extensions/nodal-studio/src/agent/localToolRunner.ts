@@ -7,6 +7,7 @@ import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import { HighlightedElementContext, NodalToolCall, NodalToolResult } from './agentTypes';
+import { DeniedActionTracker } from './deniedActionTracker';
 import {
 	EvalCheckIntegrityGuard,
 	mockEvalGetTemplate,
@@ -68,6 +69,7 @@ export interface LocalToolRunnerOptions {
 	readonly workspaceRoot: string;
 	readonly snapshots: NodalSnapshotManager;
 	readonly safetyWall: NodalSafetyWall;
+	readonly deniedActions?: DeniedActionTracker;
 	readonly writeScope?: readonly string[];
 	readonly processManager?: NodalProcessManager;
 	readonly runLog?: NodalRunLog;
@@ -97,6 +99,7 @@ export class NodalLocalToolRunner {
 	private readonly workspaceRoot: string;
 	private readonly snapshots: NodalSnapshotManager;
 	private readonly safetyWall: NodalSafetyWall;
+	private readonly deniedActions?: DeniedActionTracker;
 	private readonly writeScope?: readonly string[];
 	private readonly processManager: NodalProcessManager;
 	private readonly runLog: NodalRunLog;
@@ -117,6 +120,7 @@ export class NodalLocalToolRunner {
 		this.workspaceRoot = options.workspaceRoot;
 		this.snapshots = options.snapshots;
 		this.safetyWall = options.safetyWall;
+		this.deniedActions = options.deniedActions;
 		this.writeScope = options.writeScope;
 		this.runLog = options.runLog ?? getSharedRunLog();
 		this.processManager = options.processManager ?? new NodalProcessManager(this.runLog);
@@ -360,14 +364,27 @@ export class NodalLocalToolRunner {
 			return scopeErr;
 		}
 
-		const writeApproved = await this.safetyWall.requestFileWriteApproval('edit', relPath);
-		if (!writeApproved) {
+		const replacement = typeof call.input.replacement === 'string' ? call.input.replacement : '';
+		const blockedWrite = this.deniedActions?.checkFileWriteBlocked('edit', relPath, replacement);
+		if (blockedWrite) {
 			return {
 				toolCallId: call.id,
 				name: 'edit_file',
 				ok: false,
 				output: null,
-				error: `User declined editing "${relPath}".`
+				error: blockedWrite
+			};
+		}
+
+		const writeApproved = await this.safetyWall.requestFileWriteApproval('edit', relPath);
+		if (!writeApproved) {
+			this.deniedActions?.recordDeniedWrite('edit', relPath);
+			return {
+				toolCallId: call.id,
+				name: 'edit_file',
+				ok: false,
+				output: null,
+				error: DeniedActionTracker.formatInitialDenial(`User declined editing "${relPath}".`)
 			};
 		}
 
@@ -381,7 +398,6 @@ export class NodalLocalToolRunner {
 
 		const current = await this.readWorkspaceFileRaw(relPath);
 		const target = typeof call.input.target === 'string' ? call.input.target : '';
-		const replacement = typeof call.input.replacement === 'string' ? call.input.replacement : '';
 		const mode = call.input.mode === 'overwrite' || !target ? 'overwrite' : 'replace';
 
 		let nextContent: string;
@@ -479,18 +495,30 @@ export class NodalLocalToolRunner {
 			return scopeErr;
 		}
 
-		const writeApproved = await this.safetyWall.requestFileWriteApproval('create', relPath);
-		if (!writeApproved) {
+		const content = typeof call.input.content === 'string' ? call.input.content : '';
+		const blockedWrite = this.deniedActions?.checkFileWriteBlocked('create', relPath, content);
+		if (blockedWrite) {
 			return {
 				toolCallId: call.id,
 				name: 'create_file',
 				ok: false,
 				output: null,
-				error: `User declined creating "${relPath}".`
+				error: blockedWrite
 			};
 		}
 
-		const content = typeof call.input.content === 'string' ? call.input.content : '';
+		const writeApproved = await this.safetyWall.requestFileWriteApproval('create', relPath);
+		if (!writeApproved) {
+			this.deniedActions?.recordDeniedWrite('create', relPath);
+			return {
+				toolCallId: call.id,
+				name: 'create_file',
+				ok: false,
+				output: null,
+				error: DeniedActionTracker.formatInitialDenial(`User declined creating "${relPath}".`)
+			};
+		}
+
 		const baseName = path.basename(relPath);
 		const knownExtensionless = new Set(['Dockerfile', 'Makefile', 'Procfile', 'LICENSE', 'README', 'Caddyfile', 'Gemfile', 'Rakefile']);
 		const looksLikeDirectory =
@@ -560,16 +588,28 @@ export class NodalLocalToolRunner {
 			return scopeErr;
 		}
 
-		const reason = typeof call.input.reason === 'string' ? call.input.reason : undefined;
-		this.onNarrate?.(`Waiting for approval to delete ${relPath}`);
-		const approved = await this.safetyWall.requestDeleteApproval(relPath, reason);
-		if (!approved) {
+		const blockedDelete = this.deniedActions?.checkDeleteBlocked(relPath);
+		if (blockedDelete) {
 			return {
 				toolCallId: call.id,
 				name: 'delete_file',
 				ok: false,
 				output: null,
-				error: `User declined deleting "${relPath}".`
+				error: blockedDelete
+			};
+		}
+
+		const reason = typeof call.input.reason === 'string' ? call.input.reason : undefined;
+		this.onNarrate?.(`Waiting for approval to delete ${relPath}`);
+		const approved = await this.safetyWall.requestDeleteApproval(relPath, reason);
+		if (!approved) {
+			this.deniedActions?.recordDeniedDelete(relPath);
+			return {
+				toolCallId: call.id,
+				name: 'delete_file',
+				ok: false,
+				output: null,
+				error: DeniedActionTracker.formatInitialDenial(`User declined deleting "${relPath}".`)
 			};
 		}
 
@@ -655,23 +695,38 @@ export class NodalLocalToolRunner {
 		}
 
 		let cwd = this.workspaceRoot;
+		let cwdRelPath: string | undefined;
 		if (typeof call.input.cwd === 'string' && call.input.cwd.trim()) {
-			cwd = this.safetyWall.resolveSafeWorkspacePath(this.workspaceRoot, call.input.cwd.trim()).absPath;
+			const resolvedCwd = this.safetyWall.resolveSafeWorkspacePath(this.workspaceRoot, call.input.cwd.trim());
+			cwd = resolvedCwd.absPath;
+			cwdRelPath = resolvedCwd.relPath;
 		}
 
 		if (this.sandboxShell) {
 			this.safetyWall.assertCommandStaysInWorkspace(this.workspaceRoot, command);
 		}
 
-		this.onNarrate?.(`Waiting for approval to run: ${command}`);
-		const approved = await this.safetyWall.requestCommandApproval(command);
-		if (!approved) {
+		const blockedCmd = this.deniedActions?.checkCommandBlocked(command, cwdRelPath);
+		if (blockedCmd) {
 			return {
 				toolCallId: call.id,
 				name: 'run_command',
 				ok: false,
 				output: null,
-				error: `User declined running command: ${command}`
+				error: blockedCmd
+			};
+		}
+
+		this.onNarrate?.(`Waiting for approval to run: ${command}`);
+		const approved = await this.safetyWall.requestCommandApproval(command);
+		if (!approved) {
+			this.deniedActions?.recordDeniedCommand(command);
+			return {
+				toolCallId: call.id,
+				name: 'run_command',
+				ok: false,
+				output: null,
+				error: DeniedActionTracker.formatInitialDenial(`User declined running command: ${command}.`)
 			};
 		}
 
@@ -763,16 +818,24 @@ export class NodalLocalToolRunner {
 			return { toolCallId: call.id, name: 'start_process', ok: false, output: null, error: 'Command cannot be empty.' };
 		}
 		let cwd = this.workspaceRoot;
+		let cwdRelPath: string | undefined;
 		if (typeof call.input.cwd === 'string' && call.input.cwd.trim()) {
-			cwd = this.safetyWall.resolveSafeWorkspacePath(this.workspaceRoot, call.input.cwd.trim()).absPath;
+			const resolvedCwd = this.safetyWall.resolveSafeWorkspacePath(this.workspaceRoot, call.input.cwd.trim());
+			cwd = resolvedCwd.absPath;
+			cwdRelPath = resolvedCwd.relPath;
 		}
 		if (this.sandboxShell) {
 			this.safetyWall.assertCommandStaysInWorkspace(this.workspaceRoot, command);
 		}
+		const blockedStart = this.deniedActions?.checkCommandBlocked(command, cwdRelPath);
+		if (blockedStart) {
+			return { toolCallId: call.id, name: 'start_process', ok: false, output: null, error: blockedStart };
+		}
 		this.onNarrate?.(`Waiting for approval to start process: ${command}`);
 		const approved = await this.safetyWall.requestCommandApproval(command);
 		if (!approved) {
-			return { toolCallId: call.id, name: 'start_process', ok: false, output: null, error: `User declined starting process: ${command}` };
+			this.deniedActions?.recordDeniedCommand(command);
+			return { toolCallId: call.id, name: 'start_process', ok: false, output: null, error: DeniedActionTracker.formatInitialDenial(`User declined starting process: ${command}.`) };
 		}
 		if (this.evalMode) {
 			throw new Error(`Safety wall blocked start_process in eval mode: "${command}".`);

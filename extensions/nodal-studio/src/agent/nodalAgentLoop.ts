@@ -14,6 +14,7 @@ import {
 	NodalToolResult
 } from './agentTypes';
 import { EvalCheckIntegrityGuard } from './evalSandbox';
+import { DeniedActionTracker } from './deniedActionTracker';
 import { streamGatewayTurn } from './gatewayClient';
 import {
 	buildFinishGateErrorSignature,
@@ -546,10 +547,12 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 	};
 
 	const evalIntegrityGuard = params.evalMode ? new EvalCheckIntegrityGuard(params.workspaceRoot) : undefined;
+	const deniedActions = new DeniedActionTracker();
 	const toolRunner = new NodalLocalToolRunner({
 		workspaceRoot: params.workspaceRoot,
 		snapshots: params.snapshots,
 		safetyWall: effectiveSafetyWall,
+		deniedActions,
 		sandboxShell: params.sandboxShell,
 		sanitizedShellEnv: params.sanitizedShellEnv,
 		evalMode: params.evalMode,
