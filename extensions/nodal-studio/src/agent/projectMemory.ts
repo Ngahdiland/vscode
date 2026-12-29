@@ -9,6 +9,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { FileLockManager, normalizeScopePath } from './fileLockManager';
 import { runFinishGateChecks } from './finishGate';
+import { buildSanitizedShellEnv } from './safetyWall';
 
 export type ProjectTaskStatus = 'done' | 'interrupted' | 'in_progress' | 'waiting';
 
@@ -254,12 +255,97 @@ function extractInterfacesFromFiles(workspaceRoot: string, files: string[]): Pro
 	};
 }
 
-function runGit(workspaceRoot: string, args: string[], timeoutMs = 15000): Promise<{ exitCode: number; output: string }> {
+function extractGitConfigDriverNames(workspaceRoot: string): { filters: string[]; diffs: string[] } {
+	const filters = new Set<string>(['lfs']);
+	const diffs = new Set<string>();
+	const gitConfigPath = path.join(workspaceRoot, '.git', 'config');
+	if (fs.existsSync(gitConfigPath)) {
+		try {
+			const raw = fs.readFileSync(gitConfigPath, 'utf8');
+			let m: RegExpExecArray | null;
+			const filterRe = /^\s*\[filter\s+"([^"]+)"\]/gim;
+			while ((m = filterRe.exec(raw)) !== null) {
+				if (m[1]) { filters.add(m[1]); }
+			}
+			const diffRe = /^\s*\[diff\s+"([^"]+)"\]/gim;
+			while ((m = diffRe.exec(raw)) !== null) {
+				if (m[1]) { diffs.add(m[1]); }
+			}
+		} catch {
+			// Ignore unreadable .git/config
+		}
+	}
+	return { filters: Array.from(filters), diffs: Array.from(diffs) };
+}
+
+export function buildSafeGitArgs(
+	workspaceRoot: string,
+	args: readonly string[],
+	platform: NodeJS.Platform = process.platform
+): string[] {
+	const nullDevice = platform === 'win32' ? 'NUL' : '/dev/null';
+	const { filters, diffs } = extractGitConfigDriverNames(workspaceRoot);
+	const hardened: string[] = [
+		'-c', `core.hooksPath=${nullDevice}`,
+		'-c', 'core.fsmonitor=false',
+		'-c', 'core.untrackedCache=false',
+		'-c', 'diff.external=',
+		'-c', 'core.pager=cat',
+		'-c', 'core.sshCommand=false',
+		'-c', 'credential.helper=',
+		'-c', 'core.symlinks=false'
+	];
+	for (const name of filters) {
+		hardened.push(
+			'-c', `filter.${name}.clean=`,
+			'-c', `filter.${name}.smudge=`,
+			'-c', `filter.${name}.process=`,
+			'-c', `filter.${name}.required=false`
+		);
+	}
+	for (const name of diffs) {
+		hardened.push(
+			'-c', `diff.${name}.command=`,
+			'-c', `diff.${name}.textconv=`
+		);
+	}
+
+	const finalArgs = [...args];
+	const subcmd = (finalArgs[0] ?? '').toLowerCase();
+	if (subcmd === 'diff') {
+		if (!finalArgs.includes('--no-ext-diff')) {
+			finalArgs.splice(1, 0, '--no-ext-diff');
+		}
+		if (!finalArgs.includes('--no-textconv')) {
+			finalArgs.splice(1, 0, '--no-textconv');
+		}
+	} else if (subcmd === 'commit') {
+		if (!finalArgs.includes('--no-verify')) {
+			finalArgs.splice(1, 0, '--no-verify');
+		}
+	}
+
+	return [...hardened, ...finalArgs];
+}
+
+export function runGit(workspaceRoot: string, args: string[], timeoutMs = 15000): Promise<{ exitCode: number; output: string }> {
+	const safeArgs = buildSafeGitArgs(workspaceRoot, args);
+	const nullDevice = process.platform === 'win32' ? 'NUL' : '/dev/null';
+	const safeEnv: NodeJS.ProcessEnv = {
+		...buildSanitizedShellEnv(),
+		CI: '1',
+		GIT_CONFIG_NOSYSTEM: '1',
+		GIT_CONFIG_GLOBAL: nullDevice,
+		GIT_TERMINAL_PROMPT: '0',
+		GIT_PAGER: 'cat',
+		GIT_EXTERNAL_DIFF: '',
+		GIT_SSH_COMMAND: 'false'
+	};
 	return new Promise(resolve => {
-		const child = spawn('git', args, {
+		const child = spawn('git', safeArgs, {
 			cwd: workspaceRoot,
 			stdio: ['ignore', 'pipe', 'pipe'],
-			env: { ...process.env, CI: '1' }
+			env: safeEnv
 		});
 		let out = '';
 		const timer = setTimeout(() => {
@@ -601,7 +687,10 @@ export class ProjectMemoryCoordinator {
 	 * d. Re-check every interrupted task by inspecting its half-finished files before redoing anything.
 	 * e. Build short "where we left off" summary for user confirmation or redirect.
 	 */
-	public async resumeProject(options?: { runChecks?: boolean }): Promise<ProjectResumeReport> {
+	public async resumeProject(options?: {
+		runChecks?: boolean;
+		requestCommandApproval?: (command: string) => Promise<boolean>;
+	}): Promise<ProjectResumeReport> {
 		return this.serialize(async () => {
 			// Step a: Read state.json only
 			const state = readProjectState(this.workspaceRoot);
@@ -683,17 +772,20 @@ export class ProjectMemoryCoordinator {
 			// Typecheck and build freshness check
 			const checksRun: Array<{ name: string; status: 'pass' | 'fail' | 'skipped'; exitCode?: number }> = [];
 			if (options?.runChecks !== false) {
-				const results = await runFinishGateChecks(this.workspaceRoot, 1);
+				const results = await runFinishGateChecks(this.workspaceRoot, 1, {
+					requestCommandApproval: options?.requestCommandApproval
+				});
 				const nowIso = new Date().toISOString();
 				for (const r of results) {
 					if (r.name === 'build' || r.name === 'typecheck' || r.name === 'lint') {
+						const checkStatus: 'pass' | 'fail' | 'skipped' = r.notRun ? 'skipped' : (r.passed ? 'pass' : 'fail');
 						state.lastChecks[r.name] = {
-							status: r.passed ? 'pass' : 'fail',
-							exitCode: r.exitCode,
+							status: checkStatus,
+							exitCode: r.notRun ? undefined : r.exitCode,
 							timestamp: nowIso,
 							summary: scrubSecrets(r.output.split(/\r?\n/).slice(-3).join(' ')).slice(0, 140)
 						};
-						checksRun.push({ name: r.name, status: r.passed ? 'pass' : 'fail', exitCode: r.exitCode });
+						checksRun.push({ name: r.name, status: checkStatus, exitCode: r.notRun ? undefined : r.exitCode });
 					}
 				}
 			}

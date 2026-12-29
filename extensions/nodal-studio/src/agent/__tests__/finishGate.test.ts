@@ -68,6 +68,7 @@ describe('Finish Gate Checks', () => {
 		}), 'utf8');
 
 		const results = await runFinishGateChecks(dir, 1, {
+			requestCommandApproval: async () => true,
 			runShellCommand: async (cmd) => {
 				if (cmd.includes('build')) {
 					return { exitCode: 0, output: 'built cleanly' };

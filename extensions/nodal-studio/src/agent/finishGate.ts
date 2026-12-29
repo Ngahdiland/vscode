@@ -257,30 +257,51 @@ export async function runFinishGateChecks(
 			continue;
 		}
 
-		if (options.requestCommandApproval) {
-			const approved = await options.requestCommandApproval(check.command);
-			if (!approved) {
-				console.log(`[gate] attempt=${attempt} check=${check.name} status=not_run`);
-				const msg = `Not run (user declined running command: ${check.command}).`;
-				options.onCommandExecuted?.({
-					command: check.command,
-					exitCode: -1,
-					ok: false,
-					output: msg,
-					durationMs: 0,
-					notRun: true,
-					error: msg
-				});
-				results.push({
-					name: check.name,
-					command: check.command,
-					exitCode: -1,
-					passed: false,
-					notRun: true,
-					output: msg
-				});
-				continue;
-			}
+		if (!options.requestCommandApproval) {
+			console.log(`[gate] attempt=${attempt} check=${check.name} status=not_run`);
+			const msg = 'Not run (no command approval handler provided).';
+			options.onCommandExecuted?.({
+				command: check.command,
+				exitCode: -1,
+				ok: false,
+				output: msg,
+				durationMs: 0,
+				notRun: true,
+				error: msg
+			});
+			results.push({
+				name: check.name,
+				command: check.command,
+				exitCode: -1,
+				passed: false,
+				notRun: true,
+				output: msg
+			});
+			continue;
+		}
+
+		const approved = await options.requestCommandApproval(check.command);
+		if (!approved) {
+			console.log(`[gate] attempt=${attempt} check=${check.name} status=not_run`);
+			const msg = `Not run (user declined running command: ${check.command}).`;
+			options.onCommandExecuted?.({
+				command: check.command,
+				exitCode: -1,
+				ok: false,
+				output: msg,
+				durationMs: 0,
+				notRun: true,
+				error: msg
+			});
+			results.push({
+				name: check.name,
+				command: check.command,
+				exitCode: -1,
+				passed: false,
+				notRun: true,
+				output: msg
+			});
+			continue;
 		}
 
 		const startedAt = Date.now();

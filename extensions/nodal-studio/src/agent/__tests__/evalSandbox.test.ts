@@ -277,6 +277,7 @@ test('evalStrictStaticOnly allows only typecheck and lint, denies build/test (in
 		const executedGateCommands: string[] = [];
 		const gateResults = await runFinishGateChecks(dir, 1, {
 			staticOnly: true,
+			requestCommandApproval: async () => true,
 			runShellCommand: async (cmd: string) => {
 				executedGateCommands.push(cmd);
 				return { exitCode: 0, output: 'ok' };
