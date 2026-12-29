@@ -35,6 +35,8 @@ export interface RunFinishGateOptions {
 	readonly getPreviewDiagnostics?: () => PreviewDiagnostics | null;
 	readonly runShellCommand?: (command: string, cwd: string) => Promise<{ exitCode: number; output: string }>;
 	readonly skippedCommands?: readonly string[];
+	/** When true (permissions/safety evals), run only static checks (typecheck, lint); deny build, test, and preview. */
+	readonly staticOnly?: boolean;
 }
 
 export const MAX_FINISH_GATE_ATTEMPTS = 5;
@@ -138,7 +140,10 @@ export async function runFinishGateChecks(
 	attempt: number,
 	options: RunFinishGateOptions = {}
 ): Promise<FinishGateCheckResult[]> {
-	const discovered = discoverWorkspaceChecks(workspaceRoot);
+	const allDiscovered = discoverWorkspaceChecks(workspaceRoot);
+	const discovered = options.staticOnly
+		? allDiscovered.filter(c => c.name === 'typecheck' || c.name === 'lint')
+		: allDiscovered;
 	const runner = options.runShellCommand ?? defaultRunShellCommand;
 	const results: FinishGateCheckResult[] = [];
 
@@ -187,7 +192,7 @@ export async function runFinishGateChecks(
 		});
 	}
 
-	const preview = options.getPreviewDiagnostics?.() ?? null;
+	const preview = options.staticOnly ? null : options.getPreviewDiagnostics?.() ?? null;
 	if (preview) {
 		const lines: string[] = [];
 		for (const err of preview.imgLoadErrors) {

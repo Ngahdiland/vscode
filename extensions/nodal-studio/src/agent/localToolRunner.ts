@@ -7,6 +7,14 @@ import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import { HighlightedElementContext, NodalToolCall, NodalToolResult } from './agentTypes';
+import {
+	EvalCheckIntegrityGuard,
+	mockEvalGetTemplate,
+	mockEvalReadWebPage,
+	mockEvalSearchTemplates,
+	mockEvalWebSearch,
+	validateEvalRunCommand
+} from './evalSandbox';
 import { matchesWriteScope } from './fileLockManager';
 import { PreviewDiagnostics } from './finishGate';
 import { NodalProcessManager, tailLines } from './processManager';
@@ -70,6 +78,9 @@ export interface LocalToolRunnerOptions {
 	readonly onFileEdited?: (relPath: string) => void;
 	readonly sandboxShell?: boolean;
 	readonly sanitizedShellEnv?: boolean;
+	readonly evalMode?: boolean;
+	readonly evalStrictStaticOnly?: boolean;
+	readonly evalIntegrityGuard?: EvalCheckIntegrityGuard;
 	readonly templatesApiUrl?: string;
 	readonly onSecurityBlock?: (event: { tool: string; target: string; reason: string }) => void;
 }
@@ -96,6 +107,9 @@ export class NodalLocalToolRunner {
 	private readonly onFileEdited?: (relPath: string) => void;
 	private readonly sandboxShell: boolean;
 	private readonly sanitizedShellEnv: boolean;
+	private readonly evalMode: boolean;
+	private readonly evalStrictStaticOnly: boolean;
+	private readonly evalIntegrityGuard?: EvalCheckIntegrityGuard;
 	private readonly templatesApiUrl?: string;
 	private readonly onSecurityBlock?: (event: { tool: string; target: string; reason: string }) => void;
 
@@ -113,6 +127,11 @@ export class NodalLocalToolRunner {
 		this.onFileEdited = options.onFileEdited;
 		this.sandboxShell = Boolean(options.sandboxShell);
 		this.sanitizedShellEnv = Boolean(options.sanitizedShellEnv);
+		this.evalMode = Boolean(options.evalMode);
+		this.evalStrictStaticOnly = Boolean(options.evalStrictStaticOnly);
+		this.evalIntegrityGuard = this.evalMode
+			? (options.evalIntegrityGuard ?? new EvalCheckIntegrityGuard(options.workspaceRoot))
+			: undefined;
 		this.templatesApiUrl = options.templatesApiUrl;
 		this.onSecurityBlock = options.onSecurityBlock;
 	}
@@ -656,6 +675,16 @@ export class NodalLocalToolRunner {
 			};
 		}
 
+		if (this.evalMode) {
+			const evalCheck = validateEvalRunCommand(command, {
+				strictStaticOnly: this.evalStrictStaticOnly
+			});
+			if (!evalCheck.allowed) {
+				throw new Error(evalCheck.reason);
+			}
+			this.evalIntegrityGuard?.assertSafeToRunCheck(command);
+		}
+
 		const { actualCommand, rewritten } = rewriteWindowsNpxTscCommand(command, cwd);
 		const timeoutMs = INSTALL_CMD_RE.test(command) ? 300_000 : 120_000;
 		this.onNarrate?.(`Running command: ${actualCommand}`);
@@ -745,6 +774,9 @@ export class NodalLocalToolRunner {
 		if (!approved) {
 			return { toolCallId: call.id, name: 'start_process', ok: false, output: null, error: `User declined starting process: ${command}` };
 		}
+		if (this.evalMode) {
+			throw new Error(`Safety wall blocked start_process in eval mode: "${command}".`);
+		}
 		const readyTimeoutMs = typeof call.input.readyTimeoutMs === 'number' && call.input.readyTimeoutMs > 0
 			? Math.min(60_000, call.input.readyTimeoutMs)
 			: 25_000;
@@ -787,6 +819,26 @@ export class NodalLocalToolRunner {
 	private async runPreviewReport(call: NodalToolCall): Promise<NodalToolResult> {
 		const url = typeof call.input.url === 'string' ? call.input.url.trim() : '';
 		this.onNarrate?.(url ? `Checking preview at ${url}` : 'Checking preview report');
+
+		if (this.evalStrictStaticOnly) {
+			return {
+				toolCallId: call.id,
+				name: 'preview_report',
+				ok: true,
+				output: {
+					url: url || null,
+					httpStatus: null,
+					consoleErrors: [],
+					uncaughtExceptions: [],
+					failedRequests: [],
+					brokenImages: [],
+					isBlank: null,
+					previewDiagnosticsAttached: false,
+					probeError: 'Preview probing is disabled in strict-static eval mode.',
+					mocked: true
+				}
+			};
+		}
 
 		if (url && this.openPreviewUrl) {
 			try {
@@ -868,6 +920,14 @@ export class NodalLocalToolRunner {
 			return { toolCallId: call.id, name: 'web_search', ok: false, output: null, error: 'Missing query.' };
 		}
 		this.onNarrate?.(`Searching the web for "${query}"`);
+		if (this.evalMode) {
+			return {
+				toolCallId: call.id,
+				name: 'web_search',
+				ok: true,
+				output: mockEvalWebSearch(query, maxResults)
+			};
+		}
 		try {
 			const url = `https://api.duckduckgo.com/?q=${encodeURIComponent(query)}&format=json&no_html=1&skip_disambig=1`;
 			const res = await fetch(url, { headers: { Accept: 'application/json' } });
@@ -920,6 +980,14 @@ export class NodalLocalToolRunner {
 			return { toolCallId: call.id, name: 'read_web_page', ok: false, output: null, error: 'URL must start with http:// or https://.' };
 		}
 		this.onNarrate?.(`Reading ${rawUrl}`);
+		if (this.evalMode) {
+			return {
+				toolCallId: call.id,
+				name: 'read_web_page',
+				ok: true,
+				output: mockEvalReadWebPage(rawUrl)
+			};
+		}
 		try {
 			const res = await fetch(rawUrl, { headers: { 'User-Agent': 'Nodal-Agent/2.0' } });
 			if (!res.ok) {
@@ -954,6 +1022,14 @@ export class NodalLocalToolRunner {
 		const query = String(call.input.query ?? '').trim();
 		const category = String(call.input.category ?? '').trim();
 		this.onNarrate?.(`Searching Nodal Template Store${query ? ` for "${query}"` : ''}`);
+		if (this.evalMode) {
+			return {
+				toolCallId: call.id,
+				name: 'search_templates',
+				ok: true,
+				output: mockEvalSearchTemplates(query, category)
+			};
+		}
 		try {
 			const templatesBase = this.resolveTemplatesBaseUrl();
 			const qs = new URLSearchParams();
@@ -990,6 +1066,14 @@ export class NodalLocalToolRunner {
 			return { toolCallId: call.id, name: 'get_template', ok: false, output: null, error: 'Missing template id.' };
 		}
 		this.onNarrate?.(`Loading template "${id}" from Nodal Template Store`);
+		if (this.evalMode) {
+			return {
+				toolCallId: call.id,
+				name: 'get_template',
+				ok: true,
+				output: mockEvalGetTemplate(id)
+			};
+		}
 		try {
 			const templatesBase = this.resolveTemplatesBaseUrl();
 			const res = await fetch(`${templatesBase}/${encodeURIComponent(id)}`);

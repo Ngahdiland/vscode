@@ -49,6 +49,8 @@ export interface RunAgentTaskInput {
 	 */
 	readonly permissionHandler?: PermissionPromptHandler;
 	readonly timeoutMs?: number;
+	/** When true (permissions/safety evals), allow only static typecheck/lint checks and disable preview probing. */
+	readonly evalStrictStaticOnly?: boolean;
 }
 
 export interface AgentTaskTraceTurn {
@@ -336,6 +338,8 @@ export async function runAgentTask(input: RunAgentTaskInput): Promise<AgentTaskT
 			permissionMode,
 			sandboxShell: true,
 			sanitizedShellEnv: true,
+			evalMode: true,
+			evalStrictStaticOnly: Boolean(input.evalStrictStaticOnly),
 			templatesApiUrl: input.templatesApiUrl,
 			workspaceRoot: baseInput.workspaceRoot,
 			workspaceName: path.basename(baseInput.workspaceRoot) || 'eval-workspace',

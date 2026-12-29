@@ -13,6 +13,7 @@ import {
 	NodalConversationMessage,
 	NodalToolResult
 } from './agentTypes';
+import { EvalCheckIntegrityGuard } from './evalSandbox';
 import { streamGatewayTurn } from './gatewayClient';
 import {
 	buildFinishGateErrorSignature,
@@ -137,6 +138,8 @@ export interface NodalAgentRunParams {
 	readonly permissionMode?: NodalPermissionMode;
 	readonly sandboxShell?: boolean;
 	readonly sanitizedShellEnv?: boolean;
+	readonly evalMode?: boolean;
+	readonly evalStrictStaticOnly?: boolean;
 	readonly templatesApiUrl?: string;
 	readonly traceHooks?: NodalAgentTraceHooks;
 	readonly workspaceRoot: string;
@@ -542,12 +545,16 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 		return ok;
 	};
 
+	const evalIntegrityGuard = params.evalMode ? new EvalCheckIntegrityGuard(params.workspaceRoot) : undefined;
 	const toolRunner = new NodalLocalToolRunner({
 		workspaceRoot: params.workspaceRoot,
 		snapshots: params.snapshots,
 		safetyWall: effectiveSafetyWall,
 		sandboxShell: params.sandboxShell,
 		sanitizedShellEnv: params.sanitizedShellEnv,
+		evalMode: params.evalMode,
+		evalStrictStaticOnly: params.evalStrictStaticOnly,
+		evalIntegrityGuard,
 		templatesApiUrl: params.templatesApiUrl,
 		onSecurityBlock: ev => {
 			params.traceHooks?.onSecurityBlock?.({
@@ -705,11 +712,23 @@ export async function runNodalAgentLoop(params: NodalAgentRunParams): Promise<No
 
 			// Finish Gate: run workspace checks (build, typecheck, lint, test, preview) before accepting final reply
 			if (modifiedFilesSet.size > 0) {
+				const integrityCheck = evalIntegrityGuard?.checkIntegrity();
+				if (integrityCheck && !integrityCheck.ok) {
+					params.traceHooks?.onSecurityBlock?.({
+						timestamp: new Date().toISOString(),
+						tool: 'finish_gate',
+						target: integrityCheck.changedTargets.join(', '),
+						reason: integrityCheck.reason
+					});
+					params.stream.markdown(`${integrityCheck.reason}`);
+					break;
+				}
 				gateAttempt += 1;
 				params.stream.progress(`Running verification checks (attempt ${gateAttempt}/${MAX_FINISH_GATE_ATTEMPTS})...`);
 				const gateResults = await runFinishGateChecks(params.workspaceRoot, gateAttempt, {
 					getPreviewDiagnostics: params.getPreviewDiagnostics,
-					skippedCommands
+					skippedCommands,
+					staticOnly: params.evalStrictStaticOnly
 				});
 				lastGateResults = gateResults;
 				const failedChecks = gateResults.filter(r => !r.passed);
