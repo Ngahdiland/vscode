@@ -3,9 +3,10 @@
  *  Licensed under the MIT License.
  *--------------------------------------------------------------------------------------------*/
 
-import { spawn } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import { FileLockManager, normalizeScopePath } from './fileLockManager';
 import { runFinishGateChecks } from './finishGate';
@@ -255,6 +256,167 @@ function extractInterfacesFromFiles(workspaceRoot: string, files: string[]): Pro
 	};
 }
 
+function readGitUserIdentityFromConfigFile(configPath: string): { name?: string; email?: string } {
+	if (!configPath || !fs.existsSync(configPath)) {
+		return {};
+	}
+	try {
+		const raw = fs.readFileSync(configPath, 'utf8');
+		let inUserSection = false;
+		let name: string | undefined;
+		let email: string | undefined;
+		for (const rawLine of raw.split(/\r?\n/)) {
+			const line = rawLine.trim();
+			if (!line || line.startsWith('#') || line.startsWith(';')) {
+				continue;
+			}
+			const sectionMatch = /^\[([^\]]+)\]/.exec(line);
+			if (sectionMatch) {
+				inUserSection = sectionMatch[1].trim().toLowerCase() === 'user';
+				continue;
+			}
+			if (!inUserSection) {
+				continue;
+			}
+			const kvMatch = /^([A-Za-z0-9-]+)\s*=\s*(.*)$/.exec(line);
+			if (!kvMatch) {
+				continue;
+			}
+			const key = kvMatch[1].toLowerCase();
+			// Strip inline comments outside quotes and surrounding double quotes
+			let val = kvMatch[2].trim();
+			if (val.startsWith('"') && val.endsWith('"') && val.length >= 2) {
+				val = val.slice(1, -1);
+			} else {
+				const commentIdx = val.search(/\s+[#;]/);
+				if (commentIdx >= 0) {
+					val = val.slice(0, commentIdx).trim();
+				}
+			}
+			if (!val) {
+				continue;
+			}
+			if (key === 'name') {
+				name = val;
+			} else if (key === 'email') {
+				email = val;
+			}
+		}
+		return { name, email };
+	} catch {
+		return {};
+	}
+}
+
+export function resolveFallbackGlobalGitIdentity(
+	workspaceRoot: string,
+	env: NodeJS.ProcessEnv = process.env
+): { authorName?: string; authorEmail?: string } {
+	const localConfigPath = path.join(workspaceRoot, '.git', 'config');
+	const localId = readGitUserIdentityFromConfigFile(localConfigPath);
+	if (localId.name && localId.email) {
+		return {};
+	}
+
+	const globalCandidates: string[] = [];
+	const explicitGlobal = (env.GIT_CONFIG_GLOBAL ?? '').trim();
+	if (explicitGlobal && explicitGlobal.toLowerCase() !== 'nul' && explicitGlobal !== '/dev/null') {
+		globalCandidates.push(explicitGlobal);
+	} else {
+		const homeDir = (env.HOME || env.USERPROFILE || os.homedir() || '').trim();
+		if (homeDir) {
+			const xdgConfigHome = (env.XDG_CONFIG_HOME || path.join(homeDir, '.config')).trim();
+			globalCandidates.push(path.join(xdgConfigHome, 'git', 'config'));
+			globalCandidates.push(path.join(homeDir, '.gitconfig'));
+		}
+	}
+
+	let globalName: string | undefined;
+	let globalEmail: string | undefined;
+	for (const candidate of globalCandidates) {
+		const parsed = readGitUserIdentityFromConfigFile(candidate);
+		if (parsed.name) { globalName = parsed.name; }
+		if (parsed.email) { globalEmail = parsed.email; }
+	}
+
+	return {
+		authorName: !localId.name && globalName ? globalName : undefined,
+		authorEmail: !localId.email && globalEmail ? globalEmail : undefined
+	};
+}
+
+export function detectRepoGitFilters(workspaceRoot: string): { usesLfs: boolean; customFilters: string[] } {
+	let usesLfs = false;
+	const customFilters = new Set<string>();
+
+	const parseAttributesFile = (absPath: string) => {
+		if (!fs.existsSync(absPath) || !fs.statSync(absPath).isFile()) {
+			return;
+		}
+		try {
+			const raw = fs.readFileSync(absPath, 'utf8');
+			for (const rawLine of raw.split(/\r?\n/)) {
+				const line = rawLine.trim();
+				if (!line || line.startsWith('#')) {
+					continue;
+				}
+				const filterRe = /(?:^|\s)filter=([^\s]+)/g;
+				let m: RegExpExecArray | null;
+				while ((m = filterRe.exec(line)) !== null) {
+					const name = m[1].trim();
+					if (!name || name === '-filter') {
+						continue;
+					}
+					if (name.toLowerCase() === 'lfs') {
+						usesLfs = true;
+					} else {
+						customFilters.add(name);
+					}
+				}
+			}
+		} catch {
+			// Ignore unreadable attributes file
+		}
+	};
+
+	parseAttributesFile(path.join(workspaceRoot, '.git', 'info', 'attributes'));
+
+	const walk = (dir: string) => {
+		let entries: fs.Dirent[];
+		try {
+			entries = fs.readdirSync(dir, { withFileTypes: true });
+		} catch {
+			return;
+		}
+		for (const entry of entries) {
+			if (entry.isDirectory()) {
+				if (IGNORED_DIRS.has(entry.name)) {
+					continue;
+				}
+				walk(path.join(dir, entry.name));
+			} else if (entry.isFile() && entry.name === '.gitattributes') {
+				parseAttributesFile(path.join(dir, entry.name));
+			}
+		}
+	};
+	walk(workspaceRoot);
+
+	return { usesLfs, customFilters: Array.from(customFilters).sort() };
+}
+
+export function isGitLfsAvailable(): boolean {
+	try {
+		const res = spawnSync('git-lfs', ['version'], {
+			stdio: 'ignore',
+			timeout: 5000,
+			env: buildSanitizedShellEnv()
+		});
+		return res.status === 0;
+	} catch {
+		return false;
+	}
+}
+
 function extractGitConfigDriverNames(workspaceRoot: string): { filters: string[]; diffs: string[] } {
 	const filters = new Set<string>(['lfs']);
 	const diffs = new Set<string>();
@@ -278,10 +440,17 @@ function extractGitConfigDriverNames(workspaceRoot: string): { filters: string[]
 	return { filters: Array.from(filters), diffs: Array.from(diffs) };
 }
 
+export interface RunGitOptions {
+	readonly timeoutMs?: number;
+	/** When true, configure trusted Nodal git-lfs filter commands instead of disabling filter.lfs. */
+	readonly enableTrustedLfs?: boolean;
+}
+
 export function buildSafeGitArgs(
 	workspaceRoot: string,
 	args: readonly string[],
-	platform: NodeJS.Platform = process.platform
+	platform: NodeJS.Platform = process.platform,
+	options?: { enableTrustedLfs?: boolean }
 ): string[] {
 	const nullDevice = platform === 'win32' ? 'NUL' : '/dev/null';
 	const { filters, diffs } = extractGitConfigDriverNames(workspaceRoot);
@@ -296,6 +465,15 @@ export function buildSafeGitArgs(
 		'-c', 'core.symlinks=false'
 	];
 	for (const name of filters) {
+		if (name.toLowerCase() === 'lfs' && options?.enableTrustedLfs) {
+			hardened.push(
+				'-c', 'filter.lfs.clean=git-lfs clean -- %f',
+				'-c', 'filter.lfs.smudge=git-lfs smudge -- %f',
+				'-c', 'filter.lfs.process=git-lfs filter-process',
+				'-c', 'filter.lfs.required=true'
+			);
+			continue;
+		}
 		hardened.push(
 			'-c', `filter.${name}.clean=`,
 			'-c', `filter.${name}.smudge=`,
@@ -328,9 +506,16 @@ export function buildSafeGitArgs(
 	return [...hardened, ...finalArgs];
 }
 
-export function runGit(workspaceRoot: string, args: string[], timeoutMs = 15000): Promise<{ exitCode: number; output: string }> {
-	const safeArgs = buildSafeGitArgs(workspaceRoot, args);
+export function runGit(
+	workspaceRoot: string,
+	args: string[],
+	timeoutOrOptions: number | RunGitOptions = 15000
+): Promise<{ exitCode: number; output: string }> {
+	const timeoutMs = typeof timeoutOrOptions === 'number' ? timeoutOrOptions : (timeoutOrOptions.timeoutMs ?? 15000);
+	const enableTrustedLfs = typeof timeoutOrOptions === 'object' ? Boolean(timeoutOrOptions.enableTrustedLfs) : false;
+	const safeArgs = buildSafeGitArgs(workspaceRoot, args, process.platform, { enableTrustedLfs });
 	const nullDevice = process.platform === 'win32' ? 'NUL' : '/dev/null';
+	const fallbackId = resolveFallbackGlobalGitIdentity(workspaceRoot, process.env);
 	const safeEnv: NodeJS.ProcessEnv = {
 		...buildSanitizedShellEnv(),
 		CI: '1',
@@ -341,6 +526,14 @@ export function runGit(workspaceRoot: string, args: string[], timeoutMs = 15000)
 		GIT_EXTERNAL_DIFF: '',
 		GIT_SSH_COMMAND: 'false'
 	};
+	if (fallbackId.authorName) {
+		safeEnv.GIT_AUTHOR_NAME = fallbackId.authorName;
+		safeEnv.GIT_COMMITTER_NAME = fallbackId.authorName;
+	}
+	if (fallbackId.authorEmail) {
+		safeEnv.GIT_AUTHOR_EMAIL = fallbackId.authorEmail;
+		safeEnv.GIT_COMMITTER_EMAIL = fallbackId.authorEmail;
+	}
 	return new Promise(resolve => {
 		const child = spawn('git', safeArgs, {
 			cwd: workspaceRoot,
@@ -630,32 +823,48 @@ export class ProjectMemoryCoordinator {
 		changedFiles: string[];
 		finishedTaskLabel?: string;
 		createGitCheckpoint?: boolean;
-	}): Promise<{ state: ProjectMemoryState; map: ProjectMapIndex; commitHash?: string }> {
+		/** Optional override for testing git-lfs unavailability deterministically. */
+		isGitLfsAvailableImpl?: () => boolean;
+	}): Promise<{ state: ProjectMemoryState; map: ProjectMapIndex; commitHash?: string; checkpointSkippedReason?: string }> {
 		return this.serialize(async () => {
 			const map = updateProjectMap(this.workspaceRoot, params.changedFiles);
 			const nextState: ProjectMemoryState = { ...params.state };
 			let commitHash: string | undefined;
+			let checkpointSkippedReason: string | undefined;
 
 			// Rule 4: Make a git commit after each finished task if the project uses git
 			if (params.createGitCheckpoint !== false && fs.existsSync(path.join(this.workspaceRoot, '.git'))) {
-				// Stage everything except secret .env files
-				await runGit(this.workspaceRoot, ['add', '-A']);
-				const statusRes = await runGit(this.workspaceRoot, ['status', '--porcelain']);
-				if (statusRes.exitCode === 0 && statusRes.output.trim().length > 0) {
-					const msg = scrubSecrets(`nodal: checkpoint ${params.finishedTaskLabel || 'task'}`).slice(0, 120);
-					const commitRes = await runGit(this.workspaceRoot, ['commit', '-m', msg]);
-					if (commitRes.exitCode === 0) {
-						const rev = await runGit(this.workspaceRoot, ['rev-parse', '--short', 'HEAD']);
-						if (rev.exitCode === 0 && rev.output) {
-							commitHash = rev.output.trim();
-							nextState.lastCheckpointCommit = commitHash;
+				const { usesLfs, customFilters } = detectRepoGitFilters(this.workspaceRoot);
+				if (customFilters.length > 0) {
+					checkpointSkippedReason =
+						`Skipped git checkpoint: repository uses custom Git filter(s) (${customFilters.join(', ')}) which are disabled for security so protected files are not committed unfiltered or unencrypted.`;
+				} else if (usesLfs && !(params.isGitLfsAvailableImpl ?? isGitLfsAvailable)()) {
+					checkpointSkippedReason =
+						'Skipped git checkpoint: repository uses Git LFS, but git-lfs is unavailable. Install git-lfs or commit manually.';
+				} else {
+					const gitOpts: RunGitOptions = { enableTrustedLfs: usesLfs };
+					await runGit(this.workspaceRoot, ['add', '-A'], gitOpts);
+					const statusRes = await runGit(this.workspaceRoot, ['status', '--porcelain'], gitOpts);
+					if (statusRes.exitCode === 0 && statusRes.output.trim().length > 0) {
+						const msg = scrubSecrets(`nodal: checkpoint ${params.finishedTaskLabel || 'task'}`).slice(0, 120);
+						const commitRes = await runGit(this.workspaceRoot, ['commit', '-m', msg], gitOpts);
+						if (commitRes.exitCode === 0) {
+							const rev = await runGit(this.workspaceRoot, ['rev-parse', '--short', 'HEAD'], gitOpts);
+							if (rev.exitCode === 0 && rev.output) {
+								commitHash = rev.output.trim();
+								nextState.lastCheckpointCommit = commitHash;
+							}
 						}
 					}
 				}
 			}
 
-			writeProjectStateAndHandoff(this.workspaceRoot, nextState, params.changedFiles.map(f => `Updated ${f}`));
-			return { state: nextState, map, commitHash };
+			const recentNotes = params.changedFiles.map(f => `Updated ${f}`);
+			if (checkpointSkippedReason) {
+				recentNotes.push(checkpointSkippedReason);
+			}
+			writeProjectStateAndHandoff(this.workspaceRoot, nextState, recentNotes);
+			return { state: nextState, map, commitHash, checkpointSkippedReason };
 		});
 	}
 
