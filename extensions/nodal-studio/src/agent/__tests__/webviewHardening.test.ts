@@ -151,3 +151,63 @@ test('nodalSettings webview enforces strict nonce CSP, zero inline handlers, and
 	assert.equal(hostileHtml.includes('<svg onload=alert(1)>'), false);
 	assert.ok(hostileHtml.includes('data-mem-id="m1&quot; onclick=&quot;alert(1)"'));
 });
+
+test('canvasPanel webview enforces strict nonce CSP with http(s) frame-src, zero inline handlers, and escapes hostile data', () => {
+	const { renderCanvasPanelHtml } = require('../../views/canvasPanel') as typeof import('../../views/canvasPanel');
+
+	const cleanHtml = renderCanvasPanelHtml({
+		viewMode: 'split',
+		viewport: 'desktop',
+		canvasEditEnabled: false,
+		promptPickerEnabled: false,
+		previewUrl: 'http://localhost:3000',
+		proxiedUrl: 'http://127.0.0.1:45555/',
+		activeStaticFile: null,
+		detectedProject: {
+			kind: 'dev-server',
+			framework: 'Next.js',
+			language: 'TypeScript',
+			previewUrl: 'http://localhost:3000',
+			devCommand: 'npm run dev',
+			runHint: 'Run npm run dev',
+			htmlFiles: ['index.html', 'about.html']
+		},
+		serverReachable: true,
+		serverStarting: false,
+		highlightedElement: null,
+		reloadNonce: 1
+	});
+	assertStrictWebviewHtml(cleanHtml, 'NodalCanvasPanel (clean)', { expectFrameSrc: true });
+	assert.ok(cleanHtml.includes('<iframe id="previewFrame" src="http://127.0.0.1:45555/?_nodal_r=1"'));
+
+	const hostileHtml = renderCanvasPanelHtml({
+		viewMode: 'split',
+		viewport: 'desktop',
+		canvasEditEnabled: true,
+		promptPickerEnabled: false,
+		previewUrl: 'javascript:alert(1)',
+		proxiedUrl: 'javascript:alert(1)',
+		activeStaticFile: null,
+		detectedProject: {
+			kind: 'dev-server',
+			framework: 'Next.js<script>alert(1)</script>',
+			language: 'TS',
+			previewUrl: 'http://localhost:3000',
+			devCommand: 'npm run dev" onclick="alert(1)',
+			runHint: 'Run npm run dev',
+			htmlFiles: ['a.html', `b"><img src=x onerror=alert(1)>.html`]
+		},
+		serverReachable: true,
+		serverStarting: false,
+		highlightedElement: {
+			tagName: 'div',
+			label: '</script><script>alert(1)</script>',
+			capturedAt: 1700000000000
+		},
+		reloadNonce: 2
+	});
+	// javascript: proxiedUrl must not render an iframe
+	assert.equal(hostileHtml.includes('<iframe'), false);
+	assert.equal(hostileHtml.includes('<script>alert(1)</script>'), false);
+	assert.equal(hostileHtml.includes('<img src=x onerror=alert(1)>'), false);
+});

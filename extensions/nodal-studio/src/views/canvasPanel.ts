@@ -3,6 +3,7 @@
  *  Licensed under the MIT License.
  *--------------------------------------------------------------------------------------------*/
 
+import * as crypto from 'crypto';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { HighlightedElementContext } from '../agent/agentTypes';
@@ -11,6 +12,31 @@ import { resolveElementSource } from '../agent/sourceMapper';
 import { CanvasPreviewProxy } from '../canvas/canvasProxyServer';
 import { DetectedProjectInfo, detectWorkspaceProject, probeLocalServer } from '../canvas/projectDetector';
 import { VisualStylePatch, applyVisualPatchToSource } from '../canvas/canvasStyleWriter';
+import { sanitizePreviewUrl } from './agentUiHtml';
+
+export interface CanvasPanelRenderParams {
+	readonly viewMode: CanvasViewMode;
+	readonly viewport: CanvasViewport;
+	readonly canvasEditEnabled: boolean;
+	readonly promptPickerEnabled: boolean;
+	readonly previewUrl: string;
+	readonly proxiedUrl: string;
+	readonly activeStaticFile: string | null;
+	readonly detectedProject: DetectedProjectInfo | null;
+	readonly serverReachable: boolean;
+	readonly serverStarting: boolean;
+	readonly highlightedElement: HighlightedElementContext | null;
+	readonly reloadNonce: number;
+}
+
+function safeJsonForScript(value: unknown): string {
+	return JSON.stringify(value)
+		.replace(/</g, '\\u003c')
+		.replace(/>/g, '\\u003e')
+		.replace(/&/g, '\\u0026')
+		.replace(/\u2028/g, '\\u2028')
+		.replace(/\u2029/g, '\\u2029');
+}
 
 export type CanvasViewMode = 'code' | 'split' | 'preview';
 export type CanvasViewport = 'desktop' | 'tablet' | 'mobile';
@@ -425,61 +451,83 @@ export class NodalCanvasPanel {
 	}
 
 	private render(): void {
-		const info = this.detectedProject;
-		const safeDisplayUrl = escapeHtml(this.previewUrl || (info?.previewUrl ?? ''));
-		const showIframe = Boolean(this.serverReachable && this.proxiedUrl);
-		const iframeSrc = showIframe
-			? escapeHtml(this.proxiedUrl + (this.proxiedUrl.includes('?') ? '&' : '?') + `_nodal_r=${this.reloadNonce}`)
-			: '';
-		const htmlFiles = info?.htmlFiles ?? [];
-		const frameworkBadge = info ? `${info.framework}${info.language && info.language !== info.framework ? ` · ${info.language}` : ''}` : 'Auto-Detect';
-		const emptyStateHtml = !showIframe ? (() => {
-			if (this.serverStarting && info?.devCommand) {
-				return `
-					<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;padding:32px;text-align:center;background:var(--bg);color:var(--text);gap:12px;">
-						<span class="badge">${escapeHtml(frameworkBadge)}</span>
-						<h3 style="margin:0;font-size:16px;font-weight:600;">Starting ${escapeHtml(info.framework)} Dev Server...</h3>
-						<p style="margin:0;font-size:12.5px;color:#8FA396;max-width:420px;line-height:1.5;">Running <code>${escapeHtml(info.devCommand)}</code> in your terminal. Nodal Visual Canvas will connect automatically as soon as <code>${escapeHtml(info.previewUrl || this.previewUrl)}</code> is ready.</p>
-					</div>
-				`;
-			}
-			if (info?.kind === 'dev-server') {
-				return `
-					<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;padding:32px;text-align:center;background:var(--bg);color:var(--text);gap:12px;">
-						<span class="badge">${escapeHtml(frameworkBadge)}</span>
-						<h3 style="margin:0;font-size:16px;font-weight:600;">${escapeHtml(info.framework)} Server Not Running Yet</h3>
-						<p style="margin:0;font-size:12.5px;color:#8FA396;max-width:440px;line-height:1.5;">Start your project dev server first so Nodal Visual Canvas can preview <code>${escapeHtml(info.previewUrl || this.previewUrl)}</code>.</p>
-						${info.devCommand ? `<div style="padding:7px 14px;border-radius:7px;background:#111813;border:1px solid #223026;font-family:Consolas,monospace;font-size:12px;color:#4ADE80;">${escapeHtml(info.devCommand)}</div>` : ''}
-						<div style="display:flex;gap:8px;margin-top:4px;flex-wrap:wrap;justify-content:center;">
-							${info.devCommand ? `<button class="primary-btn" onclick="runDevServer()">Run Dev Server &amp; Preview</button>` : ''}
-							<button class="secondary-btn" onclick="reloadPreview()">Retry Connection</button>
-						</div>
-					</div>
-				`;
-			}
-			return `
-				<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;padding:32px;text-align:center;background:var(--bg);color:var(--text);gap:12px;">
-					<span class="badge">${escapeHtml(frameworkBadge)}</span>
-					<h3 style="margin:0;font-size:16px;font-weight:600;">${escapeHtml(info?.framework || 'Project')} Detected</h3>
-					<p style="margin:0;font-size:12.5px;color:#8FA396;max-width:440px;line-height:1.5;">${escapeHtml(info?.runHint || 'Open an HTML file or enter a localhost URL above to preview.')}</p>
-					${info?.devCommand ? `<button class="primary-btn" onclick="runDevServer()">Run in Terminal (${escapeHtml(info.devCommand)})</button>` : ''}
-				</div>
-			`;
-		})() : '';
-		const initialStateJson = JSON.stringify({
+		this.panel.webview.html = renderCanvasPanelHtml({
 			viewMode: this.viewMode,
 			viewport: this.viewport,
 			canvasEditEnabled: this.canvasEditEnabled,
 			promptPickerEnabled: this.promptPickerEnabled,
-			highlightedElement: this.highlightedElement
+			previewUrl: this.previewUrl,
+			proxiedUrl: this.proxiedUrl,
+			activeStaticFile: this.activeStaticFile,
+			detectedProject: this.detectedProject,
+			serverReachable: this.serverReachable,
+			serverStarting: this.serverStarting,
+			highlightedElement: this.highlightedElement,
+			reloadNonce: this.reloadNonce
 		});
+	}
+}
 
-		this.panel.webview.html = `<!DOCTYPE html>
+export function renderCanvasPanelHtml(p: CanvasPanelRenderParams): string {
+	const nonce = crypto.randomBytes(16).toString('base64');
+	const csp = `default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'; frame-src http: https:;`;
+	const info = p.detectedProject;
+	const safeDisplayUrl = escapeHtml(p.previewUrl || (info?.previewUrl ?? ''));
+	const safeProxied = p.proxiedUrl ? sanitizePreviewUrl(p.proxiedUrl, '') : '';
+	const showIframe = Boolean(p.serverReachable && safeProxied);
+	const iframeSrc = showIframe
+		? escapeHtml(safeProxied + (safeProxied.includes('?') ? '&' : '?') + `_nodal_r=${Number(p.reloadNonce) || 0}`)
+		: '';
+	const htmlFiles = info?.htmlFiles ?? [];
+	const frameworkBadge = info ? `${info.framework}${info.language && info.language !== info.framework ? ` · ${info.language}` : ''}` : 'Auto-Detect';
+	const emptyStateHtml = !showIframe ? (() => {
+		if (p.serverStarting && info?.devCommand) {
+			return `
+					<div class="empty-state">
+						<span class="badge">${escapeHtml(frameworkBadge)}</span>
+						<h3 class="empty-title">Starting ${escapeHtml(info.framework)} Dev Server...</h3>
+						<p class="empty-desc">Running <code>${escapeHtml(info.devCommand)}</code> in your terminal. Nodal Visual Canvas will connect automatically as soon as <code>${escapeHtml(info.previewUrl || p.previewUrl)}</code> is ready.</p>
+					</div>
+				`;
+		}
+		if (info?.kind === 'dev-server') {
+			return `
+					<div class="empty-state">
+						<span class="badge">${escapeHtml(frameworkBadge)}</span>
+						<h3 class="empty-title">${escapeHtml(info.framework)} Server Not Running Yet</h3>
+						<p class="empty-desc empty-desc-wide">Start your project dev server first so Nodal Visual Canvas can preview <code>${escapeHtml(info.previewUrl || p.previewUrl)}</code>.</p>
+						${info.devCommand ? `<div class="empty-cmd">${escapeHtml(info.devCommand)}</div>` : ''}
+						<div class="empty-actions">
+							${info.devCommand ? `<button type="button" class="primary-btn" data-action="runDevServer">Run Dev Server &amp; Preview</button>` : ''}
+							<button type="button" class="secondary-btn" data-action="reloadPreview">Retry Connection</button>
+						</div>
+					</div>
+				`;
+		}
+		return `
+				<div class="empty-state">
+					<span class="badge">${escapeHtml(frameworkBadge)}</span>
+					<h3 class="empty-title">${escapeHtml(info?.framework || 'Project')} Detected</h3>
+					<p class="empty-desc empty-desc-wide">${escapeHtml(info?.runHint || 'Open an HTML file or enter a localhost URL above to preview.')}</p>
+					${info?.devCommand ? `<button type="button" class="primary-btn" data-action="runDevServer">Run in Terminal (${escapeHtml(info.devCommand)})</button>` : ''}
+				</div>
+			`;
+	})() : '';
+	const initialStateJson = safeJsonForScript({
+		viewMode: p.viewMode,
+		viewport: p.viewport,
+		canvasEditEnabled: p.canvasEditEnabled,
+		promptPickerEnabled: p.promptPickerEnabled,
+		highlightedElement: p.highlightedElement
+	});
+
+	return `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
+<meta http-equiv="Content-Security-Policy" content="${csp}" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<style>
+<style nonce="${nonce}">
 	:root {
 		--bg: var(--vscode-editor-background, #0B0F0C);
 		--surface: var(--vscode-sideBar-background, #111813);
@@ -498,20 +546,37 @@ export class NodalCanvasPanel {
 	.icon-btn.active { background: var(--accent); color: #051109; font-weight: 600; }
 	.url-input { flex: 1; min-width: 150px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 5px 10px; font-size: 12px; outline: none; font-family: Consolas, monospace; }
 	.url-input:focus { border-color: rgba(34,197,94,0.55); }
+	.html-select { max-width: 150px; }
 	.workspace { flex: 1; display: flex; min-height: 0; overflow: hidden; }
 	.stage { flex: 1; display: flex; align-items: stretch; justify-content: center; background: var(--vscode-editorGroup-emptyBackground, var(--bg)); padding: 10px; overflow: auto; }
 	.frame-shell { width: 100%; height: 100%; display: flex; flex-direction: column; border-radius: 10px; overflow: hidden; border: 1px solid var(--border); background: #FFFFFF; transition: width 220ms cubic-bezier(0.16, 1, 0.3, 1); box-shadow: 0 12px 32px rgba(0,0,0,0.45); }
 	.frame-shell.tablet { width: 768px; max-width: 100%; }
 	.frame-shell.mobile { width: 390px; max-width: 100%; }
 	iframe { flex: 1; width: 100%; height: 100%; border: none; background: #FFFFFF; }
+	.empty-state { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; padding: 32px; text-align: center; background: var(--bg); color: var(--text); gap: 12px; }
+	.empty-title { margin: 0; font-size: 16px; font-weight: 600; }
+	.empty-desc { margin: 0; font-size: 12.5px; color: #8FA396; max-width: 420px; line-height: 1.5; }
+	.empty-desc-wide { max-width: 440px; }
+	.empty-cmd { padding: 7px 14px; border-radius: 7px; background: #111813; border: 1px solid #223026; font-family: Consolas, monospace; font-size: 12px; color: #4ADE80; }
+	.empty-actions { display: flex; gap: 8px; margin-top: 4px; flex-wrap: wrap; justify-content: center; }
 	.inspector { width: 270px; border-left: 1px solid var(--border); background: var(--surface); display: none; flex-direction: column; padding: 12px; gap: 10px; overflow-y: auto; flex-shrink: 0; }
 	.inspector.open { display: flex; }
+	.inspector-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+	.inspector-title { font-size: 12.5px; }
+	.inspector-empty { color: var(--muted); line-height: 1.5; }
+	.inspector-controls { display: none; flex-direction: column; gap: 10px; }
+	.inspector-card { padding: 8px; border-radius: 7px; background: var(--bg); border: 1px solid var(--border); display: flex; flex-direction: column; gap: 4px; }
+	.inspector-card-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+	.inspector-source { font-family: Consolas, monospace; font-size: 10.5px; color: var(--muted); word-break: break-all; }
+	.patch-feedback { font-size: 11px; color: #4ADE80; min-height: 14px; }
 	.field { display: flex; flex-direction: column; gap: 4px; }
 	.field label { font-size: 10.5px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
 	.field input, .field select { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; font-size: 12px; outline: none; width: 100%; }
 	.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 	.primary-btn { background: var(--accent); color: #051109; border: none; border-radius: 6px; padding: 7px 12px; font-weight: 600; font-size: 12px; cursor: pointer; }
 	.secondary-btn { background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; font-size: 11.5px; cursor: pointer; }
+	.btn-xs { padding: 2px 8px; font-size: 10.5px; }
+	.btn-banner-exit { padding: 2px 8px; font-size: 11px; }
 	.badge { display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; padding: 2px 7px; border-radius: 99px; background: rgba(34,197,94,0.14); color: #4ADE80; font-family: Consolas, monospace; }
 	.prompt-bar { display: none; gap: 8px; padding: 8px 12px; background: var(--surface); border-top: 1px solid var(--accent); align-items: center; }
 	.prompt-bar.open { display: flex; }
@@ -535,6 +600,7 @@ export class NodalCanvasPanel {
 	.pinpoint-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 	.pinpoint-target { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 	.pinpoint-path { font-family: Consolas, monospace; font-size: 10.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.pinpoint-close { padding: 2px 6px; }
 	.pinpoint-textarea {
 		width: 100%; min-height: 54px; max-height: 140px; resize: vertical;
 		background: var(--bg); color: var(--text); border: 1px solid var(--border);
@@ -543,43 +609,46 @@ export class NodalCanvasPanel {
 	}
 	.pinpoint-textarea:focus { border-color: rgba(34, 197, 94, 0.6); }
 	.pinpoint-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+	.pinpoint-hint { font-size: 10.5px; color: var(--muted); }
+	.pinpoint-btns { display: flex; gap: 6px; }
+	.hidden { display: none; }
 </style>
 </head>
 <body>
 	<div class="toolbar">
 		<div class="group" role="group" aria-label="View Modes">
-			<button id="btnModeCode" class="icon-btn" onclick="setMode('code')" title="Code Mode">
+			<button type="button" id="btnModeCode" class="icon-btn" data-action="setMode" data-mode="code" title="Code Mode">
 				<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
 				Code
 			</button>
-			<button id="btnModeSplit" class="icon-btn" onclick="setMode('split')" title="Split Code & Preview">
+			<button type="button" id="btnModeSplit" class="icon-btn" data-action="setMode" data-mode="split" title="Split Code &amp; Preview">
 				<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="12" y1="3" x2="12" y2="21"/></svg>
 				Split
 			</button>
-			<button id="btnModePreview" class="icon-btn" onclick="setMode('preview')" title="Full Preview">
+			<button type="button" id="btnModePreview" class="icon-btn" data-action="setMode" data-mode="preview" title="Full Preview">
 				<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="2"/><circle cx="12" cy="12" r="3"/></svg>
 				Preview
 			</button>
 		</div>
 
 		<div class="group" role="group" aria-label="Responsive Viewport">
-			<button id="btnVpDesktop" class="icon-btn" onclick="setViewport('desktop')" title="Desktop (100%)">
+			<button type="button" id="btnVpDesktop" class="icon-btn" data-action="setViewport" data-viewport="desktop" title="Desktop (100%)">
 				<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
 			</button>
-			<button id="btnVpTablet" class="icon-btn" onclick="setViewport('tablet')" title="Tablet (768px)">
+			<button type="button" id="btnVpTablet" class="icon-btn" data-action="setViewport" data-viewport="tablet" title="Tablet (768px)">
 				<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="2" width="16" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
 			</button>
-			<button id="btnVpMobile" class="icon-btn" onclick="setViewport('mobile')" title="Mobile (390px)">
+			<button type="button" id="btnVpMobile" class="icon-btn" data-action="setViewport" data-viewport="mobile" title="Mobile (390px)">
 				<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="2" width="12" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
 			</button>
 		</div>
 
 		<div class="group" role="group" aria-label="Canvas Tools">
-			<button id="btnCanvasEdit" class="icon-btn" onclick="toggleCanvas()" title="Toggle On-Screen Visual Style Editor">
+			<button type="button" id="btnCanvasEdit" class="icon-btn" data-action="toggleCanvas" title="Toggle On-Screen Visual Style Editor">
 				<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
 				Canvas Edit
 			</button>
-			<button id="btnPromptPicker" class="icon-btn" onclick="togglePromptPicker()" title="Pinpoint Prompt: click any element on the page to send a targeted prompt to Nodal Agent">
+			<button type="button" id="btnPromptPicker" class="icon-btn" data-action="togglePromptPicker" title="Pinpoint Prompt: click any element on the page to send a targeted prompt to Nodal Agent">
 				<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M12 7v4"/><path d="M10 9h4"/></svg>
 				Prompt
 			</button>
@@ -587,22 +656,22 @@ export class NodalCanvasPanel {
 
 		<span class="badge" title="Detected workspace project">${escapeHtml(frameworkBadge)}</span>
 		${htmlFiles.length > 1 ? `
-			<select class="secondary-btn" style="max-width:150px;" onchange="selectHtmlFile(this.value)" title="Switch HTML file">
-				${htmlFiles.map(f => `<option value="${escapeHtml(f)}" ${f === this.activeStaticFile ? 'selected' : ''}>${escapeHtml(f)}</option>`).join('')}
+			<select id="htmlFileSelect" class="secondary-btn html-select" title="Switch HTML file">
+				${htmlFiles.map(f => `<option value="${escapeHtml(f)}" ${f === p.activeStaticFile ? 'selected' : ''}>${escapeHtml(f)}</option>`).join('')}
 			</select>
 		` : ''}
-		<input id="url" class="url-input" value="${safeDisplayUrl}" placeholder="index.html or http://localhost:3000" onkeydown="if(event.key==='Enter') applyUrl()" />
-		<button class="icon-btn" onclick="detectProject()" title="Auto-Detect Project">
+		<input id="url" class="url-input" value="${safeDisplayUrl}" placeholder="index.html or http://localhost:3000" />
+		<button type="button" class="icon-btn" data-action="detectProject" title="Auto-Detect Project">
 			<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
 		</button>
-		<button class="icon-btn" onclick="reloadPreview()" title="Reload Preview">
+		<button type="button" class="icon-btn" data-action="reloadPreview" title="Reload Preview">
 			<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
 		</button>
 	</div>
 
 	<div id="promptHintBanner" class="prompt-hint-banner">
 		<span><strong>Pinpoint Prompt Active:</strong> Hover and click any button, section, container, form, table, or element on the page to attach a prompt for Nodal Agent.</span>
-		<button class="secondary-btn" style="padding:2px 8px;font-size:11px;" onclick="togglePromptPicker()">Exit</button>
+		<button type="button" class="secondary-btn btn-banner-exit" data-action="togglePromptPicker">Exit</button>
 	</div>
 
 	<div class="workspace">
@@ -615,44 +684,44 @@ export class NodalCanvasPanel {
 		</div>
 
 		<aside id="inspectorPanel" class="inspector">
-			<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
-				<strong style="font-size:12.5px;">Visual Inspector</strong>
+			<div class="inspector-head">
+				<strong class="inspector-title">Visual Inspector</strong>
 				<span class="badge">FREE · 0 cr</span>
 			</div>
-			<div id="inspectorEmpty" style="color:var(--muted);line-height:1.5;">
+			<div id="inspectorEmpty" class="inspector-empty">
 				Hover and click any element in the live preview to inspect its styles, jump to its source file, or apply direct edits without using AI credits.
 			</div>
-			<div id="inspectorControls" style="display:none;flex-direction:column;gap:10px;">
-				<div style="padding:8px;border-radius:7px;background:var(--bg);border:1px solid var(--border);display:flex;flex-direction:column;gap:4px;">
-					<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+			<div id="inspectorControls" class="inspector-controls">
+				<div class="inspector-card">
+					<div class="inspector-card-row">
 						<span id="elTagBadge" class="badge">&lt;div&gt;</span>
-						<button id="btnOpenSource" class="secondary-btn" style="padding:2px 8px;font-size:10.5px;" onclick="openSource()">Open Source</button>
+						<button type="button" id="btnOpenSource" class="secondary-btn btn-xs" data-action="openSource">Open Source</button>
 					</div>
-					<div id="elSourcePath" style="font-family:Consolas,monospace;font-size:10.5px;color:var(--muted);word-break:break-all;"></div>
+					<div id="elSourcePath" class="inspector-source"></div>
 				</div>
 
 				<div class="field">
 					<label>Text Content</label>
-					<input id="inText" type="text" oninput="previewStyle()" />
+					<input id="inText" type="text" data-style-input="true" />
 				</div>
 				<div class="grid2">
 					<div class="field">
 						<label>Text Colour</label>
-						<input id="inColor" type="text" placeholder="#ffffff" oninput="previewStyle()" />
+						<input id="inColor" type="text" placeholder="#ffffff" data-style-input="true" />
 					</div>
 					<div class="field">
 						<label>Background</label>
-						<input id="inBg" type="text" placeholder="#0f172a" oninput="previewStyle()" />
+						<input id="inBg" type="text" placeholder="#0f172a" data-style-input="true" />
 					</div>
 				</div>
 				<div class="grid2">
 					<div class="field">
 						<label>Font Size</label>
-						<input id="inFontSize" type="text" placeholder="16px" oninput="previewStyle()" />
+						<input id="inFontSize" type="text" placeholder="16px" data-style-input="true" />
 					</div>
 					<div class="field">
 						<label>Font Weight</label>
-						<select id="inFontWeight" onchange="previewStyle()">
+						<select id="inFontWeight" data-style-input="true">
 							<option value="">Default</option>
 							<option value="400">400 Normal</option>
 							<option value="500">500 Medium</option>
@@ -664,15 +733,15 @@ export class NodalCanvasPanel {
 				<div class="grid2">
 					<div class="field">
 						<label>Padding</label>
-						<input id="inPadding" type="text" placeholder="12px 16px" oninput="previewStyle()" />
+						<input id="inPadding" type="text" placeholder="12px 16px" data-style-input="true" />
 					</div>
 					<div class="field">
 						<label>Radius</label>
-						<input id="inRadius" type="text" placeholder="8px" oninput="previewStyle()" />
+						<input id="inRadius" type="text" placeholder="8px" data-style-input="true" />
 					</div>
 				</div>
-				<button class="primary-btn" onclick="applyToCode()">Apply Edit to Source Code</button>
-				<div id="patchFeedback" style="font-size:11px;color:#4ADE80;min-height:14px;"></div>
+				<button type="button" class="primary-btn" data-action="applyToCode">Apply Edit to Source Code</button>
+				<div id="patchFeedback" class="patch-feedback"></div>
 			</div>
 		</aside>
 	</div>
@@ -683,25 +752,25 @@ export class NodalCanvasPanel {
 				<span id="pinpointTag" class="badge">&lt;element&gt;</span>
 				<span id="pinpointPath" class="pinpoint-path"></span>
 			</div>
-			<button class="icon-btn" style="padding:2px 6px;" onclick="closePinpointPopover()" title="Dismiss (Esc)">&#x2715;</button>
+			<button type="button" class="icon-btn pinpoint-close" data-action="closePinpointPopover" title="Dismiss (Esc)">&#x2715;</button>
 		</div>
-		<textarea id="pinpointInput" class="pinpoint-textarea" placeholder="Tell Nodal Agent what to change, add, or build starting from this element..." onkeydown="if(event.key==='Enter' && !event.shiftKey){ event.preventDefault(); sendPinpointPrompt(); } else if(event.key==='Escape'){ closePinpointPopover(); }"></textarea>
+		<textarea id="pinpointInput" class="pinpoint-textarea" placeholder="Tell Nodal Agent what to change, add, or build starting from this element..."></textarea>
 		<div class="pinpoint-footer">
-			<span style="font-size:10.5px;color:var(--muted);">Enter to send · Shift+Enter for new line</span>
-			<div style="display:flex;gap:6px;">
-				<button class="secondary-btn" onclick="closePinpointPopover()">Cancel</button>
-				<button class="primary-btn" onclick="sendPinpointPrompt()">Send to Agent</button>
+			<span class="pinpoint-hint">Enter to send · Shift+Enter for new line</span>
+			<div class="pinpoint-btns">
+				<button type="button" class="secondary-btn" data-action="closePinpointPopover">Cancel</button>
+				<button type="button" class="primary-btn" data-action="sendPinpointPrompt">Send to Agent</button>
 			</div>
 		</div>
 	</div>
 
 	<div id="promptBar" class="prompt-bar">
-		<span id="promptTargetChip" class="badge" style="display:none;"></span>
-		<input id="elPrompt" placeholder="Describe an AI change for the selected element (e.g. Make this a primary gradient button)..." onkeydown="if(event.key==='Enter') sendPrompt()" />
-		<button class="primary-btn" onclick="sendPrompt()">Run on Element</button>
+		<span id="promptTargetChip" class="badge hidden"></span>
+		<input id="elPrompt" placeholder="Describe an AI change for the selected element (e.g. Make this a primary gradient button)..." />
+		<button type="button" class="primary-btn" data-action="sendPrompt">Run on Element</button>
 	</div>
 
-	<script>
+	<script nonce="${nonce}">
 		const vscode = acquireVsCodeApi();
 		let uiState = ${initialStateJson};
 
@@ -822,6 +891,7 @@ export class NodalCanvasPanel {
 				document.getElementById('inFontSize').value = cs.fontSize || '';
 				document.getElementById('inPadding').value = cs.padding || '';
 				document.getElementById('inRadius').value = cs.borderRadius || '';
+				chip.classList.remove('hidden');
 				chip.style.display = 'inline-flex';
 				chip.textContent = el.sourceFile ? (el.sourceFile + ':' + (el.startLine || 1)) : ('<' + el.tagName + '>');
 			} else {
@@ -841,6 +911,68 @@ export class NodalCanvasPanel {
 		}
 		function runDevServer() {
 			vscode.postMessage({ type: 'runDevServer' });
+		}
+
+		document.addEventListener('click', (event) => {
+			const btn = event.target instanceof Element ? event.target.closest('[data-action]') : null;
+			if (!btn) return;
+			const action = btn.getAttribute('data-action');
+			if (action === 'setMode') {
+				const m = btn.getAttribute('data-mode');
+				if (m) setMode(m);
+			} else if (action === 'setViewport') {
+				const vp = btn.getAttribute('data-viewport');
+				if (vp) setViewport(vp);
+			} else if (action === 'toggleCanvas') toggleCanvas();
+			else if (action === 'togglePromptPicker') togglePromptPicker();
+			else if (action === 'detectProject') detectProject();
+			else if (action === 'reloadPreview') reloadPreview();
+			else if (action === 'runDevServer') runDevServer();
+			else if (action === 'openSource') openSource();
+			else if (action === 'applyToCode') applyToCode();
+			else if (action === 'closePinpointPopover') closePinpointPopover();
+			else if (action === 'sendPinpointPrompt') sendPinpointPrompt();
+			else if (action === 'sendPrompt') sendPrompt();
+		});
+
+		document.addEventListener('input', (event) => {
+			const target = event.target;
+			if (target instanceof Element && target.getAttribute('data-style-input') === 'true') {
+				previewStyle();
+			}
+		});
+
+		document.addEventListener('change', (event) => {
+			const target = event.target;
+			if (target instanceof HTMLSelectElement && target.id === 'htmlFileSelect') {
+				selectHtmlFile(target.value);
+			} else if (target instanceof Element && target.getAttribute('data-style-input') === 'true') {
+				previewStyle();
+			}
+		});
+
+		const urlEl = document.getElementById('url');
+		if (urlEl) {
+			urlEl.addEventListener('keydown', (event) => {
+				if (event.key === 'Enter') applyUrl();
+			});
+		}
+		const pinpointInputEl = document.getElementById('pinpointInput');
+		if (pinpointInputEl) {
+			pinpointInputEl.addEventListener('keydown', (event) => {
+				if (event.key === 'Enter' && !event.shiftKey) {
+					event.preventDefault();
+					sendPinpointPrompt();
+				} else if (event.key === 'Escape') {
+					closePinpointPopover();
+				}
+			});
+		}
+		const elPromptEl = document.getElementById('elPrompt');
+		if (elPromptEl) {
+			elPromptEl.addEventListener('keydown', (event) => {
+				if (event.key === 'Enter') sendPrompt();
+			});
 		}
 
 		const previewFrameEl = document.getElementById('previewFrame');
@@ -878,13 +1010,13 @@ export class NodalCanvasPanel {
 	</script>
 </body>
 </html>`;
-	}
 }
 
 function escapeHtml(text: string): string {
-	return text
+	return String(text ?? '')
 		.replace(/&/g, '&amp;')
 		.replace(/</g, '&lt;')
 		.replace(/>/g, '&gt;')
-		.replace(/"/g, '&quot;');
+		.replace(/"/g, '&quot;')
+		.replace(/'/g, '&#39;');
 }
