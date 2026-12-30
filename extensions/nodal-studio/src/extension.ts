@@ -491,7 +491,7 @@ export function activate(context: vscode.ExtensionContext): void {
 		}),
 		vscode.commands.registerCommand('nodal.openCanvas', () => NodalCanvasPanel.show(context)),
 		vscode.commands.registerCommand('nodal.openCanvasPreview', (target?: { filePath?: string; url?: string }) =>
-			NodalCanvasPanel.show(context, 'split', target)
+			NodalCanvasPanel.show(context, target)
 		),
 		vscode.commands.registerCommand('nodal.voiceDictate', () => voiceController.startVoiceDictation()),
 		vscode.commands.registerCommand('nodal.liveVoiceChat', () => voiceController.startLiveVoiceChat()),

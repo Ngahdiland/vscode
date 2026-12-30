@@ -1,7 +1,7 @@
 {
 	"name": "nodal-studio",
 	"displayName": "Nodal Studio",
-	"description": "Nodal v2 built-in studio: native Nodal Agent backend, voice record and live voice chat, 3-mode visual canvas, template store, DACdraft auth, and in-app updater",
+	"description": "Nodal v2 built-in studio: native Nodal Agent backend, voice record and live voice chat, visual canvas, template store, DACdraft auth, and in-app updater",
 	"version": "2.0.0",
 	"publisher": "nodal",
 	"icon": "media/Nodal_Network_icon.png",
@@ -279,16 +279,6 @@
 						],
 						"default": "nodal",
 						"description": "Default AI agent routing mode (Nodal auto-switches across all available providers)."
-					},
-					"nodal.canvas.defaultViewMode": {
-						"type": "string",
-						"enum": [
-							"split",
-							"code",
-							"preview"
-						],
-						"default": "split",
-						"description": "Initial layout when opening the Nodal Visual Canvas."
 					},
 					"nodal.updates.autoCheck": {
 						"type": "boolean",

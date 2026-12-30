@@ -15,7 +15,6 @@ import { VisualStylePatch, applyVisualPatchToSource } from '../canvas/canvasStyl
 import { sanitizePreviewUrl } from './agentUiHtml';
 
 export interface CanvasPanelRenderParams {
-	readonly viewMode: CanvasViewMode;
 	readonly viewport: CanvasViewport;
 	readonly canvasEditEnabled: boolean;
 	readonly promptPickerEnabled: boolean;
@@ -38,7 +37,6 @@ function safeJsonForScript(value: unknown): string {
 		.replace(/\u2029/g, '\\u2029');
 }
 
-export type CanvasViewMode = 'code' | 'split' | 'preview';
 export type CanvasViewport = 'desktop' | 'tablet' | 'mobile';
 
 export interface CanvasPreviewTarget {
@@ -47,9 +45,8 @@ export interface CanvasPreviewTarget {
 }
 
 /**
- * Nodal 3-Mode Visual Canvas WebviewPanel.
- * - Real Code / Split / Preview workbench layout switching
- * - Responsive Desktop / Tablet / Mobile viewport frames
+ * Nodal Visual Canvas WebviewPanel.
+ * - Full-screen live preview with responsive Desktop / Tablet / Mobile viewport switching
  * - Localhost inspector proxy for live hover/click element selection + source mapping
  * - Direct Visual Style Inspector (free, 0 credits) with atomic code write-back
  * - Element-targeted AI prompt handoff to Nodal Agent
@@ -58,7 +55,6 @@ export class NodalCanvasPanel {
 	private static instance: NodalCanvasPanel | undefined;
 	private readonly panel: vscode.WebviewPanel;
 	private readonly proxy = new CanvasPreviewProxy();
-	private viewMode: CanvasViewMode;
 	private viewport: CanvasViewport = 'desktop';
 	private canvasEditEnabled = false;
 	private promptPickerEnabled = false;
@@ -100,7 +96,7 @@ export class NodalCanvasPanel {
 		}
 	}
 
-	public static show(context: vscode.ExtensionContext, initialMode?: CanvasViewMode, target?: CanvasPreviewTarget): NodalCanvasPanel {
+	public static show(context: vscode.ExtensionContext, target?: CanvasPreviewTarget): NodalCanvasPanel {
 		if (NodalCanvasPanel.instance) {
 			if (target) {
 				void NodalCanvasPanel.instance.openTarget(target);
@@ -111,7 +107,6 @@ export class NodalCanvasPanel {
 			return NodalCanvasPanel.instance;
 		}
 
-		const defaultMode: CanvasViewMode = initialMode ?? 'preview';
 		const panel = vscode.window.createWebviewPanel(
 			'nodal.visualCanvas',
 			'Nodal Visual Canvas',
@@ -122,18 +117,16 @@ export class NodalCanvasPanel {
 			}
 		);
 
-		NodalCanvasPanel.instance = new NodalCanvasPanel(panel, defaultMode, context, target);
+		NodalCanvasPanel.instance = new NodalCanvasPanel(panel, context, target);
 		return NodalCanvasPanel.instance;
 	}
 
 	private constructor(
 		panel: vscode.WebviewPanel,
-		initialMode: CanvasViewMode,
 		context: vscode.ExtensionContext,
 		initialTarget?: CanvasPreviewTarget
 	) {
 		this.panel = panel;
-		this.viewMode = initialMode;
 		if (initialTarget) {
 			void this.openTarget(initialTarget);
 		} else {
@@ -150,9 +143,6 @@ export class NodalCanvasPanel {
 				return;
 			}
 			switch (message.type) {
-				case 'setMode':
-					await this.setViewMode(message.mode as CanvasViewMode);
-					break;
 				case 'setViewport':
 					if (message.viewport === 'desktop' || message.viewport === 'tablet' || message.viewport === 'mobile') {
 						this.viewport = message.viewport;
@@ -325,20 +315,6 @@ export class NodalCanvasPanel {
 		});
 	}
 
-	public async setViewMode(mode: CanvasViewMode): Promise<void> {
-		this.viewMode = mode;
-		if (mode === 'code') {
-			await vscode.commands.executeCommand('workbench.action.focusFirstEditorGroup');
-		} else if (mode === 'preview') {
-			this.panel.reveal(vscode.ViewColumn.Active);
-			await vscode.commands.executeCommand('workbench.action.maximizeEditorGroup');
-		} else {
-			await vscode.commands.executeCommand('workbench.action.evenEditorWidths');
-			this.panel.reveal(vscode.ViewColumn.Beside);
-		}
-		this.postUiSync();
-	}
-
 	public async openTarget(target: CanvasPreviewTarget): Promise<void> {
 		const wsRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? '';
 		this.detectedProject = wsRoot ? detectWorkspaceProject(wsRoot, target.filePath) : null;
@@ -458,7 +434,6 @@ export class NodalCanvasPanel {
 	private postUiSync(): void {
 		void this.panel.webview.postMessage({
 			type: 'sync',
-			viewMode: this.viewMode,
 			viewport: this.viewport,
 			canvasEditEnabled: this.canvasEditEnabled,
 			promptPickerEnabled: this.promptPickerEnabled,
@@ -468,7 +443,6 @@ export class NodalCanvasPanel {
 
 	private render(): void {
 		this.panel.webview.html = renderCanvasPanelHtml({
-			viewMode: this.viewMode,
 			viewport: this.viewport,
 			canvasEditEnabled: this.canvasEditEnabled,
 			promptPickerEnabled: this.promptPickerEnabled,
@@ -530,7 +504,6 @@ export function renderCanvasPanelHtml(p: CanvasPanelRenderParams): string {
 			`;
 	})() : '';
 	const initialStateJson = safeJsonForScript({
-		viewMode: p.viewMode,
 		viewport: p.viewport,
 		canvasEditEnabled: p.canvasEditEnabled,
 		promptPickerEnabled: p.promptPickerEnabled,
@@ -803,7 +776,6 @@ export function renderCanvasPanelHtml(p: CanvasPanelRenderParams): string {
 			}
 		}
 
-		function setMode(mode) { vscode.postMessage({ type: 'setMode', mode }); }
 		function setViewport(viewport) { vscode.postMessage({ type: 'setViewport', viewport }); }
 		function toggleCanvas() {
 			pinpointPopoverOpen = false;
@@ -992,10 +964,7 @@ export function renderCanvasPanelHtml(p: CanvasPanelRenderParams): string {
 			const btn = event.target instanceof Element ? event.target.closest('[data-action]') : null;
 			if (!btn) return;
 			const action = btn.getAttribute('data-action');
-			if (action === 'setMode') {
-				const m = btn.getAttribute('data-mode');
-				if (m) setMode(m);
-			} else if (action === 'setViewport') {
+			if (action === 'setViewport') {
 				const vp = btn.getAttribute('data-viewport');
 				if (vp) setViewport(vp);
 			} else if (action === 'toggleCanvas') toggleCanvas();
@@ -1068,7 +1037,6 @@ export function renderCanvasPanelHtml(p: CanvasPanelRenderParams): string {
 				vscode.postMessage({ type: 'elementSelected', element: msg.element });
 			} else if (msg.type === 'sync') {
 				uiState = {
-					viewMode: msg.viewMode,
 					viewport: msg.viewport,
 					canvasEditEnabled: msg.canvasEditEnabled,
 					promptPickerEnabled: Boolean(msg.promptPickerEnabled),

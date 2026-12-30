@@ -14,7 +14,6 @@ export interface NodalSettingsRenderParams {
 	readonly startTab: string;
 	readonly model: string;
 	readonly mode: string;
-	readonly viewMode: string;
 	readonly sendShortcut: string;
 	readonly queueBehavior: string;
 	readonly autoOpenAgent: boolean;
@@ -441,17 +440,6 @@ export function renderNodalSettingsHtml(p: NodalSettingsRenderParams): string {
 				<div class="card">
 					<div class="setting-row">
 						<div class="setting-info">
-							<div class="setting-title">Default Canvas Layout</div>
-							<div class="setting-desc">Choose how the Visual Canvas opens alongside your editor.</div>
-						</div>
-						<select data-change-type="setViewMode">
-							<option value="split" ${p.viewMode === 'split' ? 'selected' : ''}>Split (Code + Preview)</option>
-							<option value="preview" ${p.viewMode === 'preview' ? 'selected' : ''}>Preview Only</option>
-							<option value="code" ${p.viewMode === 'code' ? 'selected' : ''}>Code Only</option>
-						</select>
-					</div>
-					<div class="setting-row">
-						<div class="setting-info">
 							<div class="setting-title">Default Localhost URL</div>
 							<div class="setting-desc">Used when opening Visual Canvas before a dev server port is auto-detected.</div>
 						</div>
@@ -657,7 +645,6 @@ export function openNodalSettingsPanel(
 
 		const model = config.get<string>('agent.model', DEFAULT_NODAL_MODEL_ID);
 		const mode = config.get<string>('agent.mode', 'large');
-		const viewMode = config.get<string>('canvas.defaultViewMode', 'split');
 		const sendShortcut = config.get<string>('agent.sendShortcut', 'enter');
 		const queueBehavior = config.get<string>('agent.queueBehavior', 'queue');
 		const autoOpenAgent = wbConfig.get<string>('workbench.secondarySideBar.defaultVisibility', 'visible') !== 'hidden';
@@ -680,7 +667,6 @@ export function openNodalSettingsPanel(
 			startTab,
 			model,
 			mode,
-			viewMode,
 			sendShortcut,
 			queueBehavior,
 			autoOpenAgent,
@@ -763,9 +749,6 @@ export function openNodalSettingsPanel(
 				break;
 			case 'setMode':
 				await config.update('agent.mode', message.value, vscode.ConfigurationTarget.Global);
-				break;
-			case 'setViewMode':
-				await config.update('canvas.defaultViewMode', message.value, vscode.ConfigurationTarget.Global);
 				break;
 			case 'setTheme':
 				await wbConfig.update('workbench.colorTheme', message.value, vscode.ConfigurationTarget.Global);

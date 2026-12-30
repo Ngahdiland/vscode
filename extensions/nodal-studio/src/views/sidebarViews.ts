@@ -317,41 +317,20 @@ export function renderCanvasControlsHtml(): string {
 <body>
 	<div class="card">
 		<div class="btn-row">
-			<button type="button" data-mode="split">
-				<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="12" y1="3" x2="12" y2="21"/></svg>
-				Split Canvas
-			</button>
-		</div>
-		<p class="explain">Opens your code editor alongside the live preview so you can inspect edits in real time without switching to an external browser.</p>
-	</div>
-
-	<div class="card">
-		<div class="btn-row">
-			<button type="button" class="secondary" data-mode="preview">
+			<button type="button" data-action="openCanvas">
 				<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="2"/><circle cx="12" cy="12" r="3"/></svg>
-				Full Preview
+				Open Canvas
 			</button>
 		</div>
-		<p class="explain">Maximizes the built-in preview screen and gives one-click access to the Canvas Edit toggle for direct on-screen styling and element prompts.</p>
-	</div>
-
-	<div class="card">
-		<div class="btn-row">
-			<button type="button" class="secondary" data-mode="code">
-				<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
-				Code View
-			</button>
-		</div>
-		<p class="explain">Focuses the workspace on your source files while keeping the canvas connection ready whenever you switch back to Split or Preview.</p>
+		<p class="explain">Opens the full-screen Visual Canvas preview where you can switch between Desktop, Tablet, and Mobile viewports, edit styles visually, or pinpoint any element to prompt Nodal Agent.</p>
 	</div>
 
 	<script nonce="${nonce}">
 		const vscode = acquireVsCodeApi();
 		document.addEventListener('click', (event) => {
-			const btn = event.target instanceof Element ? event.target.closest('[data-mode]') : null;
+			const btn = event.target instanceof Element ? event.target.closest('[data-action="openCanvas"]') : null;
 			if (!btn) return;
-			const mode = btn.getAttribute('data-mode');
-			if (mode) vscode.postMessage({ mode });
+			vscode.postMessage({ action: 'openCanvas' });
 		});
 	</script>
 </body>
@@ -371,8 +350,8 @@ export class NodalCanvasControlsViewProvider implements vscode.WebviewViewProvid
 		webviewView.webview.html = renderCanvasControlsHtml();
 
 		webviewView.webview.onDidReceiveMessage(message => {
-			if (message.mode === 'code' || message.mode === 'split' || message.mode === 'preview') {
-				NodalCanvasPanel.show(this.context, message.mode);
+			if (message && typeof message === 'object' && message.action === 'openCanvas') {
+				NodalCanvasPanel.show(this.context);
 			}
 		});
 	}

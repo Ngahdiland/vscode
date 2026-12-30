@@ -68,7 +68,12 @@ test('sidebarViews webviews enforce strict nonce CSP, zero inline handlers, and 
 	} = require('../../views/sidebarViews') as typeof import('../../views/sidebarViews');
 
 	assertStrictWebviewHtml(renderAgentSidebarHtml(), 'NodalAgentViewProvider');
-	assertStrictWebviewHtml(renderCanvasControlsHtml(), 'NodalCanvasControlsViewProvider');
+	const canvasControlsHtml = renderCanvasControlsHtml();
+	assertStrictWebviewHtml(canvasControlsHtml, 'NodalCanvasControlsViewProvider');
+	assert.ok(canvasControlsHtml.includes('Open Canvas'));
+	assert.equal(canvasControlsHtml.includes('Split Canvas'), false);
+	assert.equal(canvasControlsHtml.includes('Full Preview'), false);
+	assert.equal(canvasControlsHtml.includes('Code View'), false);
 	assertStrictWebviewHtml(renderStoreEditorHtml({ mode: 'all' }, []), 'NodalStoreEditorPanel (clean)');
 	assertStrictWebviewHtml(renderTemplateStoreSidebarHtml([]), 'NodalTemplateStoreViewProvider (clean)');
 
@@ -103,7 +108,6 @@ test('nodalSettings webview enforces strict nonce CSP, zero inline handlers, and
 		startTab: 'general',
 		model: 'nodal',
 		mode: 'large',
-		viewMode: 'split',
 		sendShortcut: 'enter',
 		queueBehavior: 'queue',
 		autoOpenAgent: true,
@@ -156,7 +160,6 @@ test('canvasPanel webview enforces strict nonce CSP with http(s) frame-src, zero
 	const { renderCanvasPanelHtml } = require('../../views/canvasPanel') as typeof import('../../views/canvasPanel');
 
 	const cleanHtml = renderCanvasPanelHtml({
-		viewMode: 'split',
 		viewport: 'desktop',
 		canvasEditEnabled: false,
 		promptPickerEnabled: false,
@@ -181,7 +184,6 @@ test('canvasPanel webview enforces strict nonce CSP with http(s) frame-src, zero
 	assert.ok(cleanHtml.includes('<iframe id="previewFrame" src="http://127.0.0.1:45555/?_nodal_r=1"'));
 
 	const hostileHtml = renderCanvasPanelHtml({
-		viewMode: 'split',
 		viewport: 'desktop',
 		canvasEditEnabled: true,
 		promptPickerEnabled: false,
