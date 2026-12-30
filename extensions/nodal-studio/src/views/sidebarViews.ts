@@ -3,9 +3,23 @@
  *  Licensed under the MIT License.
  *--------------------------------------------------------------------------------------------*/
 
+import * as crypto from 'crypto';
 import * as vscode from 'vscode';
 import { getDacdraftCloudEndpoints } from '../cloudConfig';
 import { NodalCanvasPanel } from './canvasPanel';
+
+function makeNonce(): string {
+	return crypto.randomBytes(16).toString('base64');
+}
+
+function safeJsonForScript(value: unknown): string {
+	return JSON.stringify(value)
+		.replace(/</g, '\\u003c')
+		.replace(/>/g, '\\u003e')
+		.replace(/&/g, '\\u0026')
+		.replace(/\u2028/g, '\\u2028')
+		.replace(/\u2029/g, '\\u2029');
+}
 
 export interface NodalTemplateCard {
 	id: string;
@@ -200,6 +214,7 @@ const SHARED_STYLE = `
 	body { font-family: var(--vscode-font-family); color: #E6EDE8; background: transparent; padding: 12px; margin: 0; font-size: 12px; }
 	.card { background: #121A14; border: 1px solid #1F2A22; border-radius: 8px; padding: 12px; margin-bottom: 12px; }
 	.btn-row { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+	.btn-row-mt { margin-top: 8px; }
 	button { display: inline-flex; align-items: center; gap: 6px; background: #22C55E; color: #0B0F0C; border: none; border-radius: 6px; padding: 7px 11px; font-weight: 600; cursor: pointer; font-size: 12px; }
 	button.secondary { background: #1F2A22; color: #E6EDE8; }
 	p.explain { color: #8FA396; font-size: 11.5px; line-height: 1.45; margin: 4px 0 0 0; }
@@ -207,17 +222,16 @@ const SHARED_STYLE = `
 	textarea { width: 100%; min-height: 68px; background: #0B0F0C; color: #E6EDE8; border: 1px solid #1F2A22; border-radius: 6px; padding: 8px; font-family: inherit; font-size: 12px; resize: vertical; box-sizing: border-box; }
 `;
 
-/**
- * Plan-first, permission-gated Nodal Agent sidebar view.
- */
-export class NodalAgentViewProvider implements vscode.WebviewViewProvider {
-	public static readonly viewId = 'nodal.agentView';
-
-	public resolveWebviewView(webviewView: vscode.WebviewView): void {
-		webviewView.webview.options = { enableScripts: true };
-		webviewView.webview.html = `<!DOCTYPE html>
+export function renderAgentSidebarHtml(): string {
+	const nonce = makeNonce();
+	const csp = `default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}';`;
+	return `<!DOCTYPE html>
 <html lang="en">
-<head><meta charset="UTF-8"><style>${SHARED_STYLE}</style></head>
+<head>
+<meta charset="UTF-8" />
+<meta http-equiv="Content-Security-Policy" content="${csp}" />
+<style nonce="${nonce}">${SHARED_STYLE}</style>
+</head>
 <body>
 	<div class="card">
 		<div class="btn-row">
@@ -226,12 +240,12 @@ export class NodalAgentViewProvider implements vscode.WebviewViewProvider {
 			<span class="badge">Plan First</span>
 		</div>
 		<textarea id="prompt" placeholder="Describe what you want Nodal to plan and build..."></textarea>
-		<div class="btn-row" style="margin-top:8px;">
-			<button onclick="submitPrompt()">
+		<div class="btn-row btn-row-mt">
+			<button type="button" data-action="submitPrompt">
 				<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
 				Draft Plan
 			</button>
-			<button class="secondary" onclick="send('switchMode')">
+			<button type="button" class="secondary" data-action="switchMode">
 				<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
 				Switch Mode
 			</button>
@@ -242,23 +256,41 @@ export class NodalAgentViewProvider implements vscode.WebviewViewProvider {
 	<div class="card">
 		<div class="btn-row">
 			<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#22C55E" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-			<button class="secondary" onclick="send('openSettings')">Settings</button>
+			<button type="button" class="secondary" data-action="openSettings">Settings</button>
 		</div>
 		<p class="explain">Choose between Nodal Settings (account, AI credits, models, and preference rules) and General Settings (editor themes, fonts, and shortcuts).</p>
 	</div>
 
-	<script>
+	<script nonce="${nonce}">
 		const vscode = acquireVsCodeApi();
 		function send(type, value) { vscode.postMessage({ type, value }); }
 		function submitPrompt() {
 			const el = document.getElementById('prompt');
-			if (!el.value.trim()) return;
+			if (!el || !el.value.trim()) return;
 			send('draftPlan', el.value.trim());
 			el.value = '';
 		}
+		document.addEventListener('click', (event) => {
+			const btn = event.target instanceof Element ? event.target.closest('[data-action]') : null;
+			if (!btn) return;
+			const action = btn.getAttribute('data-action');
+			if (action === 'submitPrompt') submitPrompt();
+			else if (action === 'switchMode' || action === 'openSettings') send(action);
+		});
 	</script>
 </body>
 </html>`;
+}
+
+/**
+ * Plan-first, permission-gated Nodal Agent sidebar view.
+ */
+export class NodalAgentViewProvider implements vscode.WebviewViewProvider {
+	public static readonly viewId = 'nodal.agentView';
+
+	public resolveWebviewView(webviewView: vscode.WebviewView): void {
+		webviewView.webview.options = { enableScripts: true };
+		webviewView.webview.html = renderAgentSidebarHtml();
 
 		webviewView.webview.onDidReceiveMessage(async message => {
 			if (message.type === 'openSettings') {
@@ -272,6 +304,60 @@ export class NodalAgentViewProvider implements vscode.WebviewViewProvider {
 	}
 }
 
+export function renderCanvasControlsHtml(): string {
+	const nonce = makeNonce();
+	const csp = `default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}';`;
+	return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta http-equiv="Content-Security-Policy" content="${csp}" />
+<style nonce="${nonce}">${SHARED_STYLE}</style>
+</head>
+<body>
+	<div class="card">
+		<div class="btn-row">
+			<button type="button" data-mode="split">
+				<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="12" y1="3" x2="12" y2="21"/></svg>
+				Split Canvas
+			</button>
+		</div>
+		<p class="explain">Opens your code editor alongside the live preview so you can inspect edits in real time without switching to an external browser.</p>
+	</div>
+
+	<div class="card">
+		<div class="btn-row">
+			<button type="button" class="secondary" data-mode="preview">
+				<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="2"/><circle cx="12" cy="12" r="3"/></svg>
+				Full Preview
+			</button>
+		</div>
+		<p class="explain">Maximizes the built-in preview screen and gives one-click access to the Canvas Edit toggle for direct on-screen styling and element prompts.</p>
+	</div>
+
+	<div class="card">
+		<div class="btn-row">
+			<button type="button" class="secondary" data-mode="code">
+				<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+				Code View
+			</button>
+		</div>
+		<p class="explain">Focuses the workspace on your source files while keeping the canvas connection ready whenever you switch back to Split or Preview.</p>
+	</div>
+
+	<script nonce="${nonce}">
+		const vscode = acquireVsCodeApi();
+		document.addEventListener('click', (event) => {
+			const btn = event.target instanceof Element ? event.target.closest('[data-mode]') : null;
+			if (!btn) return;
+			const mode = btn.getAttribute('data-mode');
+			if (mode) vscode.postMessage({ mode });
+		});
+	</script>
+</body>
+</html>`;
+}
+
 /**
  * Icon-first Canvas and Preview controls with explanatory paragraphs underneath each action.
  */
@@ -282,46 +368,7 @@ export class NodalCanvasControlsViewProvider implements vscode.WebviewViewProvid
 
 	public resolveWebviewView(webviewView: vscode.WebviewView): void {
 		webviewView.webview.options = { enableScripts: true };
-		webviewView.webview.html = `<!DOCTYPE html>
-<html lang="en">
-<head><meta charset="UTF-8"><style>${SHARED_STYLE}</style></head>
-<body>
-	<div class="card">
-		<div class="btn-row">
-			<button onclick="send('split')">
-				<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="12" y1="3" x2="12" y2="21"/></svg>
-				Split Canvas
-			</button>
-		</div>
-		<p class="explain">Opens your code editor alongside the live preview so you can inspect edits in real time without switching to an external browser.</p>
-	</div>
-
-	<div class="card">
-		<div class="btn-row">
-			<button class="secondary" onclick="send('preview')">
-				<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="2"/><circle cx="12" cy="12" r="3"/></svg>
-				Full Preview
-			</button>
-		</div>
-		<p class="explain">Maximizes the built-in preview screen and gives one-click access to the Canvas Edit toggle for direct on-screen styling and element prompts.</p>
-	</div>
-
-	<div class="card">
-		<div class="btn-row">
-			<button class="secondary" onclick="send('code')">
-				<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
-				Code View
-			</button>
-		</div>
-		<p class="explain">Focuses the workspace on your source files while keeping the canvas connection ready whenever you switch back to Split or Preview.</p>
-	</div>
-
-	<script>
-		const vscode = acquireVsCodeApi();
-		function send(mode) { vscode.postMessage({ mode }); }
-	</script>
-</body>
-</html>`;
+		webviewView.webview.html = renderCanvasControlsHtml();
 
 		webviewView.webview.onDidReceiveMessage(message => {
 			if (message.mode === 'code' || message.mode === 'split' || message.mode === 'preview') {
@@ -418,15 +465,22 @@ export class NodalStoreEditorPanel {
 	}
 
 	private render(): void {
-		const stateJson = JSON.stringify(this.state);
-		const templatesJson = JSON.stringify(this.templates);
-		this.panel.webview.html = `<!DOCTYPE html>
+		this.panel.webview.html = renderStoreEditorHtml(this.state, this.templates);
+	}
+}
+
+export function renderStoreEditorHtml(state: NodalStoreTabState, templates: readonly NodalTemplateCard[]): string {
+	const nonce = makeNonce();
+	const csp = `default-src 'none'; img-src https: http: data:; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}';`;
+	const stateJson = safeJsonForScript(state);
+	const templatesJson = safeJsonForScript(templates);
+	return `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: http: data:; style-src 'unsafe-inline'; script-src 'unsafe-inline';" />
+<meta http-equiv="Content-Security-Policy" content="${csp}" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<style>
+<style nonce="${nonce}">
   * { box-sizing: border-box; }
   body {
     margin: 0;
@@ -438,6 +492,8 @@ export class NodalStoreEditorPanel {
   }
   .wrap { max-width: 1320px; margin: 0 auto; display: flex; flex-direction: column; gap: 18px; }
   .header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .header-group { display: flex; align-items: center; gap: 10px; }
+  .header-actions { display: flex; align-items: center; gap: 8px; }
   .title { font-size: 20px; font-weight: 700; color: #F8FAFC; letter-spacing: -0.02em; }
   .sub { font-size: 12px; color: #8EA396; margin-top: 2px; }
   .badge { padding: 3px 9px; border-radius: 99px; background: rgba(34,197,94,0.14); color: #4ADE80; font-size: 11px; font-weight: 600; }
@@ -504,8 +560,11 @@ export class NodalStoreEditorPanel {
   .cat-pill { padding: 3px 8px; border-radius: 99px; background: rgba(9,13,11,0.82); color: #E2E8F0; font-size: 10px; backdrop-filter: blur(6px); }
   .use-mini { border: none; background: #22C55E; color: #051109; border-radius: 99px; padding: 4px 10px; font-size: 11px; font-weight: 600; cursor: pointer; }
   .pin-meta { padding: 10px 12px; display: flex; flex-direction: column; gap: 5px; }
+  .pin-name { color: #F8FAFC; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pin-sub { font-size: 11px; color: #7C9486; }
   .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .dots { display: flex; gap: 4px; }
+  .dots-mt { margin-top: 6px; }
   .dot { width: 11px; height: 11px; border-radius: 50%; border: 1px solid rgba(255,255,255,0.22); }
   .fallback-box {
     min-height: 180px; display: flex; align-items: center; justify-content: center;
@@ -520,25 +579,56 @@ export class NodalStoreEditorPanel {
 </head>
 <body>
 <div class="wrap" id="app"></div>
-<script>
+<script nonce="${nonce}">
   const vscode = acquireVsCodeApi();
   const state = ${stateJson};
   const templates = ${templatesJson};
   let query = '';
 
   function esc(s) {
-    return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    return String(s || '')
+      .replace(/&/g,'&amp;')
+      .replace(/</g,'&lt;')
+      .replace(/>/g,'&gt;')
+      .replace(/"/g,'&quot;')
+      .replace(/'/g,'&#39;');
   }
 
-  function onImgErr(img, name, c1, c2) {
-    const parent = img.parentElement;
-    if (!parent) return;
-    img.remove();
-    const div = document.createElement('div');
-    div.className = 'fallback-box';
-    div.style.background = 'linear-gradient(135deg,' + c1 + ',' + c2 + ')';
-    div.textContent = name;
-    parent.prepend(div);
+  function safeImgUrl(url) {
+    const s = String(url || '').trim();
+    if (/^(?:https?:|data:image\\/)/i.test(s)) return s;
+    return '';
+  }
+
+  function safeColor(c, fallback) {
+    const s = String(c || '').trim();
+    return /^#[0-9a-fA-F]{3,8}$/.test(s) ? s : fallback;
+  }
+
+  function attachFallbackAndColors(root) {
+    root.querySelectorAll('.dot[data-color]').forEach(el => {
+      el.style.background = safeColor(el.getAttribute('data-color'), '#22C55E');
+    });
+    root.querySelectorAll('.pin-media[data-c1]').forEach(el => {
+      const c1 = safeColor(el.getAttribute('data-c1'), '#0B101B');
+      const c2 = safeColor(el.getAttribute('data-c2'), '#14241B');
+      el.style.background = 'linear-gradient(135deg,' + c1 + ',' + c2 + ')';
+    });
+    root.querySelectorAll('img[data-fallback-name]').forEach(img => {
+      img.addEventListener('error', () => {
+        const parent = img.parentElement;
+        if (!parent) return;
+        const name = img.getAttribute('data-fallback-name') || '';
+        const c1 = safeColor(img.getAttribute('data-c1'), '#0B101B');
+        const c2 = safeColor(img.getAttribute('data-c2'), '#14241B');
+        img.remove();
+        const div = document.createElement('div');
+        div.className = 'fallback-box';
+        div.style.background = 'linear-gradient(135deg,' + c1 + ',' + c2 + ')';
+        div.textContent = name;
+        parent.prepend(div);
+      });
+    });
   }
 
   function render() {
@@ -549,29 +639,30 @@ export class NodalStoreEditorPanel {
         app.innerHTML = '<div>Template not found.</div>';
         return;
       }
-      const c1 = (t.palette && t.palette[0]) || '#0B101B';
-      const c2 = (t.palette && t.palette[1]) || '#14241B';
+      const c1 = safeColor(t.palette && t.palette[0], '#0B101B');
+      const c2 = safeColor(t.palette && t.palette[1], '#14241B');
       app.innerHTML =
         '<div class="header">' +
-          '<div style="display:flex;align-items:center;gap:10px;">' +
-            '<button class="btn" onclick="showAll()">All Templates</button>' +
-            '<button class="btn" onclick="showCat(\\'' + esc(t.category).replace(/'/g,"\\\\'") + '\\')">' + esc(t.category) + '</button>' +
+          '<div class="header-group">' +
+            '<button type="button" class="btn" data-action="showAll">All Templates</button>' +
+            '<button type="button" class="btn" data-action="showCategory" data-category="' + esc(t.category) + '">' + esc(t.category) + '</button>' +
           '</div>' +
-          '<button class="btn primary" onclick="useTpl(\\'' + esc(t.id) + '\\')">Use &amp; Customize Template</button>' +
+          '<button type="button" class="btn primary" data-action="useTemplate" data-template-id="' + esc(t.id) + '">Use &amp; Customize Template</button>' +
         '</div>' +
         '<div>' +
           '<div class="title">' + esc(t.name) + '</div>' +
           '<div class="sub">' + esc(t.category) + ' · ' + esc(t.owner) + ' · ' + esc(t.licence) + '</div>' +
         '</div>' +
-        '<div class="detail-hero"><img src="' + esc(t.imageUrl) + '" alt="' + esc(t.name) + '" onerror="onImgErr(this, \\'' + esc(t.name).replace(/'/g,"\\\\'") + '\\', \\'' + esc(c1) + '\\', \\'' + esc(c2) + '\\')" /></div>' +
+        '<div class="detail-hero"><img src="' + esc(safeImgUrl(t.imageUrl)) + '" alt="' + esc(t.name) + '" data-fallback-name="' + esc(t.name) + '" data-c1="' + esc(c1) + '" data-c2="' + esc(c2) + '" /></div>' +
         '<div class="info-grid">' +
           '<div><div class="label">Software Type</div><div class="val">' + esc(t.category) + '</div></div>' +
           '<div><div class="label">Typography</div><div class="val">' + esc(t.fonts) + '</div></div>' +
           '<div><div class="label">Attribution</div><div class="val">' + esc(t.owner) + ' (' + esc(t.licence) + ')</div></div>' +
-          '<div><div class="label">Colour Palette</div><div class="dots" style="margin-top:6px;">' +
-            (t.palette || []).map(c => '<span class="dot" style="background:' + esc(c) + '" title="' + esc(c) + '"></span>').join('') +
+          '<div><div class="label">Colour Palette</div><div class="dots dots-mt">' +
+            (t.palette || []).map(c => '<span class="dot" data-color="' + esc(c) + '" title="' + esc(c) + '"></span>').join('') +
           '</div></div>' +
         '</div>';
+      attachFallbackAndColors(app);
       return;
     }
 
@@ -586,69 +677,92 @@ export class NodalStoreEditorPanel {
     app.innerHTML =
       '<div class="header">' +
         '<div>' +
-          '<div style="display:flex;align-items:center;gap:10px;">' +
+          '<div class="header-group">' +
             '<span class="title">' + (activeCat ? esc(activeCat) : 'All Templates') + '</span>' +
             '<span class="badge">' + filtered.length + '</span>' +
           '</div>' +
           '<div class="sub">Click any software type in the sidebar to filter, or click a shot to inspect and customize.</div>' +
         '</div>' +
-        '<div style="display:flex;align-items:center;gap:8px;">' +
-          (activeCat ? '<button class="btn" onclick="showAll()">All Templates</button>' : '') +
-          '<input class="search" placeholder="Search templates..." value="' + esc(query) + '" oninput="setQuery(this.value)" />' +
+        '<div class="header-actions">' +
+          (activeCat ? '<button type="button" class="btn" data-action="showAll">All Templates</button>' : '') +
+          '<input id="storeSearch" class="search" placeholder="Search templates..." value="' + esc(query) + '" />' +
         '</div>' +
       '</div>' +
       '<div class="masonry">' +
         filtered.map(t => {
-          const c1 = (t.palette && t.palette[0]) || '#0B101B';
-          const c2 = (t.palette && t.palette[1]) || '#14241B';
-          const safeName = esc(t.name).replace(/'/g, "\\\\'");
-          return '<div class="pin" onclick="showDetail(\\'' + esc(t.id) + '\\')">' +
-            '<div class="pin-media" style="background:linear-gradient(135deg,' + esc(c1) + ',' + esc(c2) + ');">' +
-              '<img src="' + esc(t.imageUrl) + '" alt="' + esc(t.name) + '" loading="lazy" onerror="onImgErr(this, \\'' + safeName + '\\', \\'' + esc(c1) + '\\', \\'' + esc(c2) + '\\')" />' +
+          const c1 = safeColor(t.palette && t.palette[0], '#0B101B');
+          const c2 = safeColor(t.palette && t.palette[1], '#14241B');
+          return '<div class="pin" data-action="showDetail" data-template-id="' + esc(t.id) + '">' +
+            '<div class="pin-media" data-c1="' + esc(c1) + '" data-c2="' + esc(c2) + '">' +
+              '<img src="' + esc(safeImgUrl(t.imageUrl)) + '" alt="' + esc(t.name) + '" loading="lazy" data-fallback-name="' + esc(t.name) + '" data-c1="' + esc(c1) + '" data-c2="' + esc(c2) + '" />' +
               '<div class="pin-overlay">' +
                 '<div class="pin-top-row">' +
                   '<span class="cat-pill">' + esc(t.category) + '</span>' +
-                  '<button class="use-mini" onclick="event.stopPropagation();useTpl(\\'' + esc(t.id) + '\\')">Use</button>' +
+                  '<button type="button" class="use-mini" data-action="useTemplate" data-template-id="' + esc(t.id) + '">Use</button>' +
                 '</div>' +
               '</div>' +
             '</div>' +
             '<div class="pin-meta">' +
-              '<div class="row"><strong style="color:#F8FAFC;font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(t.name) + '</strong></div>' +
-              '<div class="row" style="font-size:11px;color:#7C9486;"><span>' + esc(t.owner) + ' · ' + esc(t.licence) + '</span><span class="dots">' +
-                (t.palette || []).slice(0,4).map(c => '<span class="dot" style="background:' + esc(c) + '"></span>').join('') +
+              '<div class="row"><strong class="pin-name">' + esc(t.name) + '</strong></div>' +
+              '<div class="row pin-sub"><span>' + esc(t.owner) + ' · ' + esc(t.licence) + '</span><span class="dots">' +
+                (t.palette || []).slice(0,4).map(c => '<span class="dot" data-color="' + esc(c) + '"></span>').join('') +
               '</span></div>' +
             '</div>' +
           '</div>';
         }).join('') +
       '</div>';
+    attachFallbackAndColors(app);
   }
 
-  function setQuery(v) { query = v; render(); }
-  function showAll() { vscode.postMessage({ action: 'showAll' }); }
-  function showCat(cat) { vscode.postMessage({ action: 'showCategory', category: cat }); }
-  function showDetail(id) { vscode.postMessage({ action: 'showDetail', templateId: id }); }
-  function useTpl(id) { vscode.postMessage({ action: 'useTemplate', templateId: id }); }
+  document.addEventListener('click', (event) => {
+    const target = event.target instanceof Element ? event.target.closest('[data-action]') : null;
+    if (!target) return;
+    const action = target.getAttribute('data-action');
+    if (action === 'showAll') {
+      vscode.postMessage({ action: 'showAll' });
+    } else if (action === 'showCategory') {
+      const category = target.getAttribute('data-category');
+      if (category) vscode.postMessage({ action: 'showCategory', category });
+    } else if (action === 'useTemplate') {
+      event.stopPropagation();
+      const templateId = target.getAttribute('data-template-id');
+      if (templateId) vscode.postMessage({ action: 'useTemplate', templateId });
+    } else if (action === 'showDetail') {
+      const templateId = target.getAttribute('data-template-id');
+      if (templateId) vscode.postMessage({ action: 'showDetail', templateId });
+    }
+  });
+
+  document.addEventListener('input', (event) => {
+    const target = event.target;
+    if (target instanceof HTMLInputElement && target.id === 'storeSearch') {
+      const pos = target.selectionStart;
+      query = target.value;
+      render();
+      const next = document.getElementById('storeSearch');
+      if (next instanceof HTMLInputElement) {
+        next.focus();
+        if (pos !== null) next.setSelectionRange(pos, pos);
+      }
+    }
+  });
+
   render();
 </script>
 </body>
 </html>`;
-	}
 }
 
-/**
- * Clean, names-only Nodal Store sidebar view.
- * Lists "All Templates" and collapsible software-type names (no file/folder icons),
- * with a search filter and Collapse All control for large 50+ template categories.
- */
-export class NodalTemplateStoreViewProvider implements vscode.WebviewViewProvider {
-	public static readonly viewId = 'nodal.templateStoreView';
-
-	public resolveWebviewView(webviewView: vscode.WebviewView): void {
-		webviewView.webview.options = { enableScripts: true };
-		const cardsJson = JSON.stringify(CURATED_SEED_TEMPLATES);
-		webviewView.webview.html = `<!DOCTYPE html>
+export function renderTemplateStoreSidebarHtml(templates: readonly NodalTemplateCard[] = CURATED_SEED_TEMPLATES): string {
+	const nonce = makeNonce();
+	const csp = `default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}';`;
+	const cardsJson = safeJsonForScript(templates);
+	return `<!DOCTYPE html>
 <html lang="en">
-<head><meta charset="UTF-8"><style>
+<head>
+<meta charset="UTF-8" />
+<meta http-equiv="Content-Security-Policy" content="${csp}" />
+<style nonce="${nonce}">
 * { box-sizing: border-box; }
 body { font-family: var(--vscode-font-family); color: #CBD5E1; background: transparent; padding: 8px 6px; margin: 0; font-size: 12px; user-select: none; }
 .top-bar { display: flex; align-items: center; justify-content: space-between; padding: 2px 6px 8px; gap: 6px; }
@@ -671,15 +785,16 @@ body { font-family: var(--vscode-font-family); color: #CBD5E1; background: trans
 .tpl-row { padding: 4px 8px; border-radius: 5px; cursor: pointer; font-size: 11.5px; color: #94A3B8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tpl-row:hover { background: rgba(255,255,255,0.05); color: #F8FAFC; }
 .tpl-row.active { background: rgba(34,197,94,0.14); color: #4ADE80; font-weight: 500; }
-</style></head>
+</style>
+</head>
 <body>
 	<div class="top-bar">
 		<span class="top-title">Software Types</span>
-		<button class="collapse-btn" onclick="collapseAll()" title="Collapse all expanded categories">Collapse All</button>
+		<button type="button" class="collapse-btn" data-action="collapseAll" title="Collapse all expanded categories">Collapse All</button>
 	</div>
-	<input id="filterInput" class="filter-box" placeholder="Filter software types or templates..." oninput="setFilter(this.value)" />
+	<input id="filterInput" class="filter-box" placeholder="Filter software types or templates..." />
 	<div id="list"></div>
-	<script>
+	<script nonce="${nonce}">
 		const vscode = acquireVsCodeApi();
 		const templates = ${cardsJson};
 		const categories = Array.from(new Set(templates.map(t => t.category)));
@@ -688,12 +803,19 @@ body { font-family: var(--vscode-font-family); color: #CBD5E1; background: trans
 		let filterText = '';
 
 		const chevSvg = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="9 18 15 12 9 6"/></svg>';
-		function esc(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+		function esc(s) {
+			return String(s || '')
+				.replace(/&/g,'&amp;')
+				.replace(/</g,'&lt;')
+				.replace(/>/g,'&gt;')
+				.replace(/"/g,'&quot;')
+				.replace(/'/g,'&#39;');
+		}
 
 		function render() {
 			const q = filterText.trim().toLowerCase();
 			let html =
-				'<div class="row ' + (selectedKey === 'all' ? 'active' : '') + '" onclick="openAll()">' +
+				'<div class="row ' + (selectedKey === 'all' ? 'active' : '') + '" data-action="openAll">' +
 					'<span class="row-left"><span class="label">All Templates</span></span>' +
 					'<span class="count">' + templates.length + '</span>' +
 				'</div>';
@@ -706,11 +828,10 @@ body { font-family: var(--vscode-font-family); color: #CBD5E1; background: trans
 				if (q && matchingItems.length === 0) continue;
 
 				const isOpen = q ? true : expanded.has(cat);
-				const safeCat = cat.replace(/'/g, "\\\\'");
 				html +=
-					'<div class="row ' + (selectedKey === 'cat:' + cat ? 'active' : '') + '" onclick="openCat(\\'' + safeCat + '\\')">' +
+					'<div class="row ' + (selectedKey === 'cat:' + cat ? 'active' : '') + '" data-action="openCat" data-category="' + esc(cat) + '">' +
 						'<span class="row-left">' +
-							'<button class="chev-btn" title="' + (isOpen ? 'Collapse' : 'Expand') + '" onclick="event.stopPropagation();toggleExpand(\\'' + safeCat + '\\')">' +
+							'<button type="button" class="chev-btn" title="' + (isOpen ? 'Collapse' : 'Expand') + '" data-action="toggleExpand" data-category="' + esc(cat) + '">' +
 								'<span class="chev ' + (isOpen ? 'open' : '') + '">' + chevSvg + '</span>' +
 							'</button>' +
 							'<span class="label">' + esc(cat) + '</span>' +
@@ -720,7 +841,7 @@ body { font-family: var(--vscode-font-family); color: #CBD5E1; background: trans
 				if (isOpen) {
 					html += '<div class="children">' +
 						matchingItems.map(t =>
-							'<div class="tpl-row ' + (selectedKey === 'tpl:' + t.id ? 'active' : '') + '" title="' + esc(t.name) + '" onclick="openTpl(\\'' + esc(t.id) + '\\')">' + esc(t.name) + '</div>'
+							'<div class="tpl-row ' + (selectedKey === 'tpl:' + t.id ? 'active' : '') + '" title="' + esc(t.name) + '" data-action="openTpl" data-template-id="' + esc(t.id) + '">' + esc(t.name) + '</div>'
 						).join('') +
 					'</div>';
 				}
@@ -728,32 +849,66 @@ body { font-family: var(--vscode-font-family); color: #CBD5E1; background: trans
 			document.getElementById('list').innerHTML = html;
 		}
 
-		function setFilter(v) { filterText = v; render(); }
-		function collapseAll() { expanded.clear(); render(); }
-		function toggleExpand(cat) {
-			if (expanded.has(cat)) expanded.delete(cat);
-			else expanded.add(cat);
-			render();
-		}
-		function openAll() {
-			selectedKey = 'all';
-			render();
-			vscode.postMessage({ mode: 'all' });
-		}
-		function openCat(cat) {
-			selectedKey = 'cat:' + cat;
-			render();
-			vscode.postMessage({ mode: 'category', category: cat });
-		}
-		function openTpl(id) {
-			selectedKey = 'tpl:' + id;
-			render();
-			vscode.postMessage({ mode: 'detail', templateId: id });
+		document.addEventListener('click', (event) => {
+			const target = event.target instanceof Element ? event.target.closest('[data-action]') : null;
+			if (!target) return;
+			const action = target.getAttribute('data-action');
+			if (action === 'collapseAll') {
+				expanded.clear();
+				render();
+			} else if (action === 'toggleExpand') {
+				event.stopPropagation();
+				const cat = target.getAttribute('data-category');
+				if (cat) {
+					if (expanded.has(cat)) expanded.delete(cat);
+					else expanded.add(cat);
+					render();
+				}
+			} else if (action === 'openAll') {
+				selectedKey = 'all';
+				render();
+				vscode.postMessage({ mode: 'all' });
+			} else if (action === 'openCat') {
+				const cat = target.getAttribute('data-category');
+				if (cat) {
+					selectedKey = 'cat:' + cat;
+					render();
+					vscode.postMessage({ mode: 'category', category: cat });
+				}
+			} else if (action === 'openTpl') {
+				const id = target.getAttribute('data-template-id');
+				if (id) {
+					selectedKey = 'tpl:' + id;
+					render();
+					vscode.postMessage({ mode: 'detail', templateId: id });
+				}
+			}
+		});
+
+		const filterInput = document.getElementById('filterInput');
+		if (filterInput instanceof HTMLInputElement) {
+			filterInput.addEventListener('input', () => {
+				filterText = filterInput.value;
+				render();
+			});
 		}
 		render();
 	</script>
 </body>
 </html>`;
+}
+
+/**
+ * Clean, names-only Nodal Store sidebar view.
+ * Lists "All Templates" and collapsible software-type names (no file/folder icons),
+ * with a search filter and Collapse All control for large 50+ template categories.
+ */
+export class NodalTemplateStoreViewProvider implements vscode.WebviewViewProvider {
+	public static readonly viewId = 'nodal.templateStoreView';
+
+	public resolveWebviewView(webviewView: vscode.WebviewView): void {
+		webviewView.webview.options = { enableScripts: true };
+		webviewView.webview.html = renderTemplateStoreSidebarHtml(CURATED_SEED_TEMPLATES);
 
 		webviewView.webview.onDidReceiveMessage(message => {
 			if (!message || typeof message !== 'object') {

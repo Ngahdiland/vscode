@@ -1,0 +1,97 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) DACdraft Inc. All rights reserved.
+ *  Licensed under the MIT License.
+ *--------------------------------------------------------------------------------------------*/
+
+import assert from 'node:assert/strict';
+import Module from 'node:module';
+import test from 'node:test';
+
+// Provide a minimal 'vscode' stub so webview HTML renderers can be imported and tested under node --test
+const origLoad = (Module as unknown as { _load: (request: string, parent: unknown, isMain: boolean) => unknown })._load;
+(Module as unknown as { _load: (request: string, parent: unknown, isMain: boolean) => unknown })._load = function (
+	request: string,
+	parent: unknown,
+	isMain: boolean
+) {
+	if (request === 'vscode') {
+		return {
+			workspace: { getConfiguration: () => ({ get: (_k: string, d: unknown) => d }) },
+			window: {},
+			commands: {},
+			ViewColumn: { One: 1, Active: -1, Beside: -2 },
+			ConfigurationTarget: { Global: 1 }
+		};
+	}
+	return origLoad.call(this, request, parent, isMain);
+};
+
+export function assertStrictWebviewHtml(
+	html: string,
+	label: string,
+	opts: { expectFrameSrc?: boolean } = {}
+): void {
+	const cspMatch = html.match(/<meta http-equiv="Content-Security-Policy" content="([^"]+)"\s*\/?>/i);
+	assert.ok(cspMatch, `${label}: missing Content-Security-Policy meta tag`);
+	const csp = cspMatch[1];
+	assert.ok(!csp.includes('unsafe-inline'), `${label}: CSP must not contain unsafe-inline: ${csp}`);
+	assert.ok(!csp.includes('unsafe-eval'), `${label}: CSP must not contain unsafe-eval: ${csp}`);
+	assert.match(csp, /default-src 'none'/, `${label}: CSP must set default-src 'none'`);
+	assert.match(csp, /script-src 'nonce-[A-Za-z0-9+/=]+'/, `${label}: CSP must use script-src nonce`);
+	assert.match(csp, /style-src 'nonce-[A-Za-z0-9+/=]+'/, `${label}: CSP must use style-src nonce`);
+	if (opts.expectFrameSrc) {
+		assert.match(csp, /frame-src http: https:/, `${label}: CSP must restrict frame-src to http: https:`);
+	}
+
+	const nonceMatch = csp.match(/script-src 'nonce-([^']+)'/);
+	assert.ok(nonceMatch, `${label}: missing script nonce`);
+	const nonce = nonceMatch[1];
+	assert.ok(html.includes(`<style nonce="${nonce}">`), `${label}: missing matching nonce on <style>`);
+	assert.ok(html.includes(`<script nonce="${nonce}">`), `${label}: missing matching nonce on <script>`);
+
+	// Zero inline event handlers
+	assert.equal(
+		/\bon(?:click|submit|change|keydown|keyup|input|focus|blur|error|load)\s*=/i.test(html),
+		false,
+		`${label}: found inline event handler`
+	);
+	// Zero inline style attributes
+	assert.equal(/\sstyle="/i.test(html), false, `${label}: found inline style attribute`);
+}
+
+test('sidebarViews webviews enforce strict nonce CSP, zero inline handlers, and escape hostile template data', () => {
+	const {
+		renderAgentSidebarHtml,
+		renderCanvasControlsHtml,
+		renderStoreEditorHtml,
+		renderTemplateStoreSidebarHtml
+	} = require('../../views/sidebarViews') as typeof import('../../views/sidebarViews');
+
+	assertStrictWebviewHtml(renderAgentSidebarHtml(), 'NodalAgentViewProvider');
+	assertStrictWebviewHtml(renderCanvasControlsHtml(), 'NodalCanvasControlsViewProvider');
+	assertStrictWebviewHtml(renderStoreEditorHtml({ mode: 'all' }, []), 'NodalStoreEditorPanel (clean)');
+	assertStrictWebviewHtml(renderTemplateStoreSidebarHtml([]), 'NodalTemplateStoreViewProvider (clean)');
+
+	const hostileTemplate = {
+		id: `tpl" onclick="alert(1)</script>`,
+		name: `Evil <script>alert(1)</script> ' "`,
+		category: `Cat</script><img src=x onerror=alert(1)>`,
+		owner: `owner" onload="x()`,
+		licence: `MIT'`,
+		sourceLink: 'https://example.com',
+		palette: ['#000000', 'red; background:url(javascript:alert(1))'],
+		fonts: 'Inter</script>',
+		imageUrl: 'javascript:alert(1)'
+	};
+
+	const storeHtml = renderStoreEditorHtml({ mode: 'detail', templateId: hostileTemplate.id }, [hostileTemplate]);
+	assert.equal(storeHtml.includes('</script><img'), false, 'hostile </script> must be escaped in embedded JSON');
+	assert.equal(storeHtml.includes('<script>alert(1)</script>'), false, 'hostile <script> must be escaped in embedded JSON');
+	const storeMarkupOnly = storeHtml.slice(0, storeHtml.indexOf('<script'));
+	assert.equal(/\bon(?:click|submit|change|keydown|keyup|input|focus|blur|error|load)\s*=/i.test(storeMarkupOnly), false);
+
+	const sidebarStoreHtml = renderTemplateStoreSidebarHtml([hostileTemplate]);
+	assert.equal(sidebarStoreHtml.includes('</script><img'), false, 'hostile </script> must be escaped in embedded JSON');
+	const sidebarMarkupOnly = sidebarStoreHtml.slice(0, sidebarStoreHtml.indexOf('<script'));
+	assert.equal(/\bon(?:click|submit|change|keydown|keyup|input|focus|blur|error|load)\s*=/i.test(sidebarMarkupOnly), false);
+});
