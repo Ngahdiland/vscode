@@ -102,23 +102,20 @@ export class NodalCanvasPanel {
 
 	public static show(context: vscode.ExtensionContext, initialMode?: CanvasViewMode, target?: CanvasPreviewTarget): NodalCanvasPanel {
 		if (NodalCanvasPanel.instance) {
-			if (initialMode) {
-				void NodalCanvasPanel.instance.setViewMode(initialMode);
-			}
 			if (target) {
 				void NodalCanvasPanel.instance.openTarget(target);
 			} else {
 				void NodalCanvasPanel.instance.autoDetectAndRender();
 			}
-			NodalCanvasPanel.instance.panel.reveal(vscode.ViewColumn.Beside);
+			NodalCanvasPanel.instance.panel.reveal(vscode.ViewColumn.Active);
 			return NodalCanvasPanel.instance;
 		}
 
-		const defaultMode = initialMode ?? vscode.workspace.getConfiguration('nodal.canvas').get<CanvasViewMode>('defaultViewMode', 'split');
+		const defaultMode: CanvasViewMode = initialMode ?? 'preview';
 		const panel = vscode.window.createWebviewPanel(
 			'nodal.visualCanvas',
 			'Nodal Visual Canvas',
-			vscode.ViewColumn.Beside,
+			vscode.ViewColumn.Active,
 			{
 				enableScripts: true,
 				retainContextWhenHidden: true
@@ -649,56 +646,38 @@ export function renderCanvasPanelHtml(p: CanvasPanelRenderParams): string {
 </head>
 <body>
 	<div class="toolbar">
-		<div class="group" role="group" aria-label="View Modes">
-			<button type="button" id="btnModeCode" class="icon-btn" data-action="setMode" data-mode="code" title="Code Mode">
-				<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
-				Code
+		<div class="group" role="group" aria-label="Device Viewport">
+			<button type="button" id="btnVpDesktop" class="icon-btn" data-action="setViewport" data-viewport="desktop" title="Desktop (100%)" aria-label="Desktop">
+				<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
 			</button>
-			<button type="button" id="btnModeSplit" class="icon-btn" data-action="setMode" data-mode="split" title="Split Code &amp; Preview">
-				<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="12" y1="3" x2="12" y2="21"/></svg>
-				Split
+			<button type="button" id="btnVpTablet" class="icon-btn" data-action="setViewport" data-viewport="tablet" title="Tablet (768px)" aria-label="Tablet">
+				<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="2" width="16" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
 			</button>
-			<button type="button" id="btnModePreview" class="icon-btn" data-action="setMode" data-mode="preview" title="Full Preview">
-				<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="2"/><circle cx="12" cy="12" r="3"/></svg>
-				Preview
-			</button>
-		</div>
-
-		<div class="group" role="group" aria-label="Responsive Viewport">
-			<button type="button" id="btnVpDesktop" class="icon-btn" data-action="setViewport" data-viewport="desktop" title="Desktop (100%)">
-				<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
-			</button>
-			<button type="button" id="btnVpTablet" class="icon-btn" data-action="setViewport" data-viewport="tablet" title="Tablet (768px)">
-				<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="2" width="16" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
-			</button>
-			<button type="button" id="btnVpMobile" class="icon-btn" data-action="setViewport" data-viewport="mobile" title="Mobile (390px)">
-				<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="2" width="12" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
+			<button type="button" id="btnVpMobile" class="icon-btn" data-action="setViewport" data-viewport="mobile" title="Mobile (390px)" aria-label="Mobile">
+				<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="2" width="12" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
 			</button>
 		</div>
 
 		<div class="group" role="group" aria-label="Canvas Tools">
-			<button type="button" id="btnCanvasEdit" class="icon-btn" data-action="toggleCanvas" title="Toggle On-Screen Visual Style Editor">
-				<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
-				Canvas Edit
+			<button type="button" id="btnCanvasEdit" class="icon-btn" data-action="toggleCanvas" title="Canvas Edit — Visual Style Inspector" aria-label="Canvas Edit">
+				<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
 			</button>
-			<button type="button" id="btnPromptPicker" class="icon-btn" data-action="togglePromptPicker" title="Pinpoint Prompt: click any element on the page to send a targeted prompt to Nodal Agent">
-				<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M12 7v4"/><path d="M10 9h4"/></svg>
-				Prompt
+			<button type="button" id="btnPromptPicker" class="icon-btn" data-action="togglePromptPicker" title="Pinpoint Prompt — click any element to prompt Nodal Agent" aria-label="Pinpoint Prompt">
+				<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M12 7v4"/><path d="M10 9h4"/></svg>
 			</button>
 		</div>
 
-		<span class="badge" title="Detected workspace project">${escapeHtml(frameworkBadge)}</span>
 		${htmlFiles.length > 1 ? `
 			<select id="htmlFileSelect" class="secondary-btn html-select" title="Switch HTML file">
 				${htmlFiles.map(f => `<option value="${escapeHtml(f)}" ${f === p.activeStaticFile ? 'selected' : ''}>${escapeHtml(f)}</option>`).join('')}
 			</select>
 		` : ''}
 		<input id="url" class="url-input" value="${safeDisplayUrl}" placeholder="index.html or http://localhost:3000" />
-		<button type="button" class="icon-btn" data-action="detectProject" title="Auto-Detect Project">
-			<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+		<button type="button" class="icon-btn" data-action="detectProject" title="Auto-Detect Project" aria-label="Auto-Detect Project">
+			<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
 		</button>
-		<button type="button" class="icon-btn" data-action="reloadPreview" title="Reload Preview">
-			<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+		<button type="button" class="icon-btn" data-action="reloadPreview" title="Reload Preview" aria-label="Reload Preview">
+			<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
 		</button>
 	</div>
 
@@ -944,9 +923,6 @@ export function renderCanvasPanelHtml(p: CanvasPanelRenderParams): string {
 		}
 
 		function renderUi() {
-			document.getElementById('btnModeCode').classList.toggle('active', uiState.viewMode === 'code');
-			document.getElementById('btnModeSplit').classList.toggle('active', uiState.viewMode === 'split');
-			document.getElementById('btnModePreview').classList.toggle('active', uiState.viewMode === 'preview');
 			document.getElementById('btnVpDesktop').classList.toggle('active', uiState.viewport === 'desktop');
 			document.getElementById('btnVpTablet').classList.toggle('active', uiState.viewport === 'tablet');
 			document.getElementById('btnVpMobile').classList.toggle('active', uiState.viewport === 'mobile');
