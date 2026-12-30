@@ -95,3 +95,59 @@ test('sidebarViews webviews enforce strict nonce CSP, zero inline handlers, and 
 	const sidebarMarkupOnly = sidebarStoreHtml.slice(0, sidebarStoreHtml.indexOf('<script'));
 	assert.equal(/\bon(?:click|submit|change|keydown|keyup|input|focus|blur|error|load)\s*=/i.test(sidebarMarkupOnly), false);
 });
+
+test('nodalSettings webview enforces strict nonce CSP, zero inline handlers, and escapes hostile user/memory data', () => {
+	const { renderNodalSettingsHtml } = require('../../settings/nodalSettings') as typeof import('../../settings/nodalSettings');
+
+	const baseParams = {
+		startTab: 'general',
+		model: 'nodal',
+		mode: 'large',
+		viewMode: 'split',
+		sendShortcut: 'enter',
+		queueBehavior: 'queue',
+		autoOpenAgent: true,
+		currentTheme: 'Nodal Dark',
+		fontSize: 14,
+		notifyComplete: true,
+		notifyApproval: true,
+		approvalMode: 'risky',
+		previewUrl: 'http://localhost:3000',
+		memData: { global: [], project: [] },
+		displayName: 'Jane Doe',
+		displayEmail: 'jane@example.com',
+		sessionProvider: 'email',
+		gatewayUrl: 'https://nodal-web-app.vercel.app/api/ai/chat',
+		isLocalOverride: false,
+		siteUrl: 'https://nodal-web-app.vercel.app'
+	};
+
+	assertStrictWebviewHtml(renderNodalSettingsHtml(baseParams), 'NodalSettings (clean)');
+
+	const hostileHtml = renderNodalSettingsHtml({
+		...baseParams,
+		previewUrl: 'http://localhost:3000" autofocus onfocus="alert(1)',
+		memData: {
+			global: [
+				{
+					id: `m1" onclick="alert(1)`,
+					text: `Use pnpm <img src=x onerror=alert(1)> ' "`,
+					scope: 'global',
+					status: 'confirmed',
+					seenCount: 2,
+					createdAt: 1700000000000,
+					updatedAt: 1700000000000
+				}
+			],
+			project: []
+		},
+		displayName: `<script>alert(1)</script> ' "`,
+		displayEmail: `evil@example.com"><svg onload=alert(1)>`,
+		sessionProvider: `email"`
+	});
+
+	assert.equal(hostileHtml.includes('<script>alert(1)</script>'), false);
+	assert.equal(hostileHtml.includes('<img src=x onerror=alert(1)>'), false);
+	assert.equal(hostileHtml.includes('<svg onload=alert(1)>'), false);
+	assert.ok(hostileHtml.includes('data-mem-id="m1&quot; onclick=&quot;alert(1)"'));
+});

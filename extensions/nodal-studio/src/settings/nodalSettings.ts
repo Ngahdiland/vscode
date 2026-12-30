@@ -3,115 +3,76 @@
  *  Licensed under the MIT License.
  *--------------------------------------------------------------------------------------------*/
 
+import * as crypto from 'crypto';
 import * as vscode from 'vscode';
 import { MemoryScope, UserMemoryItem, UserMemoryStore } from '../agent/userMemory';
 import { DacdraftAuthService } from '../auth/dacdraftAuth';
 import { getDacdraftCloudEndpoints } from '../cloudConfig';
 import { DEFAULT_NODAL_MODEL_ID, NODAL_MODELS } from '../models/nodalModels';
 
-let activeSettingsPanel: vscode.WebviewPanel | undefined;
-
-/**
- * Opens the Nodal Settings editor tab directly (classic IDE tabbed Settings experience).
- * Users can also jump to standard VS Code General Settings from inside the tab.
- */
-export async function openNodalSettingsPicker(
-	context: vscode.ExtensionContext,
-	authService: DacdraftAuthService,
-	userMemoryStore?: UserMemoryStore,
-	initialTab?: string
-): Promise<void> {
-	openNodalSettingsPanel(context, authService, userMemoryStore, initialTab);
+export interface NodalSettingsRenderParams {
+	readonly startTab: string;
+	readonly model: string;
+	readonly mode: string;
+	readonly viewMode: string;
+	readonly sendShortcut: string;
+	readonly queueBehavior: string;
+	readonly autoOpenAgent: boolean;
+	readonly currentTheme: string;
+	readonly fontSize: number;
+	readonly notifyComplete: boolean;
+	readonly notifyApproval: boolean;
+	readonly approvalMode: string;
+	readonly previewUrl: string;
+	readonly memData: { readonly global: readonly UserMemoryItem[]; readonly project: readonly UserMemoryItem[] };
+	readonly displayName: string;
+	readonly displayEmail: string;
+	readonly sessionProvider?: string;
+	readonly gatewayUrl: string;
+	readonly isLocalOverride: boolean;
+	readonly siteUrl: string;
 }
 
-export function openNodalSettingsPanel(
-	context: vscode.ExtensionContext,
-	authService: DacdraftAuthService,
-	userMemoryStore?: UserMemoryStore,
-	initialTab?: string
-): void {
-	const validTabs = new Set(['general', 'appearance', 'notifications', 'models', 'usage', 'permissions', 'browser', 'memory', 'account']);
-	const startTab = (initialTab && validTabs.has(initialTab)) ? initialTab : 'general';
+export function renderNodalSettingsHtml(p: NodalSettingsRenderParams): string {
+	const nonce = crypto.randomBytes(16).toString('base64');
+	const csp = `default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}';`;
+	const initials = (p.displayName || 'G').slice(0, 1).toUpperCase();
 
-	if (activeSettingsPanel) {
-		activeSettingsPanel.reveal(vscode.ViewColumn.Active);
-		if (initialTab && validTabs.has(initialTab)) {
-			void activeSettingsPanel.webview.postMessage({ type: 'selectTab', tab: startTab });
-		}
-		return;
-	}
-
-	const panel = vscode.window.createWebviewPanel(
-		'nodal.settings',
-		'Nodal Settings',
-		vscode.ViewColumn.Active,
-		{
-			enableScripts: true,
-			retainContextWhenHidden: true
-		}
-	);
-	activeSettingsPanel = panel;
-
-	const render = async () => {
-		const session = authService.getSession();
-		const config = vscode.workspace.getConfiguration('nodal');
-		const wbConfig = vscode.workspace.getConfiguration();
-		const endpoints = getDacdraftCloudEndpoints();
-
-		const model = config.get<string>('agent.model', DEFAULT_NODAL_MODEL_ID);
-		const mode = config.get<string>('agent.mode', 'large');
-		const viewMode = config.get<string>('canvas.defaultViewMode', 'split');
-		const sendShortcut = config.get<string>('agent.sendShortcut', 'enter');
-		const queueBehavior = config.get<string>('agent.queueBehavior', 'queue');
-		const autoOpenAgent = wbConfig.get<string>('workbench.secondarySideBar.defaultVisibility', 'visible') !== 'hidden';
-		const currentTheme = wbConfig.get<string>('workbench.colorTheme', 'Nodal Dark');
-		const fontSize = wbConfig.get<number>('editor.fontSize', 14);
-		const notifyComplete = config.get<boolean>('notifications.taskComplete', true);
-		const notifyApproval = config.get<boolean>('notifications.approvalPrompt', true);
-		const approvalMode = config.get<string>('agent.approvalMode', 'risky');
-		const previewUrl = config.get<string>('canvas.defaultPreviewUrl', 'http://localhost:3000');
-
-		const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-		const memData = userMemoryStore
-			? userMemoryStore.loadAll(workspaceRoot)
-			: { global: [] as UserMemoryItem[], project: [] as UserMemoryItem[] };
-
-		const displayName = session?.displayName || session?.email?.split('@')[0] || 'Guest Account';
-		const displayEmail = session?.email || 'Not signed in';
-		const initials = displayName.slice(0, 1).toUpperCase();
-
-		const modelRosterHtml = NODAL_MODELS.map(m => `
+	const modelRosterHtml = NODAL_MODELS.map(m => `
 			<div class="setting-row">
 				<div class="setting-info">
 					<div class="setting-title">${escapeHtml(m.label)} <span class="badge">${escapeHtml(m.badge)}</span></div>
 					<div class="setting-desc">${escapeHtml(m.bestFor)}</div>
 				</div>
-				<button class="${model === m.id ? 'btn-primary' : 'btn-secondary'}" onclick="selectModel(this, '${escapeHtml(m.id)}')">${model === m.id ? 'Active' : 'Use'}</button>
+				<button type="button" class="${p.model === m.id ? 'btn-primary' : 'btn-secondary'}" data-select-model="${escapeHtml(m.id)}">${p.model === m.id ? 'Active' : 'Use'}</button>
 			</div>
 		`).join('');
 
-		const renderMemList = (items: UserMemoryItem[], scope: MemoryScope) => items.length === 0
-			? '<div class="empty-note">No items saved yet.</div>'
-			: items.map(item => `
+	const renderMemList = (items: readonly UserMemoryItem[], scope: MemoryScope) => items.length === 0
+		? '<div class="empty-note">No items saved yet.</div>'
+		: items.map(item => `
 				<div class="setting-row">
 					<div class="setting-info">
 						<div class="setting-title">${escapeHtml(item.text)}</div>
-						<div class="setting-desc">${escapeHtml(item.status)} · seen ${item.seenCount}x</div>
+						<div class="setting-desc">${escapeHtml(item.status)} · seen ${Number(item.seenCount) || 0}x</div>
 					</div>
 					<div class="btn-group">
-						<button class="btn-secondary" onclick="send('editMemory', { id: '${escapeHtml(item.id)}', scope: '${scope}', text: ${JSON.stringify(item.text)} })">Edit</button>
-						<button class="btn-danger" onclick="send('deleteMemory', { id: '${escapeHtml(item.id)}', scope: '${scope}' })">Delete</button>
+						<button type="button" class="btn-secondary" data-action="editMemory" data-mem-id="${escapeHtml(item.id)}" data-mem-scope="${scope}" data-mem-text="${escapeHtml(item.text)}">Edit</button>
+						<button type="button" class="btn-danger" data-action="deleteMemory" data-mem-id="${escapeHtml(item.id)}" data-mem-scope="${scope}">Delete</button>
 					</div>
 				</div>
 			`).join('');
 
-		panel.webview.html = `<!DOCTYPE html>
+	const safeStartTab = JSON.stringify(p.startTab).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
+
+	return `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
+<meta http-equiv="Content-Security-Policy" content="${csp}" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>Nodal Settings</title>
-<style>
+<style nonce="${nonce}">
 	:root {
 		--bg: var(--vscode-editor-background, #181818);
 		--sidebar-bg: var(--vscode-sideBar-background, #141414);
@@ -182,6 +143,7 @@ export function openNodalSettingsPanel(
 	h1 { font-size: 24px; font-weight: 600; margin: 0 0 8px; letter-spacing: -0.01em; }
 	.subtitle { color: var(--muted); font-size: 14px; margin: 0 0 26px; line-height: 1.55; }
 	.group-heading { font-size: 14.5px; font-weight: 600; color: var(--text); margin: 22px 0 10px; }
+	.group-heading-row { display: flex; justify-content: space-between; align-items: center; }
 	.card {
 		background: var(--card-bg); border: 1px solid var(--border);
 		border-radius: 10px; overflow: hidden; margin-bottom: 18px;
@@ -213,6 +175,8 @@ export function openNodalSettingsPanel(
 		border: 1px solid var(--border); border-radius: 7px;
 		padding: 8px 12px; font-size: 13.5px; outline: none;
 	}
+	.input-narrow { width: 84px; }
+	.input-url { width: 220px; }
 	.btn-primary {
 		background: var(--accent); color: #071009; border: none; border-radius: 7px;
 		padding: 8px 16px; font-size: 13px; font-weight: 600; cursor: pointer; white-space: nowrap;
@@ -241,15 +205,15 @@ export function openNodalSettingsPanel(
 			<div>
 				<div class="nav-group-label">Preferences</div>
 				<div class="nav-list">
-					<button class="nav-item active" data-tab="general">
+					<button type="button" class="nav-item active" data-tab="general">
 						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
 						<span>General</span>
 					</button>
-					<button class="nav-item" data-tab="appearance">
+					<button type="button" class="nav-item" data-tab="appearance">
 						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18V3z"/></svg>
 						<span>Appearance</span>
 					</button>
-					<button class="nav-item" data-tab="notifications">
+					<button type="button" class="nav-item" data-tab="notifications">
 						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
 						<span>Notifications</span>
 					</button>
@@ -259,19 +223,19 @@ export function openNodalSettingsPanel(
 			<div>
 				<div class="nav-group-label">Agent</div>
 				<div class="nav-list">
-					<button class="nav-item" data-tab="models">
+					<button type="button" class="nav-item" data-tab="models">
 						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 2l2.4 7.4H22l-6.2 4.5 2.4 7.4L12 16.8l-6.2 4.5 2.4-7.4L2 9.4h7.6z"/></svg>
 						<span>Models</span>
 					</button>
-					<button class="nav-item" data-tab="usage">
+					<button type="button" class="nav-item" data-tab="usage">
 						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 20V10"/><path d="M12 20V4"/><path d="M6 20v-6"/></svg>
 						<span>Usage &amp; Credits</span>
 					</button>
-					<button class="nav-item" data-tab="permissions">
+					<button type="button" class="nav-item" data-tab="permissions">
 						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
 						<span>Permissions</span>
 					</button>
-					<button class="nav-item" data-tab="browser">
+					<button type="button" class="nav-item" data-tab="browser">
 						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
 						<span>Browser &amp; Canvas</span>
 					</button>
@@ -281,11 +245,11 @@ export function openNodalSettingsPanel(
 			<div>
 				<div class="nav-group-label">Workspace</div>
 				<div class="nav-list">
-					<button class="nav-item" data-tab="memory">
+					<button type="button" class="nav-item" data-tab="memory">
 						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="7" y1="9" x2="17" y2="9"/><line x1="7" y1="13" x2="13" y2="13"/></svg>
 						<span>Memory</span>
 					</button>
-					<button class="nav-item" onclick="send('openGeneral')">
+					<button type="button" class="nav-item" data-send-type="openGeneral">
 						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
 						<span>VS Code Settings</span>
 					</button>
@@ -294,11 +258,11 @@ export function openNodalSettingsPanel(
 		</div>
 
 		<div class="sidebar-footer">
-			<button class="account-chip" data-tab="account">
+			<button type="button" class="account-chip" data-tab="account">
 				<span class="avatar">${escapeHtml(initials)}</span>
 				<div class="account-meta">
-					<div class="account-name">${escapeHtml(displayName)}</div>
-					<div class="account-email">${escapeHtml(displayEmail)}</div>
+					<div class="account-name">${escapeHtml(p.displayName)}</div>
+					<div class="account-email">${escapeHtml(p.displayEmail)}</div>
 				</div>
 			</button>
 		</div>
@@ -319,8 +283,8 @@ export function openNodalSettingsPanel(
 							<div class="setting-desc">Configure when follow-up messages are sent while an agent turn is running.</div>
 						</div>
 						<div class="segmented" data-seg="queueBehavior">
-							<button class="seg-btn ${queueBehavior === 'queue' ? 'active' : ''}" onclick="setSeg('queueBehavior', 'queue', this)">Queue</button>
-							<button class="seg-btn ${queueBehavior === 'immediate' ? 'active' : ''}" onclick="setSeg('queueBehavior', 'immediate', this)">Send Immediately</button>
+							<button type="button" class="seg-btn ${p.queueBehavior === 'queue' ? 'active' : ''}" data-seg-key="queueBehavior" data-seg-value="queue">Queue</button>
+							<button type="button" class="seg-btn ${p.queueBehavior === 'immediate' ? 'active' : ''}" data-seg-key="queueBehavior" data-seg-value="immediate">Send Immediately</button>
 						</div>
 					</div>
 					<div class="setting-row">
@@ -329,8 +293,8 @@ export function openNodalSettingsPanel(
 							<div class="setting-desc">Choose which key sends a message in the chat composer.</div>
 						</div>
 						<div class="segmented" data-seg="sendShortcut">
-							<button class="seg-btn ${sendShortcut === 'enter' ? 'active' : ''}" onclick="setSeg('sendShortcut', 'enter', this)">Enter</button>
-							<button class="seg-btn ${sendShortcut === 'ctrl+enter' ? 'active' : ''}" onclick="setSeg('sendShortcut', 'ctrl+enter', this)">Ctrl+Enter</button>
+							<button type="button" class="seg-btn ${p.sendShortcut === 'enter' ? 'active' : ''}" data-seg-key="sendShortcut" data-seg-value="enter">Enter</button>
+							<button type="button" class="seg-btn ${p.sendShortcut === 'ctrl+enter' ? 'active' : ''}" data-seg-key="sendShortcut" data-seg-value="ctrl+enter">Ctrl+Enter</button>
 						</div>
 					</div>
 				</div>
@@ -343,8 +307,8 @@ export function openNodalSettingsPanel(
 							<div class="setting-desc">Keep the Nodal Agent panel open automatically when opening the IDE.</div>
 						</div>
 						<div class="segmented" data-seg="autoOpenAgent">
-							<button class="seg-btn ${autoOpenAgent ? 'active' : ''}" onclick="setSeg('autoOpenAgent', 'visible', this)">Active</button>
-							<button class="seg-btn ${!autoOpenAgent ? 'active' : ''}" onclick="setSeg('autoOpenAgent', 'hidden', this)">Hidden</button>
+							<button type="button" class="seg-btn ${p.autoOpenAgent ? 'active' : ''}" data-seg-key="autoOpenAgent" data-seg-value="visible">Active</button>
+							<button type="button" class="seg-btn ${!p.autoOpenAgent ? 'active' : ''}" data-seg-key="autoOpenAgent" data-seg-value="hidden">Hidden</button>
 						</div>
 					</div>
 					<div class="setting-row">
@@ -352,9 +316,9 @@ export function openNodalSettingsPanel(
 							<div class="setting-title">Default execution mode</div>
 							<div class="setting-desc">Choose whether Nodal plans multi-step edits first or runs single-step quick edits.</div>
 						</div>
-						<select onchange="send('setMode', this.value)">
-							<option value="large" ${mode === 'large' ? 'selected' : ''}>Large (Plan First)</option>
-							<option value="small" ${mode === 'small' ? 'selected' : ''}>Small (Single Step)</option>
+						<select data-change-type="setMode">
+							<option value="large" ${p.mode === 'large' ? 'selected' : ''}>Large (Plan First)</option>
+							<option value="small" ${p.mode === 'small' ? 'selected' : ''}>Small (Single Step)</option>
 						</select>
 					</div>
 				</div>
@@ -370,11 +334,11 @@ export function openNodalSettingsPanel(
 							<div class="setting-title">Color Theme</div>
 							<div class="setting-desc">Applies immediately to both the editor workbench and Nodal Agent UI.</div>
 						</div>
-						<select onchange="send('setTheme', this.value)">
-							<option value="Nodal Dark" ${currentTheme === 'Nodal Dark' ? 'selected' : ''}>Nodal Dark</option>
-							<option value="Default Dark Modern" ${currentTheme === 'Default Dark Modern' ? 'selected' : ''}>Dark Modern</option>
-							<option value="Dark+" ${currentTheme === 'Dark+' ? 'selected' : ''}>Dark+</option>
-							<option value="Default Light Modern" ${currentTheme === 'Default Light Modern' ? 'selected' : ''}>Light Modern</option>
+						<select data-change-type="setTheme">
+							<option value="Nodal Dark" ${p.currentTheme === 'Nodal Dark' ? 'selected' : ''}>Nodal Dark</option>
+							<option value="Default Dark Modern" ${p.currentTheme === 'Default Dark Modern' ? 'selected' : ''}>Dark Modern</option>
+							<option value="Dark+" ${p.currentTheme === 'Dark+' ? 'selected' : ''}>Dark+</option>
+							<option value="Default Light Modern" ${p.currentTheme === 'Default Light Modern' ? 'selected' : ''}>Light Modern</option>
 						</select>
 					</div>
 					<div class="setting-row">
@@ -382,7 +346,7 @@ export function openNodalSettingsPanel(
 							<div class="setting-title">Editor Font Size</div>
 							<div class="setting-desc">Controls font size (px) in code editors and terminal previews.</div>
 						</div>
-						<input type="number" min="10" max="26" value="${fontSize}" style="width:84px;" onchange="send('setFontSize', Number(this.value))" />
+						<input type="number" class="input-narrow" min="10" max="26" value="${Number(p.fontSize) || 14}" data-change-type="setFontSize" />
 					</div>
 				</div>
 			</section>
@@ -398,8 +362,8 @@ export function openNodalSettingsPanel(
 							<div class="setting-desc">Notify when a background or multi-step agent task completes.</div>
 						</div>
 						<div class="segmented" data-seg="notifyComplete">
-							<button class="seg-btn ${notifyComplete ? 'active' : ''}" onclick="setSeg('notifyComplete', true, this)">On</button>
-							<button class="seg-btn ${!notifyComplete ? 'active' : ''}" onclick="setSeg('notifyComplete', false, this)">Off</button>
+							<button type="button" class="seg-btn ${p.notifyComplete ? 'active' : ''}" data-seg-key="notifyComplete" data-seg-value="true" data-seg-bool="true">On</button>
+							<button type="button" class="seg-btn ${!p.notifyComplete ? 'active' : ''}" data-seg-key="notifyComplete" data-seg-value="false" data-seg-bool="true">Off</button>
 						</div>
 					</div>
 					<div class="setting-row">
@@ -408,8 +372,8 @@ export function openNodalSettingsPanel(
 							<div class="setting-desc">Alert when the agent pauses to ask permission for a command or destructive action.</div>
 						</div>
 						<div class="segmented" data-seg="notifyApproval">
-							<button class="seg-btn ${notifyApproval ? 'active' : ''}" onclick="setSeg('notifyApproval', true, this)">On</button>
-							<button class="seg-btn ${!notifyApproval ? 'active' : ''}" onclick="setSeg('notifyApproval', false, this)">Off</button>
+							<button type="button" class="seg-btn ${p.notifyApproval ? 'active' : ''}" data-seg-key="notifyApproval" data-seg-value="true" data-seg-bool="true">On</button>
+							<button type="button" class="seg-btn ${!p.notifyApproval ? 'active' : ''}" data-seg-key="notifyApproval" data-seg-value="false" data-seg-bool="true">Off</button>
 						</div>
 					</div>
 				</div>
@@ -423,11 +387,11 @@ export function openNodalSettingsPanel(
 					<div class="setting-row">
 						<div class="setting-info">
 							<div class="setting-title">Nodal Cloud Model Gateway</div>
-							<div class="setting-desc"><code>${escapeHtml(endpoints.agentGatewayUrl)}</code> · ${endpoints.isLocalOverride ? 'Local development override' : 'Production gateway'}</div>
+							<div class="setting-desc"><code>${escapeHtml(p.gatewayUrl)}</code> · ${p.isLocalOverride ? 'Local development override' : 'Production gateway'}</div>
 						</div>
 						<div class="btn-group">
-							<button class="btn-secondary" onclick="send('checkGatewayHealth')">Check Health</button>
-							<button class="btn-secondary" onclick="send('openGatewaySettings')">Gateway URL</button>
+							<button type="button" class="btn-secondary" data-send-type="checkGatewayHealth">Check Health</button>
+							<button type="button" class="btn-secondary" data-send-type="openGatewaySettings">Gateway URL</button>
 						</div>
 					</div>
 				</div>
@@ -447,7 +411,7 @@ export function openNodalSettingsPanel(
 							<div class="setting-title">Nodal Cloud Console</div>
 							<div class="setting-desc">View real-time credits remaining, total credits used, model breakdown, and daily consumption graphs.</div>
 						</div>
-						<button class="btn-primary" onclick="send('openCredits')">Open Usage Console</button>
+						<button type="button" class="btn-primary" data-send-type="openCredits">Open Usage Console</button>
 					</div>
 				</div>
 			</section>
@@ -462,9 +426,9 @@ export function openNodalSettingsPanel(
 							<div class="setting-title">Terminal &amp; tool approval policy</div>
 							<div class="setting-desc">Destructive actions (file deletes, git resets, dropping data) always require explicit confirmation.</div>
 						</div>
-						<select onchange="send('setApprovalMode', this.value)">
-							<option value="risky" ${approvalMode === 'risky' ? 'selected' : ''}>Ask on risky actions (Default)</option>
-							<option value="always" ${approvalMode === 'always' ? 'selected' : ''}>Always ask before commands</option>
+						<select data-change-type="setApprovalMode">
+							<option value="risky" ${p.approvalMode === 'risky' ? 'selected' : ''}>Ask on risky actions (Default)</option>
+							<option value="always" ${p.approvalMode === 'always' ? 'selected' : ''}>Always ask before commands</option>
 						</select>
 					</div>
 				</div>
@@ -480,10 +444,10 @@ export function openNodalSettingsPanel(
 							<div class="setting-title">Default Canvas Layout</div>
 							<div class="setting-desc">Choose how the Visual Canvas opens alongside your editor.</div>
 						</div>
-						<select onchange="send('setViewMode', this.value)">
-							<option value="split" ${viewMode === 'split' ? 'selected' : ''}>Split (Code + Preview)</option>
-							<option value="preview" ${viewMode === 'preview' ? 'selected' : ''}>Preview Only</option>
-							<option value="code" ${viewMode === 'code' ? 'selected' : ''}>Code Only</option>
+						<select data-change-type="setViewMode">
+							<option value="split" ${p.viewMode === 'split' ? 'selected' : ''}>Split (Code + Preview)</option>
+							<option value="preview" ${p.viewMode === 'preview' ? 'selected' : ''}>Preview Only</option>
+							<option value="code" ${p.viewMode === 'code' ? 'selected' : ''}>Code Only</option>
 						</select>
 					</div>
 					<div class="setting-row">
@@ -491,7 +455,7 @@ export function openNodalSettingsPanel(
 							<div class="setting-title">Default Localhost URL</div>
 							<div class="setting-desc">Used when opening Visual Canvas before a dev server port is auto-detected.</div>
 						</div>
-						<input type="text" value="${escapeHtml(previewUrl)}" style="width:220px;" onchange="send('setPreviewUrl', this.value)" />
+						<input type="text" class="input-url" value="${escapeHtml(p.previewUrl)}" data-change-type="setPreviewUrl" />
 					</div>
 				</div>
 			</section>
@@ -500,17 +464,17 @@ export function openNodalSettingsPanel(
 			<section class="section" id="sec-memory">
 				<h1>Memory</h1>
 				<p class="subtitle">Stored locally only (never sent to any server). Global preferences apply across workspaces; project memory lives in <code>.nodal/memory.json</code>.</p>
-				<div class="group-heading" style="display:flex;justify-content:space-between;align-items:center;">
-					<span>Global Preferences (${memData.global.length})</span>
-					<button class="btn-secondary" onclick="send('clearMemory', 'global')">Clear Global</button>
+				<div class="group-heading group-heading-row">
+					<span>Global Preferences (${p.memData.global.length})</span>
+					<button type="button" class="btn-secondary" data-send-type="clearMemory" data-send-value="global">Clear Global</button>
 				</div>
-				<div class="card">${renderMemList(memData.global, 'global')}</div>
+				<div class="card">${renderMemList(p.memData.global, 'global')}</div>
 
-				<div class="group-heading" style="display:flex;justify-content:space-between;align-items:center;">
-					<span>Project Memory (${memData.project.length})</span>
-					<button class="btn-secondary" onclick="send('clearMemory', 'project')">Clear Project</button>
+				<div class="group-heading group-heading-row">
+					<span>Project Memory (${p.memData.project.length})</span>
+					<button type="button" class="btn-secondary" data-send-type="clearMemory" data-send-value="project">Clear Project</button>
 				</div>
-				<div class="card">${renderMemList(memData.project, 'project')}</div>
+				<div class="card">${renderMemList(p.memData.project, 'project')}</div>
 			</section>
 
 			<!-- ACCOUNT -->
@@ -520,13 +484,13 @@ export function openNodalSettingsPanel(
 				<div class="card">
 					<div class="setting-row">
 						<div class="setting-info">
-							<div class="setting-title">${escapeHtml(displayName)}</div>
-							<div class="setting-desc">${session ? `Signed in via ${escapeHtml(session.provider)} · ${escapeHtml(displayEmail)}` : `Sign in at ${escapeHtml(endpoints.siteUrl)} to unlock cloud models and sync credits.`}</div>
+							<div class="setting-title">${escapeHtml(p.displayName)}</div>
+							<div class="setting-desc">${p.sessionProvider ? `Signed in via ${escapeHtml(p.sessionProvider)} · ${escapeHtml(p.displayEmail)}` : `Sign in at ${escapeHtml(p.siteUrl)} to unlock cloud models and sync credits.`}</div>
 						</div>
 						<div class="btn-group">
-							${session
-								? `<button class="btn-secondary" onclick="send('openCredits')">Manage Credits</button><button class="btn-danger" onclick="send('signOut')">Sign Out</button>`
-								: `<button class="btn-primary" onclick="send('signIn')">Sign in with DACdraft</button>`}
+							${p.sessionProvider
+								? `<button type="button" class="btn-secondary" data-send-type="openCredits">Manage Credits</button><button type="button" class="btn-danger" data-send-type="signOut">Sign Out</button>`
+								: `<button type="button" class="btn-primary" data-send-type="signIn">Sign in with DACdraft</button>`}
 						</div>
 					</div>
 				</div>
@@ -535,7 +499,7 @@ export function openNodalSettingsPanel(
 	</main>
 </div>
 
-<script>
+<script nonce="${nonce}">
 	const vscode = acquireVsCodeApi();
 	function send(type, value) { vscode.postMessage({ type, value }); }
 
@@ -548,19 +512,6 @@ export function openNodalSettingsPanel(
 		});
 	}
 
-	document.querySelectorAll('[data-tab]').forEach(el => {
-		el.addEventListener('click', () => activateTab(el.getAttribute('data-tab')));
-	});
-
-	window.addEventListener('message', event => {
-		const msg = event.data;
-		if (msg && msg.type === 'selectTab' && msg.tab) {
-			activateTab(msg.tab);
-		}
-	});
-
-	activateTab(${JSON.stringify(startTab)});
-
 	function setSeg(key, val, btn) {
 		const wrap = btn.closest('.segmented');
 		if (wrap) {
@@ -571,19 +522,182 @@ export function openNodalSettingsPanel(
 	}
 
 	function selectModel(btn, modelId) {
-		document.querySelectorAll('#sec-models .btn-primary, #sec-models .btn-secondary').forEach(b => {
-			if (b.textContent === 'Active' || b.textContent === 'Use') {
-				b.className = 'btn-secondary';
-				b.textContent = 'Use';
-			}
+		document.querySelectorAll('#sec-models [data-select-model]').forEach(b => {
+			b.className = 'btn-secondary';
+			b.textContent = 'Use';
 		});
 		btn.className = 'btn-primary';
 		btn.textContent = 'Active';
 		send('setModel', modelId);
 	}
+
+	document.addEventListener('click', (event) => {
+		const target = event.target instanceof Element ? event.target : null;
+		if (!target) return;
+
+		const tabEl = target.closest('[data-tab]');
+		if (tabEl) {
+			const tab = tabEl.getAttribute('data-tab');
+			if (tab) activateTab(tab);
+			return;
+		}
+
+		const modelBtn = target.closest('[data-select-model]');
+		if (modelBtn) {
+			const modelId = modelBtn.getAttribute('data-select-model');
+			if (modelId) selectModel(modelBtn, modelId);
+			return;
+		}
+
+		const segBtn = target.closest('[data-seg-key]');
+		if (segBtn) {
+			const key = segBtn.getAttribute('data-seg-key');
+			const rawVal = segBtn.getAttribute('data-seg-value');
+			const isBool = segBtn.getAttribute('data-seg-bool') === 'true';
+			if (key && rawVal !== null) {
+				setSeg(key, isBool ? rawVal === 'true' : rawVal, segBtn);
+			}
+			return;
+		}
+
+		const actionBtn = target.closest('[data-action]');
+		if (actionBtn) {
+			const action = actionBtn.getAttribute('data-action');
+			const id = actionBtn.getAttribute('data-mem-id') || '';
+			const scope = actionBtn.getAttribute('data-mem-scope') || 'global';
+			if (action === 'editMemory') {
+				send('editMemory', { id, scope, text: actionBtn.getAttribute('data-mem-text') || '' });
+			} else if (action === 'deleteMemory') {
+				send('deleteMemory', { id, scope });
+			}
+			return;
+		}
+
+		const sendBtn = target.closest('[data-send-type]');
+		if (sendBtn) {
+			const type = sendBtn.getAttribute('data-send-type');
+			const val = sendBtn.getAttribute('data-send-value');
+			if (type) send(type, val !== null ? val : undefined);
+		}
+	});
+
+	document.addEventListener('change', (event) => {
+		const target = event.target;
+		if (!(target instanceof HTMLSelectElement || target instanceof HTMLInputElement)) return;
+		const type = target.getAttribute('data-change-type');
+		if (!type) return;
+		if (type === 'setFontSize') {
+			send(type, Number(target.value));
+		} else {
+			send(type, target.value);
+		}
+	});
+
+	window.addEventListener('message', event => {
+		const msg = event.data;
+		if (msg && msg.type === 'selectTab' && msg.tab) {
+			activateTab(msg.tab);
+		}
+	});
+
+	activateTab(${safeStartTab});
 </script>
 </body>
 </html>`;
+}
+
+let activeSettingsPanel: vscode.WebviewPanel | undefined;
+
+/**
+ * Opens the Nodal Settings editor tab directly (classic IDE tabbed Settings experience).
+ * Users can also jump to standard VS Code General Settings from inside the tab.
+ */
+export async function openNodalSettingsPicker(
+	context: vscode.ExtensionContext,
+	authService: DacdraftAuthService,
+	userMemoryStore?: UserMemoryStore,
+	initialTab?: string
+): Promise<void> {
+	openNodalSettingsPanel(context, authService, userMemoryStore, initialTab);
+}
+
+export function openNodalSettingsPanel(
+	context: vscode.ExtensionContext,
+	authService: DacdraftAuthService,
+	userMemoryStore?: UserMemoryStore,
+	initialTab?: string
+): void {
+	const validTabs = new Set(['general', 'appearance', 'notifications', 'models', 'usage', 'permissions', 'browser', 'memory', 'account']);
+	const startTab = (initialTab && validTabs.has(initialTab)) ? initialTab : 'general';
+
+	if (activeSettingsPanel) {
+		activeSettingsPanel.reveal(vscode.ViewColumn.Active);
+		if (initialTab && validTabs.has(initialTab)) {
+			void activeSettingsPanel.webview.postMessage({ type: 'selectTab', tab: startTab });
+		}
+		return;
+	}
+
+	const panel = vscode.window.createWebviewPanel(
+		'nodal.settings',
+		'Nodal Settings',
+		vscode.ViewColumn.Active,
+		{
+			enableScripts: true,
+			retainContextWhenHidden: true
+		}
+	);
+	activeSettingsPanel = panel;
+
+	const render = async () => {
+		const session = authService.getSession();
+		const config = vscode.workspace.getConfiguration('nodal');
+		const wbConfig = vscode.workspace.getConfiguration();
+		const endpoints = getDacdraftCloudEndpoints();
+
+		const model = config.get<string>('agent.model', DEFAULT_NODAL_MODEL_ID);
+		const mode = config.get<string>('agent.mode', 'large');
+		const viewMode = config.get<string>('canvas.defaultViewMode', 'split');
+		const sendShortcut = config.get<string>('agent.sendShortcut', 'enter');
+		const queueBehavior = config.get<string>('agent.queueBehavior', 'queue');
+		const autoOpenAgent = wbConfig.get<string>('workbench.secondarySideBar.defaultVisibility', 'visible') !== 'hidden';
+		const currentTheme = wbConfig.get<string>('workbench.colorTheme', 'Nodal Dark');
+		const fontSize = wbConfig.get<number>('editor.fontSize', 14);
+		const notifyComplete = config.get<boolean>('notifications.taskComplete', true);
+		const notifyApproval = config.get<boolean>('notifications.approvalPrompt', true);
+		const approvalMode = config.get<string>('agent.approvalMode', 'risky');
+		const previewUrl = config.get<string>('canvas.defaultPreviewUrl', 'http://localhost:3000');
+
+		const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+		const memData = userMemoryStore
+			? userMemoryStore.loadAll(workspaceRoot)
+			: { global: [] as UserMemoryItem[], project: [] as UserMemoryItem[] };
+
+		const displayName = session?.displayName || session?.email?.split('@')[0] || 'Guest Account';
+		const displayEmail = session?.email || 'Not signed in';
+
+		panel.webview.html = renderNodalSettingsHtml({
+			startTab,
+			model,
+			mode,
+			viewMode,
+			sendShortcut,
+			queueBehavior,
+			autoOpenAgent,
+			currentTheme,
+			fontSize,
+			notifyComplete,
+			notifyApproval,
+			approvalMode,
+			previewUrl,
+			memData,
+			displayName,
+			displayEmail,
+			sessionProvider: session?.provider,
+			gatewayUrl: endpoints.agentGatewayUrl,
+			isLocalOverride: endpoints.isLocalOverride,
+			siteUrl: endpoints.siteUrl
+		});
 	};
 
 	void render();
@@ -693,9 +807,10 @@ export function openNodalSettingsPanel(
 }
 
 function escapeHtml(text: string): string {
-	return text
+	return String(text ?? '')
 		.replace(/&/g, '&amp;')
 		.replace(/</g, '&lt;')
 		.replace(/>/g, '&gt;')
-		.replace(/"/g, '&quot;');
+		.replace(/"/g, '&quot;')
+		.replace(/'/g, '&#39;');
 }
