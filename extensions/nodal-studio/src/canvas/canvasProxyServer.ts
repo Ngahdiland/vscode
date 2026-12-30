@@ -13,16 +13,37 @@ const INSPECTOR_SCRIPT = `
 (function() {
   var editMode = false;
   var selectedEl = null;
+
   var hoverBox = document.createElement('div');
-  hoverBox.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483646;border:2px solid #22C55E;background:rgba(34,197,94,0.08);border-radius:3px;display:none;transition:all 60ms ease;';
+  hoverBox.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483645;border:1.5px dashed rgba(34,197,94,0.8);background:rgba(34,197,94,0.06);border-radius:3px;display:none;transition:all 50ms ease;';
   var hoverTag = document.createElement('div');
-  hoverTag.style.cssText = 'position:absolute;top:-22px;left:-2px;background:#22C55E;color:#051109;font:600 10px/16px system-ui,sans-serif;padding:1px 6px;border-radius:4px;white-space:nowrap;';
+  hoverTag.style.cssText = 'position:absolute;top:-20px;left:-1px;background:rgba(15,23,18,0.92);color:#4ADE80;border:1px solid rgba(34,197,94,0.5);font:600 10px/15px system-ui,sans-serif;padding:1px 6px;border-radius:4px;white-space:nowrap;';
   hoverBox.appendChild(hoverTag);
 
+  var selectedBox = document.createElement('div');
+  selectedBox.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483646;border:2px solid #22C55E;background:rgba(34,197,94,0.12);box-shadow:0 0 0 2px rgba(34,197,94,0.22);border-radius:4px;display:none;transition:all 60ms ease;';
+  var selectedTag = document.createElement('div');
+  selectedTag.style.cssText = 'position:absolute;top:-22px;left:-2px;background:#22C55E;color:#051109;font:600 10px/16px system-ui,sans-serif;padding:1px 6px;border-radius:4px;white-space:nowrap;';
+  selectedBox.appendChild(selectedTag);
+
   function ensureOverlay() {
-    if (!hoverBox.parentNode && document.body) {
-      document.body.appendChild(hoverBox);
+    if (!document.body) return;
+    if (!hoverBox.parentNode) document.body.appendChild(hoverBox);
+    if (!selectedBox.parentNode) document.body.appendChild(selectedBox);
+  }
+
+  function isOverlayNode(el) {
+    return el === hoverBox || el === hoverTag || el === selectedBox || el === selectedTag;
+  }
+
+  function getElementLabel(el) {
+    var tag = el.tagName.toLowerCase();
+    if (el.id) return tag + '#' + el.id;
+    if (el.className && typeof el.className === 'string') {
+      var firstCls = el.className.trim().split(/\\s+/)[0];
+      if (firstCls) return tag + '.' + firstCls;
     }
+    return tag;
   }
 
   function getDomPath(el) {
@@ -41,32 +62,52 @@ const INSPECTOR_SCRIPT = `
     return parts.join(' > ');
   }
 
-  function positionBox(el) {
+  function positionOverlay(box, tagEl, el) {
     ensureOverlay();
     var rect = el.getBoundingClientRect();
-    hoverBox.style.display = 'block';
-    hoverBox.style.left = rect.left + 'px';
-    hoverBox.style.top = rect.top + 'px';
-    hoverBox.style.width = rect.width + 'px';
-    hoverBox.style.height = rect.height + 'px';
-    hoverTag.textContent = el.tagName.toLowerCase() + (el.id ? '#' + el.id : '');
+    box.style.display = 'block';
+    box.style.left = rect.left + 'px';
+    box.style.top = rect.top + 'px';
+    box.style.width = rect.width + 'px';
+    box.style.height = rect.height + 'px';
+    tagEl.textContent = getElementLabel(el);
+  }
+
+  function updateSelectedBox() {
+    if (!editMode || !selectedEl || !document.contains(selectedEl)) {
+      selectedBox.style.display = 'none';
+      return;
+    }
+    positionOverlay(selectedBox, selectedTag, selectedEl);
   }
 
   document.addEventListener('mousemove', function(e) {
     if (!editMode) return;
     var t = e.target;
-    if (!t || t === hoverBox || t === hoverTag || t === document.body || t === document.documentElement) return;
-    positionBox(t);
+    if (!t || isOverlayNode(t) || t === document.body || t === document.documentElement) return;
+    if (t === selectedEl) {
+      hoverBox.style.display = 'none';
+      return;
+    }
+    positionOverlay(hoverBox, hoverTag, t);
   }, true);
+
+  document.addEventListener('mouseleave', function() {
+    hoverBox.style.display = 'none';
+  }, true);
+
+  window.addEventListener('scroll', updateSelectedBox, true);
+  window.addEventListener('resize', updateSelectedBox);
 
   document.addEventListener('click', function(e) {
     if (!editMode) return;
     var t = e.target;
-    if (!t || t === hoverBox || t === hoverTag) return;
+    if (!t || isOverlayNode(t)) return;
     e.preventDefault();
     e.stopPropagation();
     selectedEl = t;
-    positionBox(t);
+    hoverBox.style.display = 'none';
+    positionOverlay(selectedBox, selectedTag, t);
     var cs = window.getComputedStyle(t);
     window.parent.postMessage({
       type: 'nodal-canvas:element-selected',
@@ -94,7 +135,16 @@ const INSPECTOR_SCRIPT = `
     if (!msg || typeof msg !== 'object') return;
     if (msg.type === 'nodal-canvas:set-edit-mode') {
       editMode = Boolean(msg.enabled);
-      if (!editMode) { hoverBox.style.display = 'none'; }
+      if (!editMode) {
+        selectedEl = null;
+        hoverBox.style.display = 'none';
+        selectedBox.style.display = 'none';
+      } else {
+        updateSelectedBox();
+      }
+    } else if (msg.type === 'nodal-canvas:clear-selection') {
+      selectedEl = null;
+      selectedBox.style.display = 'none';
     } else if (msg.type === 'nodal-canvas:preview-style' && selectedEl) {
       var p = msg.patch || {};
       if (p.color) selectedEl.style.color = p.color;
@@ -106,7 +156,7 @@ const INSPECTOR_SCRIPT = `
       if (typeof p.textContent === 'string' && selectedEl.children.length === 0) {
         selectedEl.textContent = p.textContent;
       }
-      positionBox(selectedEl);
+      updateSelectedBox();
     }
   });
 })();

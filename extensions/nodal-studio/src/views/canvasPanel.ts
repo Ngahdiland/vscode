@@ -223,9 +223,11 @@ export class NodalCanvasPanel {
 						};
 						const wsRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? '';
 						const mapped = wsRoot ? resolveElementSource(wsRoot, raw) : null;
+						const tag = raw.tagName || 'div';
+						const firstCls = typeof raw.className === 'string' ? raw.className.trim().split(/\s+/)[0] : '';
 						const resolved: HighlightedElementContext = {
-							tagName: raw.tagName || 'div',
-							label: raw.id ? `${raw.tagName}#${raw.id}` : raw.tagName,
+							tagName: tag,
+							label: raw.id ? `${tag}#${raw.id}` : (firstCls ? `${tag}.${firstCls}` : tag),
 							className: raw.className,
 							textContent: raw.textContent,
 							domPath: raw.domPath,
@@ -284,6 +286,23 @@ export class NodalCanvasPanel {
 					if (res.ok && res.changed) {
 						this.reloadNonce += 1;
 						await this.updateProxyAndRender();
+					}
+					break;
+				}
+				case 'transcribeAudio': {
+					if (typeof message.audioBase64 === 'string') {
+						const res = await vscode.commands.executeCommand<{ ok: boolean; text: string; error?: string }>(
+							'nodal.internal.transcribeAudio',
+							{
+								audioBase64: message.audioBase64,
+								mimeType: typeof message.mimeType === 'string' ? message.mimeType : 'audio/webm',
+								language: 'en'
+							}
+						);
+						void this.panel.webview.postMessage({
+							type: 'pinpointTranscription',
+							...(res ?? { ok: false, text: '', error: 'Transcription failed.' })
+						});
 					}
 					break;
 				}
@@ -470,7 +489,7 @@ export class NodalCanvasPanel {
 
 export function renderCanvasPanelHtml(p: CanvasPanelRenderParams): string {
 	const nonce = crypto.randomBytes(16).toString('base64');
-	const csp = `default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'; frame-src http: https:;`;
+	const csp = `default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'; frame-src http: https:; media-src blob:;`;
 	const info = p.detectedProject;
 	const safeDisplayUrl = escapeHtml(p.previewUrl || (info?.previewUrl ?? ''));
 	const safeProxied = p.proxiedUrl ? sanitizePreviewUrl(p.proxiedUrl, '') : '';
@@ -588,29 +607,43 @@ export function renderCanvasPanelHtml(p: CanvasPanelRenderParams): string {
 	}
 	.prompt-hint-banner.open { display: flex; }
 	.pinpoint-popover {
-		display: none; position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%);
-		width: min(520px, calc(100vw - 32px)); z-index: 60;
+		display: none; position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%);
+		width: min(460px, calc(100vw - 32px)); z-index: 60;
 		background: var(--vscode-editorWidget-background, var(--surface));
 		color: var(--text);
-		border: 1px solid rgba(34, 197, 94, 0.52); border-radius: 12px;
-		box-shadow: 0 20px 56px rgba(0, 0, 0, 0.42), 0 0 0 1px rgba(34, 197, 94, 0.14);
-		padding: 12px 14px; flex-direction: column; gap: 9px;
+		border: 1px solid rgba(34, 197, 94, 0.45); border-radius: 12px;
+		box-shadow: 0 14px 40px rgba(0, 0, 0, 0.42), 0 0 0 1px rgba(34, 197, 94, 0.12);
+		padding: 7px 9px 9px; flex-direction: column; gap: 6px;
 	}
 	.pinpoint-popover.open { display: flex; }
-	.pinpoint-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+	.pinpoint-label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 2px; }
 	.pinpoint-target { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+	.pinpoint-focus-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex-shrink: 0; }
 	.pinpoint-path { font-family: Consolas, monospace; font-size: 10.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-	.pinpoint-close { padding: 2px 6px; }
-	.pinpoint-textarea {
-		width: 100%; min-height: 54px; max-height: 140px; resize: vertical;
+	.pinpoint-close { padding: 1px 5px; font-size: 11px; }
+	.pinpoint-input-row { display: flex; align-items: center; gap: 6px; }
+	.pinpoint-input {
+		flex: 1; min-width: 0; height: 34px;
 		background: var(--bg); color: var(--text); border: 1px solid var(--border);
-		border-radius: 8px; padding: 8px 10px; font-family: inherit; font-size: 12.5px;
-		line-height: 1.45; outline: none;
+		border-radius: 8px; padding: 0 10px; font-family: inherit; font-size: 12.5px;
+		outline: none;
 	}
-	.pinpoint-textarea:focus { border-color: rgba(34, 197, 94, 0.6); }
-	.pinpoint-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-	.pinpoint-hint { font-size: 10.5px; color: var(--muted); }
-	.pinpoint-btns { display: flex; gap: 6px; }
+	.pinpoint-input:focus { border-color: rgba(34, 197, 94, 0.65); }
+	.pinpoint-mic-btn {
+		width: 34px; height: 34px; flex-shrink: 0; padding: 0;
+		display: inline-flex; align-items: center; justify-content: center;
+		border-radius: 8px; border: 1px solid var(--border);
+		background: var(--surface-2); color: var(--text); cursor: pointer;
+	}
+	.pinpoint-mic-btn:hover { border-color: rgba(34, 197, 94, 0.5); }
+	.pinpoint-mic-btn.recording { background: #EF4444; border-color: #EF4444; color: #FFFFFF; }
+	.pinpoint-send-btn {
+		width: 34px; height: 34px; flex-shrink: 0; padding: 0;
+		display: inline-flex; align-items: center; justify-content: center;
+		border-radius: 8px; border: none;
+		background: var(--accent); color: #051109; cursor: pointer;
+	}
+	.pinpoint-send-btn:hover { filter: brightness(1.08); }
 	.hidden { display: none; }
 </style>
 </head>
@@ -747,20 +780,22 @@ export function renderCanvasPanelHtml(p: CanvasPanelRenderParams): string {
 	</div>
 
 	<div id="pinpointPopover" class="pinpoint-popover" role="dialog" aria-label="Pinpoint Element Prompt">
-		<div class="pinpoint-header">
+		<div class="pinpoint-label-row">
 			<div class="pinpoint-target">
+				<span class="pinpoint-focus-dot"></span>
 				<span id="pinpointTag" class="badge">&lt;element&gt;</span>
 				<span id="pinpointPath" class="pinpoint-path"></span>
 			</div>
-			<button type="button" class="icon-btn pinpoint-close" data-action="closePinpointPopover" title="Dismiss (Esc)">&#x2715;</button>
+			<button type="button" class="icon-btn pinpoint-close" data-action="closePinpointPopover" title="Clear selection (Esc)">&#x2715;</button>
 		</div>
-		<textarea id="pinpointInput" class="pinpoint-textarea" placeholder="Tell Nodal Agent what to change, add, or build starting from this element..."></textarea>
-		<div class="pinpoint-footer">
-			<span class="pinpoint-hint">Enter to send · Shift+Enter for new line</span>
-			<div class="pinpoint-btns">
-				<button type="button" class="secondary-btn" data-action="closePinpointPopover">Cancel</button>
-				<button type="button" class="primary-btn" data-action="sendPinpointPrompt">Send to Agent</button>
-			</div>
+		<div class="pinpoint-input-row">
+			<input type="text" id="pinpointInput" class="pinpoint-input" placeholder="Ask Nodal to edit this selection..." />
+			<button type="button" id="pinpointRecBtn" class="pinpoint-mic-btn" data-action="togglePinpointMic" title="Record voice prompt">
+				<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+			</button>
+			<button type="button" class="pinpoint-send-btn" data-action="sendPinpointPrompt" title="Send to Nodal Agent">
+				<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+			</button>
 		</div>
 	</div>
 
@@ -775,6 +810,19 @@ export function renderCanvasPanelHtml(p: CanvasPanelRenderParams): string {
 		let uiState = ${initialStateJson};
 
 		let pinpointPopoverOpen = false;
+		let pinpointRecorder = null;
+		let pinpointStream = null;
+		let pinpointChunks = [];
+		let pinpointRecording = false;
+		let pinpointRecordBytes = 0;
+		const MAX_PINPOINT_AUDIO_BYTES = 2800000;
+
+		function clearIframeSelection() {
+			const frame = document.getElementById('previewFrame');
+			if (frame && frame.contentWindow) {
+				frame.contentWindow.postMessage({ type: 'nodal-canvas:clear-selection' }, '*');
+			}
+		}
 
 		function setMode(mode) { vscode.postMessage({ type: 'setMode', mode }); }
 		function setViewport(viewport) { vscode.postMessage({ type: 'setViewport', viewport }); }
@@ -784,12 +832,63 @@ export function renderCanvasPanelHtml(p: CanvasPanelRenderParams): string {
 		}
 		function togglePromptPicker() {
 			const next = !uiState.promptPickerEnabled;
-			if (!next) { pinpointPopoverOpen = false; }
+			if (!next) {
+				pinpointPopoverOpen = false;
+				clearIframeSelection();
+			}
 			vscode.postMessage({ type: 'togglePromptPicker', enabled: next });
 		}
 		function closePinpointPopover() {
 			pinpointPopoverOpen = false;
 			document.getElementById('pinpointPopover').classList.remove('open');
+			clearIframeSelection();
+		}
+		async function togglePinpointMic() {
+			const btn = document.getElementById('pinpointRecBtn');
+			const input = document.getElementById('pinpointInput');
+			if (pinpointRecording && pinpointRecorder) {
+				pinpointRecorder.stop();
+				return;
+			}
+			try {
+				pinpointStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+				pinpointChunks = [];
+				pinpointRecordBytes = 0;
+				pinpointRecorder = new MediaRecorder(pinpointStream);
+				pinpointRecorder.ondataavailable = (e) => {
+					if (e.data && e.data.size > 0) {
+						pinpointChunks.push(e.data);
+						pinpointRecordBytes += e.data.size;
+						if (pinpointRecordBytes >= MAX_PINPOINT_AUDIO_BYTES && pinpointRecording && pinpointRecorder && pinpointRecorder.state !== 'inactive') {
+							pinpointRecorder.stop();
+						}
+					}
+				};
+				pinpointRecorder.onstop = () => {
+					pinpointRecording = false;
+					if (btn) btn.classList.remove('recording');
+					if (pinpointStream) { pinpointStream.getTracks().forEach(t => t.stop()); pinpointStream = null; }
+					const blob = new Blob(pinpointChunks, { type: (pinpointRecorder && pinpointRecorder.mimeType) || 'audio/webm' });
+					if (blob.size > MAX_PINPOINT_AUDIO_BYTES) {
+						if (input) input.placeholder = 'Clip too large (max ~2.8 MB). Try shorter.';
+						return;
+					}
+					if (input) input.placeholder = 'Transcribing...';
+					const reader = new FileReader();
+					reader.onloadend = () => {
+						const res = String(reader.result || '');
+						const b64 = res.includes(',') ? res.split(',')[1] : res;
+						vscode.postMessage({ type: 'transcribeAudio', audioBase64: b64, mimeType: blob.type || 'audio/webm' });
+					};
+					reader.readAsDataURL(blob);
+				};
+				pinpointRecorder.start(200);
+				pinpointRecording = true;
+				if (btn) btn.classList.add('recording');
+				if (input) input.placeholder = 'Listening... click mic to stop';
+			} catch {
+				if (input) input.placeholder = 'Microphone unavailable.';
+			}
 		}
 		function sendPinpointPrompt() {
 			const input = document.getElementById('pinpointInput');
@@ -931,6 +1030,7 @@ export function renderCanvasPanelHtml(p: CanvasPanelRenderParams): string {
 			else if (action === 'openSource') openSource();
 			else if (action === 'applyToCode') applyToCode();
 			else if (action === 'closePinpointPopover') closePinpointPopover();
+			else if (action === 'togglePinpointMic') void togglePinpointMic();
 			else if (action === 'sendPinpointPrompt') sendPinpointPrompt();
 			else if (action === 'sendPrompt') sendPrompt();
 		});
@@ -999,6 +1099,17 @@ export function renderCanvasPanelHtml(p: CanvasPanelRenderParams): string {
 					highlightedElement: msg.highlightedElement
 				};
 				renderUi();
+			} else if (msg.type === 'pinpointTranscription') {
+				const input = document.getElementById('pinpointInput');
+				if (input) {
+					input.placeholder = 'Ask Nodal to edit this selection...';
+					if (msg.ok && msg.text) {
+						input.value = input.value.trim() ? (input.value.trim() + ' ' + msg.text) : msg.text;
+						input.focus();
+					} else if (msg.error) {
+						input.placeholder = msg.error;
+					}
+				}
 			} else if (msg.type === 'patchStatus') {
 				const fb = document.getElementById('patchFeedback');
 				fb.style.color = msg.ok ? '#4ADE80' : '#F87171';

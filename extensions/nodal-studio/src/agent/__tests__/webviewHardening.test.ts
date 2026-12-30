@@ -210,6 +210,18 @@ test('canvasPanel webview enforces strict nonce CSP with http(s) frame-src, zero
 	assert.equal(hostileHtml.includes('<iframe'), false);
 	assert.equal(hostileHtml.includes('<script>alert(1)</script>'), false);
 	assert.equal(hostileHtml.includes('<img src=x onerror=alert(1)>'), false);
+
+	// Compact single-line pinpoint prompt bar with selected label, mic button, and send button
+	assert.ok(cleanHtml.includes('<input type="text" id="pinpointInput"'));
+	assert.ok(cleanHtml.includes('id="pinpointRecBtn"'));
+	assert.ok(cleanHtml.includes('id="pinpointTag"'));
+	assert.equal(cleanHtml.includes('<textarea id="pinpointInput"'), false);
+
+	// Inspector script maintains persistent selectedBox highlight separately from hoverBox
+	const { injectInspectorScript } = require('../../canvas/canvasProxyServer') as typeof import('../../canvas/canvasProxyServer');
+	const injected = injectInspectorScript('<html><body><button id="cta">Go</button></body></html>');
+	assert.ok(injected.includes('selectedBox'));
+	assert.ok(injected.includes('nodal-canvas:clear-selection'));
 });
 
 test('nodalVoice webview enforces strict nonce CSP and zero inline handlers in dictate and live modes', () => {
