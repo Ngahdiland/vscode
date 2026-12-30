@@ -3,6 +3,7 @@
  *  Licensed under the MIT License.
  *--------------------------------------------------------------------------------------------*/
 
+import * as crypto from 'crypto';
 import * as vscode from 'vscode';
 
 /**
@@ -102,13 +103,16 @@ export class NodalVoiceController implements vscode.Disposable {
 	}
 }
 
-function renderVoiceWebview(mode: 'dictate' | 'live'): string {
+export function renderVoiceWebview(mode: 'dictate' | 'live'): string {
 	const isLive = mode === 'live';
+	const nonce = crypto.randomBytes(16).toString('base64');
+	const csp = `default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'; media-src blob:;`;
 	return `<!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="UTF-8">
-<style>
+<meta charset="UTF-8" />
+<meta http-equiv="Content-Security-Policy" content="${csp}" />
+<style nonce="${nonce}">
 	body { font-family: var(--vscode-font-family); background: #0B0F0C; color: #E6EDE8; padding: 20px; margin: 0; }
 	.card { background: #121A14; border: 1px solid #1F2A22; border-radius: 10px; padding: 18px; max-width: 520px; }
 	h2 { margin: 0 0 6px 0; font-size: 16px; display: flex; align-items: center; gap: 8px; }
@@ -137,15 +141,15 @@ function renderVoiceWebview(mode: 'dictate' | 'live'): string {
 		</p>
 		<textarea id="transcript" placeholder="Transcribed speech will appear here for editing..."></textarea>
 		<div class="row">
-			<button id="recBtn" onclick="toggleRecording()">Start Recording</button>
+			<button type="button" id="recBtn" data-action="toggleRecording">Start Recording</button>
 			${isLive
-				? '<button class="secondary" onclick="sendTurn()">Send Spoken Turn</button><button class="warn" onclick="interruptAgent()">Interrupt</button>'
-				: '<button class="secondary" onclick="insertText()">Insert into Chat Input</button>'}
+				? '<button type="button" class="secondary" data-action="sendTurn">Send Spoken Turn</button><button type="button" class="warn" data-action="interruptAgent">Interrupt</button>'
+				: '<button type="button" class="secondary" data-action="insertText">Insert into Chat Input</button>'}
 			<span id="status" class="status">Idle</span>
 		</div>
 	</div>
 
-	<script>
+	<script nonce="${nonce}">
 		const vscode = acquireVsCodeApi();
 		const isLive = ${isLive ? 'true' : 'false'};
 		const MAX_RECORDING_SECONDS = 90;
@@ -266,6 +270,16 @@ function renderVoiceWebview(mode: 'dictate' | 'live'): string {
 				document.getElementById('transcript').value = '';
 			}
 		}
+
+		document.addEventListener('click', (event) => {
+			const btn = event.target instanceof Element ? event.target.closest('[data-action]') : null;
+			if (!btn) return;
+			const action = btn.getAttribute('data-action');
+			if (action === 'toggleRecording') void toggleRecording();
+			else if (action === 'sendTurn') sendTurn();
+			else if (action === 'interruptAgent') interruptAgent();
+			else if (action === 'insertText') insertText();
+		});
 	</script>
 </body>
 </html>`;

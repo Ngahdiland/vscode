@@ -211,3 +211,10 @@ test('canvasPanel webview enforces strict nonce CSP with http(s) frame-src, zero
 	assert.equal(hostileHtml.includes('<script>alert(1)</script>'), false);
 	assert.equal(hostileHtml.includes('<img src=x onerror=alert(1)>'), false);
 });
+
+test('nodalVoice webview enforces strict nonce CSP and zero inline handlers in dictate and live modes', () => {
+	const { renderVoiceWebview } = require('../../voice/nodalVoice') as typeof import('../../voice/nodalVoice');
+
+	assertStrictWebviewHtml(renderVoiceWebview('dictate'), 'NodalVoice (dictate)');
+	assertStrictWebviewHtml(renderVoiceWebview('live'), 'NodalVoice (live)');
+});
